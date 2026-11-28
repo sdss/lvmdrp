@@ -191,7 +191,8 @@ Optional environment variables:
    * - Variable
      - Description
    * - ``LVMDRP_VERSION``
-     - DRP version string for output directory naming (useful for testing)
+     - DRP version string for output directory naming (useful for testing); see
+       :ref:`calib-dir`
    * - ``LVM_ESOSKY_DIR``
      - Path to ESO sky routines (only needed for sky module)
 
