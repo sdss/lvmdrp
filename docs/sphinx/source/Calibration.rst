@@ -436,3 +436,61 @@ following structure::
 
 Each science exposure uses the same ``calibs`` dictionary; no per-exposure
 calibrations are derived from the science frames themselves.
+
+.. _calib-dir:
+
+Choosing the Calibration Directory
+----------------------------------
+
+By default the DRP reads its master calibrations from ``$LVM_MASTER_DIR``
+(``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib``). Another directory can be used
+instead, for example a copy of the calibrations, or a tree of links to them in
+which some files have been replaced. It must have the same layout as
+``$LVM_MASTER_DIR``: ``<mjd>/lvm-m<kind>-<camera>.fits``, ``pixelmasks/``,
+``stellar_models/`` and so on.
+
+There are three ways to choose it. The first that applies is used:
+
+1. ``--calib-dir`` on the command line of ``drp run``::
+
+       drp run -e 19475 --calib-dir $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_test
+
+2. ``calib_dir`` in ``python/lvmdrp/etc/lvmdrp.yaml``, which applies to every
+   ``drp`` command. A relative path is taken from ``$SAS_BASE_DIR/sdsswork/lvm/``,
+   so that the same entry works on every computer::
+
+       calib_dir: sandbox/calib_2.0.0dev
+
+   This lets a branch carry its own calibrations: checking out the branch also
+   selects them.
+
+3. ``$LVM_MASTER_DIR``, if neither of the above is given.
+
+A directory named in ``lvmdrp.yaml`` that does not exist stops the command with
+an error, rather than falling back to ``$LVM_MASTER_DIR``, which would reduce the
+data with other calibrations without saying so. ``drp ... --help`` works without
+the directory.
+
+The version label that names the output directory,
+``$LVM_SPECTRO_REDUX/<drpver>``, can be set the same way: ``$LVMDRP_VERSION``
+if it is set, otherwise ``drpver`` in ``lvmdrp.yaml``, otherwise the package
+version. Every ``drp`` command logs the label and the calibration directory it
+uses, and ``envcheck`` reports both before a run.
+
+Each product records how it was made in its primary header:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Keyword
+     - Content
+   * - ``DRPVER``
+     - the version label
+   * - ``CALIBDIR``
+     - the calibration directory
+   * - ``LVMCORE``
+     - the lvmcore commit, with ``-dirty`` if its tracked files have been changed.
+       lvmcore holds the calibration epochs, the exposure excludes and the header
+       fixes, which change independently of lvmdrp, so the commit is needed to
+       reproduce a reduction.
