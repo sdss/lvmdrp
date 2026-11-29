@@ -141,9 +141,31 @@ class WaveRange(click.ParamType):
             self.fail(f'{value} is not a valid input', param, ctx)
 
 
-@click.group('drp', short_help='CLI for the LVM data reduction')
-def cli():
-    pass
+class DrpGroup(click.Group):
+    """The drp group, keeping the subcommand's arguments for the group callback (click clears them)."""
+    def invoke(self, ctx):
+        ctx.meta['drp_args'] = [*getattr(ctx, '_protected_args', []), *ctx.args]
+        return super().invoke(ctx)
+
+
+@click.group('drp', cls=DrpGroup, short_help='CLI for the LVM data reduction')
+@click.pass_context
+def cli(ctx):
+    # a calibration directory named in lvmdrp.yaml replaces $LVM_MASTER_DIR, unless --calib-dir is given
+    from lvmdrp import log
+    from lvmdrp.core.constants import (apply_configured_calib_dir, calib_dir_in_args, get_masters_dir,
+                                       help_requested)
+    args = ctx.meta.get('drp_args', [])
+    if ctx.resilient_parsing or help_requested(ctx.command, ctx, args):
+        return
+    explicit = calib_dir_in_args(args)
+    try:
+        configured = apply_configured_calib_dir(explicit=explicit)
+    except FileNotFoundError as err:
+        raise click.ClickException(str(err)) from err
+    log.info(f'DRP version label {drpver}; calibration directory '
+             f'{"given by --calib-dir" if explicit else get_masters_dir()}'
+             f'{" (from lvmdrp.yaml)" if configured else ""}')
 
 
 @cloup.command(short_help='Run the DRP reduction', show_constraints=True)
@@ -170,12 +192,13 @@ def cli():
 @click.option('--force-excluded', is_flag=True, default=False, help='force reduction of exposures listed in $LVMCORE_DIR/etc/exclude-exposures.yaml')
 @click.option('--use-nightly-cals', is_flag=True, default=False, help='Use nightly calibrations from same MJD as science frame(s). This option implies --use-untagged-cals')
 @click.option('--use-untagged-cals', is_flag=True, default=False, help='Use calibrations from the untagged (not sandbox) directory')
+@click.option('--calib-dir', type=str, default=None, help='Calibration directory to use instead of $LVM_MASTER_DIR (same layout); takes precedence over the environment')
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 # @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])
 def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range, exp_file, fluxcal_method,
         skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, clean_ancillary, debug_mode, force_run,
-        force_excluded, use_nightly_cals, use_untagged_cals):
+        force_excluded, use_nightly_cals, use_untagged_cals, calib_dir):
     """ Run the DRP reduction for a given MJD or range of MJDs
 
     Run the DRP for an MJD or range of MJDs.  Various flags and options are available
@@ -212,7 +235,8 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
             use_untagged_cals=use_untagged_cals,
             debug_mode=debug_mode,
             force_run=force_run,
-            force_excluded=force_excluded)
+            force_excluded=force_excluded,
+            calib_dir=calib_dir)
 
     requested = parse_expnums(expnum) if expnum else None
     if isinstance(requested, tuple):     # an open range: nothing to check against

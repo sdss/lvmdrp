@@ -15,7 +15,8 @@ The DRP has two version strings:
 - **The code version**: the ``version`` line in ``setup.cfg``. While a version is being
   developed it ends in ``dev`` (``2.0dev`` for the version after 1.3.2); a release drops
   the ``dev`` (``1.3.2``).
-- **The version label**: ``$LVMDRP_VERSION`` if it is set, otherwise the code version. It is
+- **The version label**: ``$LVMDRP_VERSION`` if it is set, otherwise ``drpver`` in
+  ``lvmdrp.yaml`` if that is set, otherwise the code version (see :ref:`calib-dir`). It is
   ``lvmdrp.__version__``::
 
       python -c "import lvmdrp; print(lvmdrp.__version__)"
@@ -28,12 +29,13 @@ The version label, not the code version, decides where the DRP writes:
 - the drpall, ``$LVM_SPECTRO_REDUX/<label>/drpall-<label>.fits`` (and ``.h5``).
 
 It is also written into the products as the header keyword ``DRPVER``. The master
-calibrations are read from ``$LVM_MASTER_DIR`` and do not depend on the version.
+calibrations are read from the calibration directory (``$LVM_MASTER_DIR`` unless another
+is chosen, see :ref:`calib-dir`) and do not depend on the version.
 
 When the code version changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-If ``$LVMDRP_VERSION`` is not set, a change of the code version (a release, or a new
+If neither ``$LVMDRP_VERSION`` nor ``drpver`` in ``lvmdrp.yaml`` is set, a change of the code version (a release, or a new
 development version in ``setup.cfg``) changes the version label too, without any other
 warning. After pulling the new code:
 
