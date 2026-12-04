@@ -373,16 +373,16 @@ skips steps already done. A full epoch takes about two days on one Utah node.
 
 The log of a run, ``lvm-calibrations-11111-<epoch>.log`` in the epoch's folder of the
 reduction tree, records every fit. To see where a run is, look at the lines that start
-with ``PROGRESS``: one when the run starts, one when each step (bias, trace, wave, dome,
-twilight) starts and ends, a few at the main stages inside a step, and one when the run
-ends or stops. They are also written to a small file next to the log,
+with ``PROGRESS``: one when the run starts, one when each step (bias, trace, wave, dome
+with ``--with-dome``, twilight) starts and ends, a few at the main stages inside a step,
+and one when the run ends or stops. They are also written to a small file next to the log,
 ``lvm-calibrations-11111-<epoch>-progress.txt``::
 
     grep PROGRESS lvm-calibrations-11111-<epoch>.log
     cat lvm-calibrations-11111-<epoch>-progress.txt
 
 Each step's end line gives its duration and its peak memory, e.g.
-``PROGRESS long-term 60465: step 2/5 trace done (4 h 10 min, peak memory 6.4 GB)``,
+``PROGRESS long-term 60465: step 2/4 trace done (4 h 10 min, peak memory 6.4 GB)``,
 and the last line the peak memory of the whole run, which is what to allow per epoch
 when several epochs are run at once. On Linux the peak is reset at the start of each
 step, so each step reports its own; elsewhere (e.g. macOS) the peak of the run so far
