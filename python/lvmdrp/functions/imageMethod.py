@@ -37,6 +37,7 @@ from lvmdrp.core.image import (
     _parse_ccd_section,
     _model_overscan,
     combineImages,
+    combine_median_from_files,
     glueImages,
     loadImage,
 )
@@ -3550,7 +3551,8 @@ def detrend_frame(
 
 
 @drop_missing_input_paths(["in_images"])
-def create_master_frame(in_images: List[str], out_image: str, batch_size: int = 30, force_master: bool = True, master_mjd: int = None):
+def create_master_frame(in_images: List[str], out_image: str, batch_size: int = 30, force_master: bool = True, master_mjd: int = None,
+                        max_memory: float = 1.0):
     """Combines the given calibration frames (bias, dark, or pixelflat) into a
     master calibration frame.
 
@@ -3565,11 +3567,14 @@ def create_master_frame(in_images: List[str], out_image: str, batch_size: int = 
         path to output master frame
     force_master : bool, optional
         whether to force or not creation of master frame, by default True, by default True
+    max_memory : float, optional
+        approximate memory in GB for combining bias frames, which are read a strip of rows at a
+        time (see :func:`lvmdrp.core.image.combine_median_from_files`), by default 1.0
 
     Returns
     -------
     org_ims : List[Image]
-        list of original images
+        list of original images (None for bias frames, which are not loaded whole)
     master_img : Image
         master image
     """
@@ -3593,23 +3598,20 @@ def create_master_frame(in_images: List[str], out_image: str, batch_size: int = 
         in_images = numpy.random.choice(in_images, batch_size, replace=False)
     nexp = len(in_images)
 
-    # load images
-    org_imgs, imagetyps = [], []
-    for in_image in in_images:
-        img = loadImage(in_image)
-        imagetyps.append(img._header["IMAGETYP"].lower())
-        org_imgs.append(img)
-
     # check if all images have the same imagetyp
+    imagetyps = [pyfits.getheader(in_image, 0)["IMAGETYP"].lower() for in_image in in_images]
     master_type, counts = numpy.unique(imagetyps, return_counts=True)
     master_type = master_type[numpy.argmax(counts)]
     if numpy.any(master_type != numpy.asarray(imagetyps)):
         log.warning(f"not all imagetyp = {master_type}")
 
+    # load images (the bias frames are read a strip of rows at a time instead)
+    org_imgs = None if master_type == "bias" else [loadImage(in_image) for in_image in in_images]
+
     # combine images
     log.info(f"combining {nexp} frames into master frame")
     if master_type == "bias":
-        master_img = combineImages(org_imgs, method="median", normalize=True, normalize_percentile=50)
+        master_img = combine_median_from_files(in_images, normalize=True, normalize_percentile=50, max_memory=max_memory)
     elif master_type == "dark":
         master_img = combineImages(org_imgs, method="median", normalize=False)
     elif master_type == "pixflat":

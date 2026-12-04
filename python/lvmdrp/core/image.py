@@ -3863,3 +3863,123 @@ def combineImages(
     combined_image.setIndividualFrames(images)
 
     return combined_image
+
+
+def _extension_indices(hdu):
+    """Returns the indices of the ERROR, BADPIX and SLITMAP extensions of an open FITS file
+
+    Extensions are recognised by the first word of EXTNAME, as in :meth:`Image.loadFitsData`.
+    """
+    indices = {}
+    for i in range(1, len(hdu)):
+        name = hdu[i].header.get("EXTNAME", "").split()
+        if name and name[0] in ("ERROR", "BADPIX", "SLITMAP"):
+            indices[name[0]] = i
+    return indices
+
+
+def combine_median_from_files(paths: List[str], normalize: bool = True, normalize_percentile: float = 50,
+                              max_memory: float = 1.0, replace_with_nan: bool = True):
+    """Median-combines images read from FITS files a strip of rows at a time
+
+    The result is identical to ``combineImages([loadImage(p) for p in paths], method="median",
+    normalize=normalize, normalize_percentile=normalize_percentile)``, but only a strip of rows
+    of all the images is held at a time, instead of all the images: about `max_memory` GB,
+    against about 0.35 GB per image (e.g. 40-50 GB for the 108-131 frames of a master bias).
+
+    The images are read twice: once, one at a time, for the normalisation factors (a percentile
+    of each whole image), and once in strips of rows for the median.
+
+    Args:
+        paths: FITS files of the images, with the data in the primary HDU and optional
+            ERROR, BADPIX and SLITMAP extensions, as written by :meth:`Image.writeFitsData`.
+        normalize: scale each image to the median of the images' percentiles, as
+            :func:`combineImages` does.
+        normalize_percentile: the percentile used to normalise.
+        max_memory: approximate memory, in GB, for one strip of all the images.
+        replace_with_nan: set the masked pixels of the result to NaN.
+
+    Returns:
+        Image: the combined image, with the header of the first image and the FRAMES table of
+        all the images.
+    """
+    nimg = len(paths)
+
+    # first pass: headers, dimensions and normalisation factors, one image at a time
+    headers, pcts = [], numpy.ones(nimg)
+    for i, path in enumerate(paths):
+        with pyfits.open(path, ignore_missing_end=True, uint=False, memmap=False) as hdu:
+            headers.append(hdu[0].header)
+            ext = _extension_indices(hdu)
+            if i == 0:
+                nrows, ncols = hdu[0].data.shape
+                slitmap = Table.read(hdu[ext["SLITMAP"]]) if "SLITMAP" in ext else None
+                read_error = headers[0]["IMAGETYP"] != "bias" and "ERROR" in ext
+            if normalize:
+                data = hdu[0].data.astype("float32").astype(float)
+                if "BADPIX" in ext:
+                    data[hdu[ext["BADPIX"]].data.astype("bool")] = numpy.nan
+                pcts[i] = numpy.nanpercentile(data, normalize_percentile)
+                del data
+    norm = bn.nanmedian(pcts) / pcts
+
+    # rows per strip: data, error, their squares and the median's working copy (8 bytes each)
+    strip_rows = int(max(1, min(nrows, max_memory * 2**30 // (nimg * ncols * 8 * 4))))
+    nstrips = (nrows + strip_rows - 1) // strip_rows
+    log.info(f"combining {nimg} images in {nstrips} strips of {strip_rows} rows")
+
+    new_image = numpy.empty((nrows, ncols), dtype=float)
+    new_error = numpy.empty((nrows, ncols), dtype=float)
+    new_mask = numpy.empty((nrows, ncols), dtype=bool)
+
+    # second pass: the median, a strip of rows at a time
+    hdus = [pyfits.open(path, ignore_missing_end=True, uint=False, memmap=False) for path in paths]
+    try:
+        exts = [_extension_indices(hdu) for hdu in hdus]
+        for r0 in range(0, nrows, strip_rows):
+            r1 = min(nrows, r0 + strip_rows)
+            stack_image = numpy.zeros((nimg, r1 - r0, ncols), dtype=float)
+            stack_error = numpy.zeros((nimg, r1 - r0, ncols), dtype=float)
+            stack_mask = numpy.zeros((nimg, r1 - r0, ncols), dtype=bool)
+            for i, (hdu, ext) in enumerate(zip(hdus, exts)):
+                stack_image[i] = hdu[0].section[r0:r1, :].astype("float32")
+                if read_error:
+                    stack_error[i] = hdu[ext["ERROR"]].section[r0:r1, :].astype("float32")
+                if "BADPIX" in ext:
+                    stack_mask[i] = hdu[ext["BADPIX"]].section[r0:r1, :].astype("bool")
+
+            stack_image[stack_mask] = numpy.nan
+            stack_error[stack_mask] = numpy.nan
+            if normalize:
+                stack_image *= norm[:, None, None]
+
+            new_image[r0:r1] = bn.nanmedian(stack_image, 0)
+            new_error[r0:r1] = numpy.sqrt(bn.nanmedian(stack_error ** 2, 0))
+            new_mask[r0:r1] = numpy.all(stack_mask, 0)
+    finally:
+        for hdu in hdus:
+            hdu.close()
+
+    new_mask = new_mask | numpy.isnan(new_image) | numpy.isnan(new_error)
+
+    # header of the first image, as in combineImages
+    new_header = headers[0]
+    new_header["ISMASTER"] = (True, "Is this a combined (master) frame")
+    new_header["NFRAMES"] = (nimg, "Number of exposures combined")
+    new_header["STATCOMB"] = ("median", "Statistic used to combine images")
+    if new_header["IMAGETYP"] == "flat":
+        lamps = CON_LAMPS
+    elif new_header["IMAGETYP"] == "arc":
+        lamps = ARC_LAMPS
+    else:
+        lamps = []
+    new_lamps = {lamp for header in headers for lamp in lamps if header.get(lamp) == "ON"}
+    for lamp in new_lamps:
+        new_header[lamp] = "ON"
+
+    combined_image = Image(data=new_image, error=new_error, mask=new_mask, header=new_header, slitmap=slitmap)
+    if replace_with_nan:
+        combined_image.apply_pixelmask()
+    combined_image._individual_frames = individual_frames_table(headers)
+
+    return combined_image
