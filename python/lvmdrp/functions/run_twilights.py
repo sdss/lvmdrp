@@ -385,7 +385,11 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
             ax_twi.set_xlabel("Fiber ID", fontsize="large")
         ax_twi.set_ylabel("Normalized counts")
         ax_twi.set_title(f"{expnum = }", fontsize="large", loc="left")
-        slit(rss=lvmflat_r, cwave=cwave, dwave=dwave, comb_stat=np.nanmean, data=lvmflat_r._data, ax=ax_twi, margins_percent=[0.2,0.5,1.0])
+        # every 20th wavelength column only: the figure keeps each column as a line until it is saved
+        # (all ~4500 columns of all exposures took ~5 GB); alpha raised to keep the cloud's density
+        slit(rss=lvmflat_r, cwave=cwave, dwave=dwave, comb_stat=np.nanmean, data=lvmflat_r._data[:, ::20],
+             data_alpha=0.4, ax=ax_twi, margins_percent=[0.2,0.5,1.0])
+        del twilight, lvmflat, lvmflat_r
     save_fig(fig, out_mflat, to_display=display_plots, figure_path="qa", label="fiberflat_consistency")
 
     return mflat
