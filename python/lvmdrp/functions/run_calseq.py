@@ -70,7 +70,7 @@ from lvmdrp.core.constants import (
     get_masters_dir,
     PIXELSHIFTS_PATH)
 from lvmdrp.core.tracemask import TraceMask
-from lvmdrp.core.image import loadImage
+from lvmdrp.core.image import loadImage, ImageSum
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.fit_profile import gaussians, IFUGradient
 
@@ -1660,7 +1660,7 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
         "sigmas": TraceMask.create_empty(data_dim=(LVM_NFIBERS, LVM_NCOLS), slitmap=SLITMAP, samples_columns=columns)
     }
 
-    models = []
+    model_sum = ImageSum()
     exposed_stds, unexposed_stds = get_sequence_iterator(frames, camera)
     for expnum, (std_fiberid, block_idxs) in exposed_stds.items():
         frame = frames.query("expnum == @expnum").squeeze()
@@ -1710,8 +1710,9 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
             for iblock in block_idxs:
                 fibers_param.set_block(iblock=iblock, from_instance=fitted_param.get_block(iblock))
 
-        # store blocks models
-        models.append(model)
+        # add the blocks model to the running sum
+        model_sum.add(model)
+        del model
 
     for name, fibers_param in fibers_params.items():
         fibers_param.setHeader(img._header)
@@ -1727,7 +1728,7 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
         fibers_param.writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}{name}"))
 
     # store final model and ratio
-    model = image_tasks.combineImages(images=models, method="sum", normalize=False, background_subtract=False, replace_with_nan=False)
+    model = model_sum.result()
     model.writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}model"))
     (model / img).writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}ratio"))
 

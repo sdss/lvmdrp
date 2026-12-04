@@ -34,6 +34,7 @@ from lvmdrp.core.fit_profile import Voigts
 from lvmdrp.core.fiberrows import FiberRows, _read_fiber_ypix
 from lvmdrp.core.image import (
     Image,
+    ImageSum,
     _parse_ccd_section,
     _model_overscan,
     combineImages,
@@ -4199,7 +4200,7 @@ def fit_fibers_params(
 
     # evaluate model image
     log.info("evaluating model image")
-    models, ratios = [], []
+    model_sum = ImageSum()
     for iblock in iblocks:
         fig, axs = create_subplots(to_display=display_plots, nrows=5, ncols=1, figsize=(15,7), sharey=True, sharex=True, layout="constrained")
         fig.suptitle(f"Isolated fibers in {exposure = } | {camera = } | {iblock = }", fontsize="xx-large")
@@ -4207,11 +4208,12 @@ def fit_fibers_params(
         fig.supylabel("(model - data) / column counts", fontsize="xx-large")
         plt.ylim(-0.07, 0.07)
         model, _, _, _ = img.evaluate_fiber_model(traces=fiber_params, profile=PROFILE_NAME, iblock=iblock, axs=axs)
-        models.append(model)
-        ratios.append(model/img)
+        model_sum.add(model)
+        del model
         save_fig(fig, in_image, label=f"fiber_modeling_B{iblock+1}", figure_path="qa", to_display=display_plots)
 
-    model = combineImages(images=models, method="sum", normalize=False, background_subtract=False, replace_with_nan=False)
+    model = model_sum.result()
+    del model_sum
     ratio = model / img
 
     if out_model is not None and out_ratio is not None:

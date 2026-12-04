@@ -3865,6 +3865,96 @@ def combineImages(
     return combined_image
 
 
+class ImageSum:
+    """Running sum of images, without holding them all in memory
+
+    Gives the same result as ``combineImages(images, method="sum", normalize=False,
+    background_subtract=False, replace_with_nan=False)``, bit for bit: the images are added
+    one at a time in float64 in the order given, with masked and NaN pixels skipped as by
+    ``bn.nansum``, and the header, mask, slitmap and table of individual frames are built as
+    there. Only the sums of the data and the squared errors, and the combined mask, are kept,
+    so the memory does not grow with the number of images.
+
+    Examples
+    --------
+    >>> total = ImageSum()
+    >>> for image in images:
+    ...     total.add(image)
+    >>> model = total.result()
+    """
+
+    def __init__(self):
+        self._data = None
+        self._error2 = None
+        self._mask = None
+        self._use_error = None
+        self._headers = []
+        self._slitmap = None
+
+    def __len__(self):
+        return len(self._headers)
+
+    def add(self, image: Image):
+        """Add an image to the sum
+
+        Parameters
+        ----------
+        image : Image
+            image to add; the error is used if the first image added has one and is not a bias
+        """
+        dim = image.getDim()
+        if self._data is None:
+            self._data = numpy.zeros(dim, dtype=float)
+            self._error2 = numpy.zeros(dim, dtype=float)
+            self._mask = numpy.ones(dim, dtype=bool)
+            self._use_error = image._header["IMAGETYP"] != "bias" and image._error is not None
+            self._slitmap = image.getSlitmap()
+        mask = image.getMask() if image._mask is not None else numpy.zeros(dim, dtype=bool)
+
+        data = numpy.array(image.getData(), dtype=float)
+        data[mask] = numpy.nan
+        self._data += numpy.where(numpy.isnan(data), 0.0, data)
+        if self._use_error:
+            error = numpy.array(image.getError(), dtype=float)
+            error[mask] = numpy.nan
+            error2 = error ** 2
+            self._error2 += numpy.where(numpy.isnan(error2), 0.0, error2)
+        self._mask &= mask
+        self._headers.append(image._header)
+
+    def result(self) -> Image:
+        """The summed image, as ``combineImages(method="sum", ...)`` would return it"""
+        if self._data is None:
+            raise ValueError("no images were added")
+        new_image = self._data
+        new_error = numpy.sqrt(self._error2)
+        new_mask = self._mask | numpy.isnan(new_image) | numpy.isnan(new_error)
+
+        new_header = self._headers[0]
+        if new_header is not None:
+            new_header["ISMASTER"] = (True, "Is this a combined (master) frame")
+            new_header["NFRAMES"] = (len(self._headers), "Number of exposures combined")
+            new_header["STATCOMB"] = ("sum", "Statistic used to combine images")
+            if new_header["IMAGETYP"] == "flat":
+                lamps = CON_LAMPS
+            elif new_header["IMAGETYP"] == "arc":
+                lamps = ARC_LAMPS
+            else:
+                lamps = []
+            if lamps:
+                new_lamps = set()
+                for header in self._headers:
+                    for lamp in lamps:
+                        if header.get(lamp) == "ON":
+                            new_lamps.add(lamp)
+                for lamp in new_lamps:
+                    new_header[lamp] = "ON"
+
+        combined_image = Image(data=new_image, error=new_error, mask=new_mask, header=new_header, slitmap=self._slitmap)
+        combined_image._individual_frames = individual_frames_table(self._headers)
+        return combined_image
+
+
 def _extension_indices(hdu):
     """Returns the indices of the ERROR, BADPIX and SLITMAP extensions of an open FITS file
 
