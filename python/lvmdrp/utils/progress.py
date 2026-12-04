@@ -10,9 +10,16 @@ when the run starts, when each step starts and ends (with its duration), at the 
 stages inside a step, and when the run ends or stops. The lines go to the log as usual
 and are also appended to a small text file next to it, so that either
 ``grep PROGRESS <log>`` or ``cat <progress file>`` answers "where is the run?".
+
+Each step's end line also gives the peak memory of the step. On Linux the peak (``VmHWM``)
+is reset at the start of each step, so the value is the step's own peak; where that is not
+possible (e.g. macOS) the peak of the process so far is given instead, marked "so far".
+The final line gives the peak of the whole run.
 """
 
 import datetime
+import resource
+import sys
 import time
 
 from lvmdrp import log
@@ -34,6 +41,30 @@ def format_duration(seconds: float) -> str:
     if minutes:
         return f'{minutes} min'
     return f'{secs} s'
+
+
+def reset_peak_memory() -> bool:
+    """Resets the peak memory of the process (Linux ``VmHWM``); returns whether it could."""
+    try:
+        with open('/proc/self/clear_refs', 'w') as f:
+            f.write('5')
+        return True
+    except OSError:
+        return False
+
+
+def peak_memory() -> float:
+    """Returns the peak memory of the process in GB: ``VmHWM`` on Linux (since the last
+    reset), else the peak since the start (``ru_maxrss``)."""
+    try:
+        with open('/proc/self/status') as f:
+            for line in f:
+                if line.startswith('VmHWM:'):
+                    return int(line.split()[1]) * 1024 / 1e9
+    except OSError:
+        pass
+    maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return maxrss / 1e9 if sys.platform == 'darwin' else maxrss * 1024 / 1e9
 
 
 def note(text: str) -> None:
@@ -69,6 +100,7 @@ class Progress:
         self.path = path
         self.dry_run = dry_run
         self.durations = {}
+        self.peaks = {}
         self.current_step = None
         self._t0 = None
 
@@ -99,8 +131,10 @@ class Progress:
         global _current
         total = format_duration(time.monotonic() - self._t0)
         times = ', '.join(f'{name} {format_duration(t)}' for name, t in self.durations.items())
+        peak = max(list(self.peaks.values()) + [peak_memory()])
         if exc_type is None:
-            self.write(f'finished, all {len(self.steps)} step{"" if len(self.steps) == 1 else "s"} done in {total}' + (f' ({times})' if times else ''))
+            self.write(f'finished, all {len(self.steps)} step{"" if len(self.steps) == 1 else "s"} done in {total}'
+                       + (f' ({times})' if times else '') + f', peak memory {peak:.1f} GB')
         else:
             where = f'in step {self.current_step}' if self.current_step else 'before the first step'
             self.write(f'STOPPED {where} after {total}: {exc_type.__name__}: {exc}'
@@ -130,15 +164,19 @@ class _Step:
         self.progress.current_step = None
         self.progress.write(f'{self._position()} started')
         self.progress.current_step = self.name
+        self._own_peak = reset_peak_memory()
         self._t0 = time.monotonic()
         return self
 
     def __exit__(self, exc_type, exc, tb):
         elapsed = time.monotonic() - self._t0
+        peak = peak_memory()
+        self.progress.peaks[self.name] = peak
+        memory = f'peak memory {peak:.1f} GB' + ('' if self._own_peak else ' so far')
         if exc_type is None:
             self.progress.durations[self.name] = elapsed
             self.progress.current_step = None
-            self.progress.write(f'{self._position()} done ({format_duration(elapsed)})')
+            self.progress.write(f'{self._position()} done ({format_duration(elapsed)}, {memory})')
         else:
             # leave current_step set, so that the final line names the step that failed
             self.progress.write(f'{self._position()} FAILED after {format_duration(elapsed)}')

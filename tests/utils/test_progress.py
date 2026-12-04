@@ -41,6 +41,35 @@ def test_progress_reports_steps_notes_and_the_end(tmp_path):
     assert len(_lines(path)) == len(lines)
 
 
+def test_peak_memory_is_reported_per_step_and_for_the_run(tmp_path, monkeypatch):
+    path = tmp_path / 'progress.txt'
+    peaks = iter([2.5, 7.25])
+    monkeypatch.setattr(progress, 'peak_memory', lambda: next(peaks, 1.0))
+    monkeypatch.setattr(progress, 'reset_peak_memory', lambda: True)
+    with progress.Progress('long-term', 60465, ['bias', 'trace'], path=path) as run:
+        with run.step('bias'):
+            pass
+        with run.step('trace'):
+            pass
+    lines = _lines(path)
+    assert lines[2].endswith(', peak memory 2.5 GB)')
+    assert lines[4].endswith(', peak memory 7.2 GB)')
+    assert lines[-1].endswith(', peak memory 7.2 GB')
+
+
+def test_peak_memory_without_reset_is_marked_so_far(tmp_path, monkeypatch):
+    path = tmp_path / 'progress.txt'
+    monkeypatch.setattr(progress, 'reset_peak_memory', lambda: False)
+    with progress.Progress('long-term', 60465, ['bias'], path=path) as run:
+        with run.step('bias'):
+            pass
+    assert _lines(path)[2].endswith(' GB so far)')
+
+
+def test_peak_memory_of_this_process():
+    assert 0.01 < progress.peak_memory() < 1000
+
+
 def test_progress_names_the_failed_step_and_raises(tmp_path):
     path = tmp_path / 'progress.txt'
     with pytest.raises(RuntimeError, match='no arcs'):
