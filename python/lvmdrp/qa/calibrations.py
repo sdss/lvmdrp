@@ -12,6 +12,17 @@ Two tables, meant to find suspect frames and masters from numbers rather than fi
   from the master itself (bias level and noise per quadrant, trace positions and widths, wavelength
   and LSF at the reference column, twilight fiber flat statistics, bad fibers and pixels). It works
   on any calibration set, so masters made by different versions can be compared epoch by epoch.
+
+Checks on the tables, written into a short summary per epoch (:func:`epoch_summary`) or for all
+the epochs of a master table (:func:`set_summary`):
+
+- :func:`check_masters`: masters that differ from those of the neighbouring epochs, both earlier
+  and later ones, so that a lasting change of the instrument (a step) is not taken for an outlier.
+- :func:`check_frames`: frames that differ from the other frames of the same kind and camera of
+  the epoch, and frames the pipeline flagged (``DRPQUAL``) or the observers did not mark good.
+
+Figures of a master table (:func:`plot_master_checks`): the main quantities against epoch, every
+quantity of each kind of master, and a map of where the checks fired.
 """
 
 import os
@@ -60,6 +71,43 @@ MASTER_KINDS = {
     'lsf': True,
     'fiberflat_twilight': False,
 }
+
+# columns of the master table compared with the neighbouring epochs, per kind of master
+MASTER_CHECKS = {
+    'bias': ['level_ll', 'level_lr', 'level_ul', 'level_ur', 'noise_ll', 'noise_lr', 'noise_ul', 'noise_ur',
+             'bad_pix_frac'],
+    'centroids': ['cent_median', 'cent_first', 'cent_last', 'cent_spacing', 'bad_fibers'],
+    'sigmas': ['sigma_median', 'sigma_p05', 'sigma_p95', 'bad_fibers'],
+    'wave': ['wave_median', 'disp_median', 'bad_fibers'],
+    'lsf': ['fwhm_median', 'fwhm_p05', 'fwhm_p95', 'bad_fibers'],
+    'fiberflat_twilight': ['sci_median', 'sci_scatter', 'sci_low', 'bad_fibers'],
+}
+# smallest change of a master worth reporting, whatever the scatter between epochs (units of the
+# column: electrons for the bias, pixels for traces, Angstrom for wavelength and LSF); chosen on the
+# 1.3.2 masters of all epochs
+MASTER_MIN_CHANGE = {
+    'level_ll': 0.3, 'level_lr': 0.3, 'level_ul': 0.3, 'level_ur': 0.3,
+    'noise_ll': 0.1, 'noise_lr': 0.1, 'noise_ul': 0.1, 'noise_ur': 0.1, 'bad_pix_frac': 0.001,
+    'cent_median': 0.5, 'cent_first': 0.5, 'cent_last': 0.5, 'cent_spacing': 0.02,
+    'sigma_median': 0.03, 'sigma_p05': 0.03, 'sigma_p95': 0.03,
+    'wave_median': 0.5, 'disp_median': 0.005, 'fwhm_median': 0.05, 'fwhm_p05': 0.05, 'fwhm_p95': 0.05,
+    'sci_median': 0.01, 'sci_scatter': 0.005, 'sci_low': 2, 'bad_fibers': 2,
+}
+# columns of the frame table compared between the frames of an epoch, and the smallest change worth
+# reporting (provisional: to be set on the frame tables of real builds)
+FRAME_CHECKS = [
+    (re.compile(r'^amp[1-4]_overscan_med$'), 2.0),
+    (re.compile(r'^amp[1-4]_overscan_std$'), 0.3),
+    (re.compile(r'^amp[1-4]_rdnoise$'), 0.3),
+    (re.compile(r'^amp[1-4]_gain$'), 0.05),
+    (re.compile(r'^fiber_shift$'), 0.3),
+    (re.compile(r'^fiber_cent_(min|max|avg)$'), 0.5),
+    (re.compile(r'^fiber_width_(min|max|avg)$'), 0.05),
+    (re.compile(r'^wave_(disp|fwhm)_rms_(min|median|max)$'), 0.0),
+    (re.compile(r'^fiberflat_factor\d+$'), 0.01),
+]
+# fewest frames of a kind and camera for the frames to be compared with each other
+MIN_FRAMES = 4
 
 
 def _qa_column(key):
@@ -450,6 +498,576 @@ def master_qa_table(epochs, calib_dir=None, drpver=None, redux_dir=None, kinds=N
     return pd.DataFrame(rows)
 
 
+def _decode(table):
+    """Text columns as str (FITS tables read back as bytes)"""
+    table = table.copy()
+    for col in table.columns:
+        if table[col].dtype == object:
+            table[col] = table[col].map(lambda v: v.decode() if isinstance(v, bytes) else v)
+    return table
+
+
+def master_departures(table, nsigma=5.0, neighbours=3, min_change=None):
+    """How far every master departs from those of the neighbouring epochs.
+
+    For each kind, camera and column of :data:`MASTER_CHECKS`, each epoch is compared with the
+    median of the `neighbours` epochs before it and, separately, of those after it. The threshold is
+    `nsigma` times the typical scatter between consecutive epochs (robust, over all epochs), and at
+    least the column's smallest change (:data:`MASTER_MIN_CHANGE`). The score is the smaller of the
+    two differences in units of the threshold, or 0 if they have opposite signs; a master is an
+    outlier if its score is above 1. The first and last epochs have one side only (``one_sided``).
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a master table (:func:`master_qa_table`)
+    nsigma : float, optional
+        threshold in units of the scatter between consecutive epochs
+    neighbours : int, optional
+        epochs on each side forming the reference (odd, so that one outlier among them does
+        not move their median)
+    min_change : dict, optional
+        smallest change per column, replacing those of :data:`MASTER_MIN_CHANGE`
+
+    Returns
+    -------
+    pandas.DataFrame
+        one row per epoch, kind, camera and column: ``value``, ``before`` and ``after`` (medians of
+        the neighbouring epochs, NaN for a missing side), ``threshold``, ``nsigma`` (the smaller
+        difference over the scatter), ``score``, ``one_sided`` and ``outlier``
+    """
+    min_change = {**MASTER_MIN_CHANGE, **(min_change or {})}
+    rows = []
+    for (kind, camera), group in _decode(table).groupby(['kind', 'camera']):
+        group = group.sort_values('epoch').reset_index(drop=True)
+        for col in MASTER_CHECKS.get(kind, []):
+            if col not in group:
+                continue
+            values = pd.to_numeric(group[col], errors='coerce').to_numpy(dtype=float)
+            good = np.where(np.isfinite(values))[0]
+            if good.size < 3:
+                continue
+            with _quiet():
+                scale = _robust_std(np.diff(values[good])) / np.sqrt(2)
+            threshold = max(nsigma * scale if np.isfinite(scale) else 0.0, min_change.get(col, 0.0))
+            for pos, i in enumerate(good):
+                before = good[max(0, pos - neighbours):pos]
+                after = good[pos + 1:pos + 1 + neighbours]
+                ref_before = float(np.median(values[before])) if before.size else np.nan
+                ref_after = float(np.median(values[after])) if after.size else np.nan
+                diffs = [values[i] - r for r in (ref_before, ref_after) if np.isfinite(r)]
+                diff = min(diffs, key=abs)
+                if len({np.sign(d) for d in diffs}) != 1:
+                    score = 0.0
+                elif threshold > 0:
+                    score = abs(diff) / threshold
+                else:
+                    score = np.inf if diff != 0 else 0.0
+                rows.append({'epoch': int(group.epoch[i]), 'kind': kind, 'camera': camera, 'column': col,
+                             'value': float(values[i]), 'before': ref_before, 'after': ref_after,
+                             'threshold': threshold, 'nsigma': diff / scale if scale > 0 else np.inf,
+                             'score': score, 'one_sided': len(diffs) == 1, 'outlier': score > 1})
+    columns = ['epoch', 'kind', 'camera', 'column', 'value', 'before', 'after', 'threshold', 'nsigma',
+               'score', 'one_sided', 'outlier']
+    return pd.DataFrame(rows, columns=columns)
+
+
+def check_masters(table, epochs=None, nsigma=5.0, neighbours=3, min_change=None):
+    """Masters that differ from those of the neighbouring epochs.
+
+    For each kind, camera and column of :data:`MASTER_CHECKS`, each epoch is compared with the
+    median of the `neighbours` epochs before it and, separately, of those after it. It is an
+    outlier if it differs from both, in the same direction, by more than the threshold: `nsigma`
+    times the typical scatter between consecutive epochs (robust, over all epochs), and at least
+    the column's smallest change (:data:`MASTER_MIN_CHANGE`). A lasting change of the instrument
+    differs from one side only, so it is not reported. The first and last epochs have one side
+    only; they are reported against it and marked ``one_sided``, since there an outlier cannot be
+    told from a step.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a master table (:func:`master_qa_table`), with as many epochs as possible: the epochs
+        not checked are the reference
+    epochs : iterable of int, optional
+        epochs to report; by default all
+    nsigma : float, optional
+        threshold in units of the scatter between consecutive epochs
+    neighbours : int, optional
+        epochs on each side forming the reference (odd, so that one outlier among them does
+        not move their median)
+    min_change : dict, optional
+        smallest change per column, replacing those of :data:`MASTER_MIN_CHANGE`
+
+    Returns
+    -------
+    pandas.DataFrame
+        one row per outlier: ``epoch``, ``kind``, ``camera``, ``column``, ``value``, ``before``
+        and ``after`` (medians of the neighbouring epochs, NaN for a missing side), ``threshold``,
+        ``nsigma`` (the smaller difference over the scatter) and ``one_sided``
+    """
+    departures = master_departures(table, nsigma=nsigma, neighbours=neighbours, min_change=min_change)
+    outliers = departures[departures.outlier]
+    if epochs is not None:
+        outliers = outliers[outliers.epoch.isin(list(epochs))]
+    columns = ['epoch', 'kind', 'camera', 'column', 'value', 'before', 'after', 'threshold', 'nsigma',
+               'one_sided']
+    return outliers[columns].reset_index(drop=True)
+
+
+def check_frames(table, nsigma=5.0, min_frames=MIN_FRAMES):
+    """Frames that differ from the other frames of the same kind and camera of the epoch.
+
+    For each calibration kind (``calib``), camera and column of :data:`FRAME_CHECKS`, a frame is
+    an outlier if it differs from the median of the other frames by more than `nsigma` times their
+    robust scatter and by at least the column's smallest change. Kinds with fewer than
+    `min_frames` frames of a camera are not compared. Frames with ``DRPQUAL`` not 0, or ``QAQUAL``
+    other than GOOD, are reported too (column ``drpqual`` or ``qaqual``).
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a frame table (:func:`frame_qa_table`)
+    nsigma : float, optional
+        threshold in units of the scatter of the frames
+    min_frames : int, optional
+        fewest frames of a kind and camera to compare them
+
+    Returns
+    -------
+    pandas.DataFrame
+        one row per outlier: ``expnum``, ``night``, ``calib``, ``camera``, ``column``, ``value``,
+        ``reference`` (median of the other frames), ``threshold`` and ``nsigma``
+    """
+    table = _decode(table)
+    rows = []
+    for (calib, camera), group in table.groupby(['calib', 'camera']):
+        group = group.reset_index(drop=True)
+        for col in group.columns:
+            minimum = next((m for pattern, m in FRAME_CHECKS if pattern.match(col)), None)
+            if minimum is None or len(group) < min_frames:
+                continue
+            values = pd.to_numeric(group[col], errors='coerce').to_numpy(dtype=float)
+            for i in np.where(np.isfinite(values))[0]:
+                others = np.delete(values, i)
+                others = others[np.isfinite(others)]
+                if others.size < min_frames - 1:
+                    continue
+                reference = float(np.median(others))
+                scale = _robust_std(others)
+                threshold = max(nsigma * scale, minimum)
+                diff = values[i] - reference
+                if abs(diff) > threshold:
+                    rows.append({'expnum': int(group.expnum[i]), 'night': int(group.night[i]), 'calib': calib,
+                                 'camera': camera, 'column': col, 'value': float(values[i]),
+                                 'reference': reference, 'threshold': threshold,
+                                 'nsigma': diff / scale if scale > 0 else np.inf})
+    flagged = {}
+    if 'drpqual' in table:
+        flagged['drpqual'] = pd.to_numeric(table.drpqual, errors='coerce').fillna(0) != 0
+    if 'qaqual' in table:
+        qaqual = table.qaqual.fillna('').astype(str).str.strip()
+        flagged['qaqual'] = (qaqual != '') & (qaqual != 'GOOD')
+    for flag, bad in flagged.items():
+        if bad.any():
+            for _, frame in table[bad].iterrows():
+                rows.append({'expnum': int(frame.expnum), 'night': int(frame.night), 'calib': frame.calib,
+                             'camera': frame.camera, 'column': flag, 'value': frame[flag],
+                             'reference': np.nan, 'threshold': np.nan, 'nsigma': np.nan})
+    columns = ['expnum', 'night', 'calib', 'camera', 'column', 'value', 'reference', 'threshold', 'nsigma']
+    return pd.DataFrame(rows, columns=columns)
+
+
+def _number(value):
+    return f'{value:.4g}' if isinstance(value, (float, np.floating)) and np.isfinite(value) else str(value)
+
+
+def _master_lines(outliers):
+    """One line per master outlier"""
+    lines = []
+    for _, o in outliers.sort_values(['kind', 'camera', 'column']).iterrows():
+        sides = ', '.join(f'{name} {_number(o[name])}' for name in ('before', 'after') if np.isfinite(o[name]))
+        lines.append(f'  {o.kind} {o.camera} {o.column}: {_number(o.value)} ({sides}; '
+                     f'{_number(o.nsigma)} sigma{"; one-sided, may be a step" if o.one_sided else ""})')
+    return lines
+
+
+def set_summary(table, master_outliers, label=None):
+    """Text summary of the master checks of all the epochs of a master table.
+
+    The number of masters and outliers of each epoch first, then the outliers of each epoch that
+    has any, one per line as in :func:`epoch_summary`.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        the master table that was checked
+    master_outliers : pandas.DataFrame
+        result of :func:`check_masters` on all its epochs
+    label : str, optional
+        pipeline version or calibration set, for the title
+
+    Returns
+    -------
+    str
+        the summary
+    """
+    epochs = sorted(int(e) for e in table.epoch.unique())
+    title = f'Data quality of the masters of {len(epochs)} calibration epochs' + (f' ({label})' if label else '')
+    one_sided = master_outliers.one_sided.astype(bool)
+    lines = [title, '=' * len(title), '',
+             f'{len(table)} masters, {len(master_outliers)} outliers ({int(one_sided.sum())} one-sided, '
+             f'in the first and last epochs, where an outlier cannot be told from a step)', '',
+             'epoch   masters  two-sided  one-sided   (outliers)']
+    for epoch in epochs:
+        mine = master_outliers.epoch == epoch
+        lines.append(f'{epoch}  {int((table.epoch == epoch).sum()):7d}  {int((mine & ~one_sided).sum()):9d}  '
+                     f'{int((mine & one_sided).sum()):9d}')
+    for epoch in epochs:
+        outliers = master_outliers[master_outliers.epoch == epoch]
+        if len(outliers):
+            lines.extend(['', f'{epoch}: {len(outliers)} outliers'] + _master_lines(outliers))
+    return '\n'.join(lines) + '\n'
+
+
+def epoch_summary(epoch, master_outliers=None, frame_outliers=None, n_masters=None, n_frames=None,
+                  reference_epochs=None, label=None):
+    """Text summary of the checks of a calibration epoch: the outliers found, one per line.
+
+    Parameters
+    ----------
+    epoch : int
+        MJD of the calibration epoch
+    master_outliers, frame_outliers : pandas.DataFrame, optional
+        results of :func:`check_masters` and :func:`check_frames`; None if not checked
+    n_masters, n_frames : int, optional
+        number of masters and frames checked
+    reference_epochs : list[int], optional
+        epochs the masters were compared with
+    label : str, optional
+        pipeline version or calibration set, for the title
+
+    Returns
+    -------
+    str
+        the summary
+    """
+    title = f'Data quality of calibration epoch {epoch}' + (f' ({label})' if label else '')
+    lines = [title, '=' * len(title), '']
+    if master_outliers is None:
+        lines.append('masters: not checked')
+    else:
+        near = ''
+        if reference_epochs:
+            ref = sorted(e for e in reference_epochs if e != epoch)
+            near = f', against {len(ref)} other epochs ({ref[0]} to {ref[-1]})' if ref else ''
+        lines.append(f'masters: {n_masters if n_masters is not None else "?"} checked{near}; '
+                     f'{len(master_outliers)} outliers')
+        lines.extend(_master_lines(master_outliers))
+    lines.append('')
+    if frame_outliers is None:
+        lines.append('frames: not checked')
+    else:
+        lines.append(f'frames: {n_frames if n_frames is not None else "?"} checked; {len(frame_outliers)} outliers')
+        for _, o in frame_outliers.sort_values(['calib', 'camera', 'expnum', 'column']).iterrows():
+            ref = '' if not np.isfinite(o.reference) else f' (others {_number(o.reference)}; {_number(o.nsigma)} sigma)'
+            lines.append(f'  {o.calib} {o.camera} {o.expnum} (night {o.night}) {o.column}: {_number(o.value)}{ref}')
+    return '\n'.join(lines) + '\n'
+
+
+def epoch_summary_path(epoch, drpver, redux_dir=None):
+    """Default path of the summary: beside the log and progress file of the epoch build"""
+    return os.path.join(night_dir(drpver, epoch, redux_dir), f'lvm-calibrations-{CALIB_TILEID}-{epoch}-qa.txt')
+
+
+# figures of a master table: quantities shown, with their titles, in the figure of the main quantities
+# (kind, columns, title, combine the columns with their maximum, subtract the camera's median)
+MAIN_QUANTITIES = [
+    ('bias', ['level_ll', 'level_lr', 'level_ul', 'level_ur'], 'Bias: highest quadrant level (e-)', True, False),
+    ('bias', ['noise_ll', 'noise_lr', 'noise_ul', 'noise_ur'], 'Bias: noisiest quadrant (e-)', True, False),
+    ('centroids', ['cent_median'], 'Fiber position, change (pixels)', False, True),
+    ('sigmas', ['sigma_median'], 'Fiber width, sigma (pixels)', False, False),
+    ('wave', ['wave_median'], 'Wavelength at the reference column, change (A)', False, True),
+    ('lsf', ['fwhm_median'], 'Line width, LSF FWHM (A)', False, False),
+]
+QUANTITY_TITLES = {
+    'level_ll': 'level, lower-left quadrant (e-)', 'level_lr': 'level, lower-right quadrant (e-)',
+    'level_ul': 'level, upper-left quadrant (e-)', 'level_ur': 'level, upper-right quadrant (e-)',
+    'noise_ll': 'noise, lower-left quadrant (e-)', 'noise_lr': 'noise, lower-right quadrant (e-)',
+    'noise_ul': 'noise, upper-left quadrant (e-)', 'noise_ur': 'noise, upper-right quadrant (e-)',
+    'bad_pix_frac': 'fraction of bad pixels',
+    'cent_median': 'median fiber position at the reference column (pixel row)',
+    'cent_first': 'position of the first fiber (pixel row)', 'cent_last': 'position of the last fiber (pixel row)',
+    'cent_spacing': 'median fiber spacing (pixels)', 'bad_fibers': 'bad fibers (count)',
+    'sigma_median': 'median fiber width, sigma (pixels)', 'sigma_p05': 'fiber width, 5th percentile (pixels)',
+    'sigma_p95': 'fiber width, 95th percentile (pixels)',
+    'wave_median': 'median wavelength at the reference column (A)',
+    'disp_median': 'median dispersion at the reference column (A/pixel)',
+    'fwhm_median': 'median line width, FWHM (A)', 'fwhm_p05': 'line width, 5th percentile (A)',
+    'fwhm_p95': 'line width, 95th percentile (A)',
+    'sci_median': 'median of the science fibers', 'sci_scatter': 'scatter of the science fibers',
+    'sci_low': 'science fibers below half the median (count)',
+}
+KIND_TITLES = {'bias': 'Master bias', 'centroids': 'Fiber positions (traces)', 'sigmas': 'Fiber widths (traces)',
+               'wave': 'Wavelength solution', 'lsf': 'Line width (LSF)', 'fiberflat_twilight': 'Twilight fiber flat'}
+# one colour and marker per spectrograph (the first slots of a colour-blind-safe categorical palette)
+SPECTROGRAPH_STYLE = {'1': ('#257de0', 'o'), '2': ('#f47230', 's'), '3': ('#00b894', '^')}
+MAP_COLORS = ['#ffffff', '#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e']
+MAP_BOUNDS = [0, 0.25, 0.5, 0.75, 1.0, 1.5, 2, 4, np.inf]
+
+
+def _new_figure(nrows, ncols, height, width=18, **kwargs):
+    """A figure with a grid of axes, drawn without pyplot and in matplotlib's default style"""
+    from matplotlib.figure import Figure
+    fig = Figure(figsize=(width, height), layout='constrained')
+    axes = fig.subplots(nrows, ncols, squeeze=False, **kwargs)
+    return fig, axes
+
+
+def _epoch_axis(ax, epochs):
+    ax.set_xticks(range(len(epochs)), [str(e) for e in epochs], rotation=90, fontsize=7)
+    ax.set_xlabel('calibration epoch')
+
+
+def _value_panel(ax, table, outliers, kind, cols, x_of, combine=False, relative=False, cameras=None):
+    """One panel: the value of each camera against epoch, the outliers of the checks ringed"""
+    for camera, (color, marker), label in cameras:
+        group = table[(table.kind == kind) & (table.camera == camera)].sort_values('epoch')
+        if group.empty or not set(cols).issubset(group.columns):
+            continue
+        values = group[cols].apply(pd.to_numeric, errors='coerce')
+        values = (values.max(axis=1) if combine else values[cols[0]]).to_numpy(dtype=float)
+        if relative:
+            with _quiet():
+                values = values - np.nanmedian(values)
+        xs = [x_of[e] for e in group.epoch]
+        ax.plot(xs, values, '-', color=color, lw=1.5, marker=marker, ms=4, label=label)
+        mine = outliers[(outliers.kind == kind) & (outliers.camera == camera) & outliers.column.isin(cols)]
+        for epoch, rows in mine.groupby('epoch'):
+            y = values[list(group.epoch).index(epoch)]
+            one = bool(rows.one_sided.all())
+            ax.scatter([x_of[epoch]], [y], s=170, facecolors='none', edgecolors='black', zorder=5,
+                       linewidths=1.2 if one else 1.8, linestyle='--' if one else '-')
+    ax.grid(axis='y', color='#e0e0e0', lw=0.6)
+    ax.spines[['top', 'right']].set_visible(False)
+
+
+def _header(fig, axes, title, height):
+    """Title, legend and room for them at the top of a figure of value panels (sizes in inches)"""
+    fig.suptitle(title, fontsize=14, x=0.01, ha='left', y=1 - 0.08 / height)
+    _legend(fig, axes, 1 - 0.38 / height)
+    fig.get_layout_engine().set(rect=(0, 0, 1, 1 - 1.25 / height))
+
+
+def _legend(fig, axes, top, extra=True):
+    from matplotlib.lines import Line2D
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    if extra:
+        handles += [Line2D([], [], ls='none', marker='o', ms=12, mfc='none', mec='black', mew=1.8),
+                    Line2D([], [], ls='none', marker='o', ms=12, mfc='none', mec='black', mew=1.2)]
+        labels += ['outlier (differs from the epochs on both sides)', 'first/last epoch, one-sided (dashed ring)']
+    fig.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, top), ncol=3, frameon=False,
+               fontsize=13, markerscale=1.6)
+
+
+def _spectrograph_cameras(channel):
+    return [(channel + sp, style, f'spectrograph {sp} (cameras b{sp}, r{sp}, z{sp})')
+            for sp, style in SPECTROGRAPH_STYLE.items()]
+
+
+def plot_master_values(table, outliers, path, label=None):
+    """Figure of the main quantities of the masters against epoch.
+
+    One row of panels per quantity of :data:`MAIN_QUANTITIES`, one column per channel, one line per
+    spectrograph; the outliers of :func:`check_masters` are ringed (dashed for the one-sided ones of
+    the first and last epochs). Fiber positions and wavelengths are shown as the change from the
+    camera's median over all epochs.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a master table (:func:`master_qa_table`)
+    outliers : pandas.DataFrame
+        result of :func:`check_masters` on it
+    path : str
+        output PNG
+    label : str, optional
+        pipeline version or calibration set, for the title
+    """
+    import matplotlib
+    table = _decode(table)
+    epochs = sorted(int(e) for e in table.epoch.unique())
+    x_of = {e: i for i, e in enumerate(epochs)}
+    height = 3.0 * len(MAIN_QUANTITIES) + 1.2
+    with matplotlib.style.context('default'):
+        fig, axes = _new_figure(len(MAIN_QUANTITIES), 3, height, sharex=True)
+        for r, (kind, cols, title, combine, relative) in enumerate(MAIN_QUANTITIES):
+            for c, channel in enumerate('brz'):
+                ax = axes[r, c]
+                _value_panel(ax, table, outliers, kind, cols, x_of, combine=combine, relative=relative,
+                             cameras=_spectrograph_cameras(channel))
+                ax.set_title(title, fontsize=13, loc='left', weight='bold')
+                if r == 0:
+                    ax.annotate(f'channel {channel}', xy=(0.5, 1.22), xycoords='axes fraction', ha='center',
+                                fontsize=16, weight='bold')
+        for ax in axes[-1]:
+            _epoch_axis(ax, epochs)
+        name = f'{label} masters' if label else 'Masters'
+        _header(fig, axes, f'{name}, {len(epochs)} epochs: the main quantities. "Change" = minus the camera\'s '
+                'median over all epochs', height)
+        fig.savefig(path, dpi=90)
+    log.info(f'wrote {path}')
+
+
+def plot_master_quantities(table, outliers, kind, path, label=None):
+    """Figure of every quantity measured on one kind of master, as measured, against epoch.
+
+    One row of panels per column of :data:`MASTER_CHECKS` for the kind, one column per channel, one
+    line per spectrograph (one per channel for the fiber flats); outliers ringed as in
+    :func:`plot_master_values`; the first and last epochs shaded.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a master table (:func:`master_qa_table`)
+    outliers : pandas.DataFrame
+        result of :func:`check_masters` on it
+    kind : str
+        kind of master, one of :data:`MASTER_CHECKS`
+    path : str
+        output PNG
+    label : str, optional
+        pipeline version or calibration set, for the title
+    """
+    import matplotlib
+    table = _decode(table)
+    epochs = sorted(int(e) for e in table.epoch.unique())
+    x_of = {e: i for i, e in enumerate(epochs)}
+    cols = [c for c in MASTER_CHECKS[kind] if c in table.columns]
+    height = 2.6 * len(cols) + 2.0
+    with matplotlib.style.context('default'):
+        fig, axes = _new_figure(len(cols), 3, height, sharex=True)
+        for r, col in enumerate(cols):
+            for c, channel in enumerate('brz'):
+                ax = axes[r, c]
+                cameras = ([(channel, ('#404040', 'o'), 'master of the channel')] if not MASTER_KINDS[kind]
+                           else _spectrograph_cameras(channel))
+                _value_panel(ax, table, outliers, kind, [col], x_of, cameras=cameras)
+                ax.axvspan(-0.5, 0.5, color='#f0f0f0', zorder=0)
+                ax.axvspan(len(epochs) - 1.5, len(epochs) - 0.5, color='#f0f0f0', zorder=0)
+                ax.set_title(QUANTITY_TITLES.get(col, col), fontsize=13, loc='left', weight='bold')
+                if r == 0:
+                    ax.annotate(f'channel {channel}', xy=(0.5, 1.22), xycoords='axes fraction', ha='center',
+                                fontsize=16, weight='bold')
+        for ax in axes[-1]:
+            _epoch_axis(ax, epochs)
+        name = f'{label} ' if label else ''
+        _header(fig, axes, f'{name}{KIND_TITLES[kind].lower()}: every quantity measured, as measured '
+                '(grey bands: first and last epochs)', height)
+        fig.savefig(path, dpi=80)
+    log.info(f'wrote {path}')
+
+
+def plot_master_map(departures, path, label=None):
+    """Map of the master checks: where they fired.
+
+    One panel per kind of master, one row per camera, one column per epoch; the colour is the
+    largest score (:func:`master_departures`) over the master's quantities, so 1 is the threshold
+    for reporting; outliers are marked with red dots, the one-sided ones of the first and last
+    epochs with red rings.
+
+    Parameters
+    ----------
+    departures : pandas.DataFrame
+        result of :func:`master_departures`
+    path : str
+        output PNG
+    label : str, optional
+        pipeline version or calibration set, for the title
+    """
+    import matplotlib
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    from matplotlib.lines import Line2D
+    best = departures.groupby(['epoch', 'kind', 'camera']).agg(score=('score', 'max'),
+                                                                one_sided=('one_sided', 'all')).reset_index()
+    epochs = sorted(int(e) for e in best.epoch.unique())
+    kinds = [k for k in MASTER_CHECKS if k in set(best.kind)]
+    rows = {k: sorted(best[best.kind == k].camera.unique(), key=lambda c: ('brz'.index(c[0]), c)) for k in kinds}
+    cmap, norm = ListedColormap(MAP_COLORS), BoundaryNorm(MAP_BOUNDS[:-1] + [1e9], len(MAP_COLORS))
+    with matplotlib.style.context('default'):
+        fig, axes = _new_figure(len(kinds), 1, 15, width=16, sharex=True,
+                                gridspec_kw={'height_ratios': [len(rows[k]) for k in kinds]})
+        for ax, kind in zip(axes[:, 0], kinds):
+            grid = np.full((len(rows[kind]), len(epochs)), np.nan)
+            one = np.zeros(grid.shape, dtype=bool)
+            for _, b in best[best.kind == kind].iterrows():
+                i, j = rows[kind].index(b.camera), epochs.index(int(b.epoch))
+                grid[i, j], one[i, j] = b.score, b.one_sided
+            image = ax.imshow(np.clip(grid, 0, 1e8), cmap=cmap, norm=norm, aspect='auto', interpolation='nearest')
+            ax.set_xticks(np.arange(len(epochs) + 1) - 0.5, minor=True)
+            ax.set_yticks(np.arange(len(rows[kind]) + 1) - 0.5, minor=True)
+            ax.grid(which='minor', color='#d8d8d8', lw=0.5)
+            ax.tick_params(which='minor', length=0)
+            for mask, face, edge in (((grid > 1) & ~one, '#c00000', 'white'), ((grid > 1) & one, 'white', '#c00000')):
+                yy, xx = np.where(mask)
+                ax.scatter(xx, yy, s=70, marker='o', facecolors=face, edgecolors=edge, linewidths=1.5, zorder=5)
+            ax.set_yticks(range(len(rows[kind])), rows[kind], fontsize=9)
+            ax.set_title(KIND_TITLES[kind], fontsize=12, loc='left', weight='bold')
+        _epoch_axis(axes[-1, 0], epochs)
+        colorbar = fig.colorbar(image, ax=axes[:, 0].tolist(), ticks=MAP_BOUNDS[:-1], fraction=0.02, pad=0.01)
+        colorbar.set_ticklabels(['0', '0.25', '0.5', '0.75', '1', '1.5', '2', '>=4'])
+        colorbar.set_label('departure from the neighbouring epochs / threshold')
+        handles = [Line2D([], [], ls='none', marker='o', ms=9, mfc='#c00000', mec='white'),
+                   Line2D([], [], ls='none', marker='o', ms=9, mfc='white', mec='#c00000', mew=1.8)]
+        fig.legend(handles, ['outlier: differs from the epochs on both sides',
+                             'first or last epoch: one-sided, may be a step'],
+                   loc='outside lower center', ncol=2, frameon=False, fontsize=11)
+        name = f'{label} masters' if label else 'Masters'
+        fig.suptitle(f'{name}: how far each master departs from the neighbouring epochs (largest over its '
+                     'quantities; 1 = the threshold for reporting)', fontsize=12, x=0.01, ha='left')
+        fig.savefig(path, dpi=100)
+    log.info(f'wrote {path}')
+
+
+def plot_master_checks(table, outdir, label=None, nsigma=5.0, prefix='lvm-qa_masters'):
+    """Write all the figures of a master table into a directory.
+
+    ``{prefix}-values.png`` (:func:`plot_master_values`), ``{prefix}-values-{kind}.png`` for each kind
+    of master (:func:`plot_master_quantities`) and ``{prefix}-map.png`` (:func:`plot_master_map`).
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a master table (:func:`master_qa_table`)
+    outdir : str
+        output directory
+    label : str, optional
+        pipeline version or calibration set, for the titles
+    nsigma : float, optional
+        threshold of the checks
+    prefix : str, optional
+        start of the file names
+
+    Returns
+    -------
+    list[str]
+        the paths written
+    """
+    table = _decode(table)
+    os.makedirs(outdir, exist_ok=True)
+    departures = master_departures(table, nsigma=nsigma)
+    outliers = departures[departures.outlier]
+    paths = [os.path.join(outdir, f'{prefix}-values.png')]
+    plot_master_values(table, outliers, paths[0], label=label)
+    for kind in MASTER_CHECKS:
+        if (table.kind == kind).any():
+            paths.append(os.path.join(outdir, f'{prefix}-values-{kind}.png'))
+            plot_master_quantities(table, outliers, kind, paths[-1], label=label)
+    paths.append(os.path.join(outdir, f'{prefix}-map.png'))
+    plot_master_map(departures, paths[-1], label=label)
+    return paths
+
+
 def write_qa_table(table, path, overwrite=True):
     """Write a QA table as a FITS binary table.
 
@@ -476,6 +1094,11 @@ def write_qa_table(table, path, overwrite=True):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     Table.from_pandas(table).write(path, overwrite=overwrite)
     log.info(f'wrote {len(table)} rows to {path}')
+
+
+def read_qa_table(path):
+    """Read a QA table written by :func:`write_qa_table` as a pandas.DataFrame, text as str"""
+    return _decode(Table.read(path).to_pandas())
 
 
 def frame_qa_path(epoch, drpver, redux_dir=None):

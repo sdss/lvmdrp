@@ -8,8 +8,9 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
-from lvmdrp.qa.calibrations import (frame_qa_table, header_qa_values, master_qa_table, master_path,
-                                    night_dir, write_qa_table)
+from lvmdrp.qa.calibrations import (check_frames, check_masters, epoch_summary, frame_qa_table,
+                                    header_qa_values, master_qa_table, master_path, night_dir,
+                                    write_qa_table)
 
 
 DRPVER = 'qatest'
@@ -165,3 +166,168 @@ def test_master_qa_table(calib_set):
     assert flat.sci_low == 1
     # quality values of a single input frame are not carried from the master header
     assert 'amp1_overscan_med' not in table.columns
+
+
+def _master_series(values, kind='bias', column='noise_ll', camera='b1', start=60000):
+    """A master table with one value per epoch, epochs 10 days apart"""
+    import pandas as pd
+    return pd.DataFrame({'epoch': [start + 10 * i for i in range(len(values))], 'kind': kind,
+                         'camera': camera, column: values})
+
+
+def test_check_masters_outlier_but_not_step():
+    rng = np.random.default_rng(1)
+    values = 0.1 + 0.005 * rng.standard_normal(20)
+    values[5] = 0.5                     # one noisy master
+    values[12:] += 0.4                  # a lasting change from epoch 12 on
+    table = _master_series(values)
+    outliers = check_masters(table)
+    assert list(outliers.epoch) == [60050]
+    row = outliers.iloc[0]
+    assert (row.kind, row.camera, row.column) == ('bias', 'b1', 'noise_ll')
+    assert row.value == 0.5 and not row.one_sided
+    assert row.nsigma > 5
+
+
+def test_check_masters_small_change_and_epochs():
+    values = np.full(10, 0.1)
+    values[3] = 0.15                    # above any scatter (none), below the smallest change of 0.1
+    values[6] = 0.3
+    table = _master_series(values)
+    assert list(check_masters(table).epoch) == [60060]
+    assert list(check_masters(table, min_change={'noise_ll': 0.01}).epoch) == [60030, 60060]
+    assert len(check_masters(table, epochs=[60030])) == 0
+
+
+def test_check_masters_last_epoch_one_sided():
+    values = np.full(8, 0.1)
+    values[-1] = 0.6
+    outliers = check_masters(_master_series(values))
+    assert list(outliers.epoch) == [60070]
+    assert outliers.iloc[0].one_sided and np.isnan(outliers.iloc[0].after)
+
+
+def _frames(n=8):
+    import pandas as pd
+    table = pd.DataFrame({'expnum': 1000 + np.arange(n), 'night': 60100, 'calib': 'bias', 'camera': 'b1',
+                          'amp1_overscan_med': 972.0 + 0.1 * np.arange(n), 'amp1_rdnoise': 2.6,
+                          'drpqual': 0, 'qaqual': 'GOOD', 'ldls': 'OFF'})
+    return table
+
+
+def test_check_frames():
+    table = _frames()
+    table.loc[2, 'amp1_overscan_med'] = 990.0   # 18 ADU off
+    table.loc[4, 'amp1_overscan_med'] = 973.5   # within the smallest change of 2 ADU
+    table.loc[5, 'drpqual'] = 4
+    table.loc[6, 'qaqual'] = 'BAD'
+    outliers = check_frames(table)
+    assert sorted(zip(outliers.expnum, outliers.column)) == [
+        (1002, 'amp1_overscan_med'), (1005, 'drpqual'), (1006, 'qaqual')]
+    # too few frames to compare: only the flags
+    assert list(check_frames(table.iloc[:3]).column) == []
+
+
+def test_epoch_summary():
+    values = np.full(8, 0.1)
+    values[3] = 0.5
+    table = _master_series(values)
+    summary = epoch_summary(60030, master_outliers=check_masters(table, epochs=[60030]), n_masters=1,
+                            reference_epochs=sorted(table.epoch), label='qatest')
+    assert summary.splitlines()[0] == 'Data quality of calibration epoch 60030 (qatest)'
+    assert 'masters: 1 checked, against 7 other epochs (60000 to 60070); 1 outliers' in summary
+    assert '  bias b1 noise_ll: 0.5 (before 0.1, after 0.1;' in summary
+    assert 'frames: not checked' in summary
+
+
+def test_qa_calib_check_cli(tmp_path):
+    from click.testing import CliRunner
+    from lvmdrp.cli.drp import cli
+    values = np.full(8, 0.1)
+    values[3] = 0.5
+    path = str(tmp_path / 'masters.fits')
+    write_qa_table(_master_series(values), path)
+    frames = _frames()
+    frames.loc[1, 'drpqual'] = 2
+    frames_path = str(tmp_path / 'frames.fits')
+    write_qa_table(frames, frames_path)
+    out = str(tmp_path / 'summary.txt')
+    result = CliRunner().invoke(cli, ['calibrations', 'qa-calib-check', '-e', '60030', '--masters-table', path,
+                                      '--frames-table', frames_path, '-o', out])
+    assert result.exit_code == 0, result.output
+    text = open(out).read()
+    assert '1 outliers' in text and 'bias b1 noise_ll: 0.5' in text
+    assert 'frames: 8 checked; 1 outliers' in text
+    assert '  bias b1 1001 (night 60100) drpqual: 2' in text
+
+
+def test_qa_calib_check_cli_all_epochs(tmp_path):
+    from click.testing import CliRunner
+    from lvmdrp.cli.drp import cli
+    values = np.full(8, 0.1)
+    values[3] = 0.5
+    values[-1] = 0.7
+    path = str(tmp_path / 'masters.fits')
+    write_qa_table(_master_series(values), path)
+    result = CliRunner().invoke(cli, ['calibrations', 'qa-calib-check', '--masters-table', path, '--no-plots'])
+    assert result.exit_code == 0, result.output
+    assert not list(tmp_path.glob('*.png'))
+    text = open(tmp_path / 'lvm-qa_masters-summary.txt').read()
+    assert text.splitlines()[0].startswith('Data quality of the masters of 8 calibration epochs')
+    assert '8 masters, 2 outliers (1 one-sided,' in text
+    assert '60030        1          1          0' in text
+    assert '60070        1          0          1' in text
+    assert '60030: 1 outliers\n  bias b1 noise_ll: 0.5' in text
+
+
+def _master_set(nepochs=8):
+    """A master table with every kind and camera, a few epochs, one outlier"""
+    import pandas as pd
+    from lvmdrp.qa.calibrations import MASTER_CHECKS, MASTER_KINDS
+    rng = np.random.default_rng(2)
+    rows = []
+    for kind, cols in MASTER_CHECKS.items():
+        cameras = ['b1', 'b2', 'b3', 'r1', 'r2', 'r3', 'z1', 'z2', 'z3'] if MASTER_KINDS[kind] else ['b', 'r', 'z']
+        for camera in cameras:
+            for i in range(nepochs):
+                rows.append({'epoch': 60000 + 10 * i, 'kind': kind, 'camera': camera,
+                             **{c: 1.0 + 0.0001 * rng.standard_normal() for c in cols}})
+    table = pd.DataFrame(rows)
+    table.loc[(table.kind == 'bias') & (table.camera == 'b1') & (table.epoch == 60030), 'noise_ll'] = 5.0
+    return table
+
+
+def test_master_departures_and_check_masters_agree():
+    from lvmdrp.qa.calibrations import master_departures, MASTER_CHECKS
+    table = _master_set()
+    departures = master_departures(table)
+    outliers = check_masters(table)
+    # one row per epoch, kind, camera and quantity
+    assert len(departures) == sum(
+        len(table[table.kind == k]) * len(c) for k, c in MASTER_CHECKS.items())
+    assert int(departures.outlier.sum()) == len(outliers)
+    row = departures[departures.outlier].iloc[0]
+    assert (row.epoch, row.kind, row.camera, row.column) == (60030, 'bias', 'b1', 'noise_ll')
+    assert row.score > 1 and departures.score.drop(row.name).max() <= 1
+
+
+def test_plot_master_checks(tmp_path):
+    from lvmdrp.qa.calibrations import plot_master_checks
+    paths = plot_master_checks(_master_set(), str(tmp_path), label='qatest')
+    names = sorted(os.path.basename(p) for p in paths)
+    assert names == sorted(['lvm-qa_masters-values.png', 'lvm-qa_masters-map.png'] +
+                           [f'lvm-qa_masters-values-{k}.png' for k in
+                            ('bias', 'centroids', 'sigmas', 'wave', 'lsf', 'fiberflat_twilight')])
+    assert all(os.path.getsize(p) > 10000 for p in paths)
+
+
+def test_qa_calib_check_cli_figures(tmp_path):
+    from click.testing import CliRunner
+    from lvmdrp.cli.drp import cli
+    path = str(tmp_path / 'masters.fits')
+    write_qa_table(_master_set(), path)
+    result = CliRunner().invoke(cli, ['calibrations', 'qa-calib-check', '--masters-table', path, '--label', 'qatest'])
+    assert result.exit_code == 0, result.output
+    assert len(list(tmp_path.glob('lvm-qa_masters-*.png'))) == 8
+    assert open(tmp_path / 'lvm-qa_masters-summary.txt').readline().startswith(
+        'Data quality of the masters of 8 calibration epochs (qatest)')

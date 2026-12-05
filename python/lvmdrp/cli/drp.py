@@ -57,7 +57,9 @@ from lvmdrp.qa.fiberflats import (
 )
 from lvmdrp.qa.science import qa_science_exposure, QA_PARTS as SCIENCE_QA_PARTS
 from lvmdrp.qa.calibrations import (frame_qa_table, master_qa_table, write_qa_table, frame_qa_path,
-                                    master_qa_path, MASTER_KINDS)
+                                    master_qa_path, MASTER_KINDS, read_qa_table, check_masters,
+                                    check_frames, epoch_summary, epoch_summary_path, set_summary,
+                                    plot_master_checks)
 
 
 from sdss_access import Access
@@ -1094,6 +1096,78 @@ def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kind
     click.echo(f'{len(table)} masters of {table.epoch.nunique()} epochs written to {output}')
 
 
+@cloup.command('qa-calib-check', short_help='Check the masters and frames of a calibration epoch and write a summary of the outliers', context_settings=dict(show_default=True))
+@click.option('-e', '--epoch', type=int, default=None, help='MJD of the calibration epoch. Without it, the masters of all the epochs of the master table are checked')
+@click.option('-d', '--drpver', type=str, default=None, help='Pipeline version of the build to check: with -e, its masters of the epoch are measured and its frame table read; without, its master table is checked')
+@click.option('--masters-table', type=str, default=None, help='Master table of the other epochs (qa-calib-masters). Defaults to the one of --drpver if it exists, else to the one of the calibration set')
+@click.option('--calib-dir', type=str, default=None, help='Calibration set whose master table is the default. Defaults to $LVM_MASTER_DIR')
+@click.option('--frames-table', type=str, default=None, help='Frame table of the epoch (qa-calib-frames). Defaults to the one of the --drpver build')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('--nsigma', type=float, default=5.0, help='Threshold, in units of the scatter between epochs (masters) or frames')
+@click.option('--label', type=str, default=None, help='Name of the set for the titles of the summary and figures. Defaults to --drpver, or the calibration set')
+@click.option('--plots/--no-plots', default=True, help='Without -e, also write the figures of the master table beside the summary')
+@click.option('-o', '--output', type=str, default=None, help='Summary file. Defaults, with -e, to lvm-calibrations-11111-{epoch}-qa.txt beside the log of the --drpver build, else in the current directory; without -e, to lvm-qa_masters-summary.txt beside the master table')
+def qa_calib_check_cli(epoch, drpver, masters_table, calib_dir, frames_table, redux_dir, nsigma, label, plots, output):
+    """Check a calibration epoch, or all of them, and write a short summary of the outliers.
+
+    Without -e, the masters of every epoch of the master table are checked (e.g. a whole calibration set,
+    after the calibrations are made) and one summary is written: the outliers per epoch, then their list.
+    With it come three kinds of figure (unless --no-plots): the main quantities against epoch
+    (lvm-qa_masters-values.png), every quantity of each kind of master (lvm-qa_masters-values-{kind}.png)
+    and a map of where the checks fired (lvm-qa_masters-map.png).
+
+    Masters: each is compared with the masters of the neighbouring epochs, earlier and later, from a
+    master table; a master is an outlier if it differs from both sides in the same direction (a lasting
+    change of the instrument differs from one side only). With --drpver, the epoch's masters are measured
+    in that build and replace those of the table, which should then preferably hold masters of the same
+    version. Frames: each is compared with the other frames of the same kind and camera of the epoch;
+    frames with DRPQUAL not 0 or QAQUAL not GOOD are listed too.
+    """
+    if masters_table is None:
+        candidates = ([master_qa_path(drpver=drpver, redux_dir=redux_dir)] if drpver else []) + [master_qa_path(calib_dir=calib_dir)]
+        masters_table = next((p for p in candidates if os.path.isfile(p)), None)
+        if masters_table is None:
+            raise click.UsageError(f'no master table found ({", ".join(candidates)}); make one with qa-calib-masters or give --masters-table')
+    import pandas as pd
+    table = read_qa_table(masters_table)
+    if epoch is None:
+        outliers = check_masters(table, nsigma=nsigma)
+        label = label or drpver or (os.path.basename(os.path.normpath(calib_dir)) if calib_dir else None)
+        summary = set_summary(table, outliers, label=label or masters_table)
+        output = output or os.path.join(os.path.dirname(os.path.abspath(masters_table)), 'lvm-qa_masters-summary.txt')
+        with open(output, 'w') as f:
+            f.write(summary)
+        click.echo('\n'.join(summary.splitlines()[:6]))
+        click.echo(f'written to {output} (masters of {masters_table})')
+        if plots:
+            for path in plot_master_checks(table, os.path.dirname(os.path.abspath(output)), label=label, nsigma=nsigma):
+                click.echo(f'figure written to {path}')
+        return
+    if drpver:
+        own = master_qa_table([epoch], drpver=drpver, redux_dir=redux_dir)
+        table = pd.concat([table[table.epoch != epoch], own], ignore_index=True)
+        n_masters = len(own)
+    else:
+        n_masters = int((table.epoch == epoch).sum())
+    master_outliers = check_masters(table, epochs=[epoch], nsigma=nsigma) if n_masters else None
+
+    frames_table = frames_table or (frame_qa_path(epoch, drpver, redux_dir=redux_dir) if drpver else None)
+    frame_outliers, n_frames = None, None
+    if frames_table and os.path.isfile(frames_table):
+        frames = read_qa_table(frames_table)
+        frame_outliers, n_frames = check_frames(frames, nsigma=nsigma), len(frames)
+
+    summary = epoch_summary(epoch, master_outliers=master_outliers, frame_outliers=frame_outliers,
+                            n_masters=n_masters, n_frames=n_frames,
+                            reference_epochs=sorted(table.epoch.unique()), label=label or drpver)
+    output = output or (epoch_summary_path(epoch, drpver, redux_dir=redux_dir) if drpver
+                        else f'lvm-calibrations-11111-{epoch}-qa.txt')
+    with open(output, 'w') as f:
+        f.write(summary)
+    click.echo(summary)
+    click.echo(f'written to {output} (masters compared using {masters_table})')
+
+
 @cli.command('fix-pixel-shifts', short_help='Fix the electronic pixel shifts in the raw data', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='the MJD to reduce')
 @click.option('-e', '--expnums', type=IntListType(), help='a list of exposure numbers to reduce')
@@ -1286,6 +1360,7 @@ calibrations.add_command(qa_raw_pixelflats_cli)
 calibrations.add_command(qa_fiberflats_cli)
 calibrations.add_command(qa_calib_frames_cli)
 calibrations.add_command(qa_calib_masters_cli)
+calibrations.add_command(qa_calib_check_cli)
 calibrations.add_command(qa_twilights_cli)
 calibrations.add_command(qa_domes_cli)
 calibrations.add_command(qa_wavelengths_cli)
