@@ -716,8 +716,8 @@ def set_summary(table, master_outliers, label=None):
     title = f'Data quality of the masters of {len(epochs)} calibration epochs' + (f' ({label})' if label else '')
     one_sided = master_outliers.one_sided.astype(bool)
     lines = [title, '=' * len(title), '',
-             f'{len(table)} masters, {len(master_outliers)} outliers ({int(one_sided.sum())} one-sided, '
-             f'in the first and last epochs, where an outlier cannot be told from a step)', '',
+             (f'{len(table)} masters, {len(master_outliers)} outliers ({int(one_sided.sum())} one-sided, '
+              f'in the first and last epochs, where an outlier cannot be told from a step)'), '',
              'epoch   masters  two-sided  one-sided   (outliers)']
     for epoch in epochs:
         mine = master_outliers.epoch == epoch
