@@ -56,6 +56,8 @@ from lvmdrp.qa.fiberflats import (
     flatfield_qa_name, default_flatfield_qa_dir, qa_twilight_sequence, qa_twilight_trends, qa_dome_sequence, qa_dome_trends, TELESCOPES as QA_TELESCOPES,
 )
 from lvmdrp.qa.science import qa_science_exposure, QA_PARTS as SCIENCE_QA_PARTS
+from lvmdrp.qa.calibrations import (frame_qa_table, master_qa_table, write_qa_table, frame_qa_path,
+                                    master_qa_path, MASTER_KINDS)
 
 
 from sdss_access import Access
@@ -1034,6 +1036,64 @@ def qa_fiberflats_cli(mjd_ref, channels, kind, epochs_file, flats_dir, drpver, r
         click.echo(f"dashboard written to {result['report']}")
 
 
+@cloup.command('qa-calib-frames', short_help='Write a table of the quality values of every calibration frame of an epoch build', context_settings=dict(show_default=True))
+@click.option('-e', '--epoch', type=int, required=True, help='MJD of the calibration epoch')
+@click.option('-d', '--drpver', type=str, default=drpver, help='Pipeline version of the build')
+@click.option('--epochs-file', type=str, default=None, help='Path to a calibration epochs file. Defaults to the one in lvmcore')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('-c', '--cameras', type=StrListType(), default=",".join(CAMERAS), help='Cameras to include')
+@click.option('-o', '--output', type=str, default=None, help='Output FITS table. Defaults to calib/lvm-qa_frames-{epoch}.fits in the epoch directory of the build')
+def qa_calib_frames_cli(epoch, drpver, epochs_file, redux_dir, cameras, output):
+    """Collect the quality values that the build wrote into the headers of each calibration frame's files.
+
+    One row per frame and camera: overscan, gain and read noise per amplifier, fiber shift and width,
+    wavelength and LSF fit RMS, twilight factors and gradient, DRPQUAL and QAQUAL. The frames are those
+    with a preprocessed file in the ancillary directories of the epoch's nights, so run it before the
+    ancillary files are deleted.
+    """
+    from lvmdrp.functions.run_calseq import load_epochs_file
+    epochs = load_epochs_file('calibration', epochs_path=epochs_file, verbose=False)
+    if not epochs or epoch not in epochs:
+        raise click.UsageError(f'no calibration epoch {epoch} in the epochs file')
+    table = frame_qa_table(epoch, drpver, epochs=epochs, redux_dir=redux_dir, cameras=cameras)
+    if len(table) == 0:
+        raise click.UsageError(f'no calibration frames found for epoch {epoch} in {drpver}')
+    output = output or frame_qa_path(epoch, drpver, redux_dir=redux_dir)
+    write_qa_table(table, output)
+    click.echo(f'{len(table)} frames ({", ".join(f"{k} {v}" for k, v in table.calib.value_counts().items())}) written to {output}')
+
+
+@cloup.command('qa-calib-masters', short_help='Write a table of quality numbers measured on the masters of the calibration epochs', show_constraints=True, context_settings=dict(show_default=True))
+@click.option('-e', '--epochs', type=IntListType(), default=None, help='MJDs of the calibration epochs. Defaults to all epochs of the epochs file')
+@click.option('--epochs-file', type=str, default=None, help='Path to a calibration epochs file. Defaults to the one in lvmcore')
+@click.option('--calib-dir', type=str, default=None, help='Calibration set directory, one directory per epoch. Defaults to $LVM_MASTER_DIR')
+@click.option('-d', '--drpver', type=str, default=None, help='Measure the masters in the reductions of this pipeline version instead of a calibration set')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('-k', '--kinds', type=StrListType(), default=",".join(MASTER_KINDS), help='Kinds of master to measure')
+@click.option('-c', '--cameras', type=StrListType(), default=",".join(CAMERAS), help='Cameras to include (their channels for the fiber flats)')
+@click.option('-o', '--output', type=str, default=None, help='Output FITS table. Defaults to qa/calib/masters/lvm-qa_masters.fits in the calibration set, or in the reductions of --drpver')
+@cloup.constraint(mutually_exclusive, ['calib_dir', 'drpver'])
+def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kinds, cameras, output):
+    """Measure the masters of the calibration epochs: one row per epoch, kind and camera.
+
+    Bias level and noise per quadrant, trace positions and widths, wavelength, dispersion and LSF at the
+    reference column, twilight fiber flat statistics and factors, bad pixels and fibers. Works on any
+    calibration set, so masters made by different versions can be compared epoch by epoch.
+    """
+    unknown = set(kinds).difference(MASTER_KINDS)
+    if unknown:
+        raise click.BadParameter(f'unknown kinds {sorted(unknown)}, expected any of {", ".join(MASTER_KINDS)}', param_hint='--kinds')
+    if not epochs:
+        from lvmdrp.functions.run_calseq import load_epochs_file
+        epochs = sorted(load_epochs_file('calibration', epochs_path=epochs_file, verbose=False) or [])
+    table = master_qa_table(epochs, calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir, kinds=kinds, cameras=cameras)
+    if len(table) == 0:
+        raise click.UsageError('no masters found')
+    output = output or master_qa_path(calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir)
+    write_qa_table(table, output)
+    click.echo(f'{len(table)} masters of {table.epoch.nunique()} epochs written to {output}')
+
+
 @cli.command('fix-pixel-shifts', short_help='Fix the electronic pixel shifts in the raw data', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='the MJD to reduce')
 @click.option('-e', '--expnums', type=IntListType(), help='a list of exposure numbers to reduce')
@@ -1224,6 +1284,8 @@ def qa_science_cli(expnum, drpver, cameras, parts, sky_lines, output_dir, remeas
 
 calibrations.add_command(qa_raw_pixelflats_cli)
 calibrations.add_command(qa_fiberflats_cli)
+calibrations.add_command(qa_calib_frames_cli)
+calibrations.add_command(qa_calib_masters_cli)
 calibrations.add_command(qa_twilights_cli)
 calibrations.add_command(qa_domes_cli)
 calibrations.add_command(qa_wavelengths_cli)
