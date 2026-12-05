@@ -174,7 +174,8 @@ def epoch_nights(epoch, epochs):
     epoch : int
         MJD of the calibration epoch
     epochs : dict
-        epoch definitions, as loaded by :func:`lvmdrp.functions.run_calseq.load_epochs_file`
+        epoch definitions, as loaded by :func:`lvmdrp.functions.run_calseq.load_epochs_file`; an
+        epoch not in them has its own MJD as the night of every type, as in the build
 
     Returns
     -------
@@ -182,7 +183,8 @@ def epoch_nights(epoch, epochs):
         {calibration type: MJDs}
     """
     from lvmdrp.functions.run_calseq import get_epoch
-    nights = get_epoch(mjd=epoch, epochs=epochs, epochs_kind='calibration')
+    # as the build does: an MJD that is not in the epochs is its own night for every type
+    nights = get_epoch(mjd=epoch, epochs=epochs, epochs_kind='calibration', error_on_missing_mjd=False)
     return {flavor: sorted(int(m) for m in (mjds if isinstance(mjds, (list, tuple)) else [mjds]))
             for flavor, mjds in nights.items()}
 
@@ -239,7 +241,8 @@ def frame_qa_table(epoch, drpver, epochs=None, epochs_path=None, redux_dir=None,
     pandas.DataFrame
         one row per frame and camera, sorted by exposure and camera, with ``epoch``, ``night``,
         ``expnum``, ``camera``, ``calib`` (bias, trace, dome, wave or twilight, from the image
-        type and lamps), ``files`` (the kinds of file found), and one column per quality keyword
+        type and lamps), ``files`` (the kinds of file found), ``unread`` (those that could not be
+        read), and one column per quality keyword
     """
     if epochs is None:
         from lvmdrp.functions.run_calseq import load_epochs_file
@@ -260,17 +263,19 @@ def frame_qa_table(epoch, drpver, epochs=None, epochs_path=None, redux_dir=None,
             for kind, path in files.get((expnum, camera[0]), {}).items():
                 kinds.setdefault(kind, path)
             order = [k for k in KIND_ORDER if k in kinds] + sorted(k for k in kinds if k not in KIND_ORDER)
-            row = {}
+            row, unread = {}, []
             for kind in order:
                 try:
                     header = fits.getheader(kinds[kind], 0)
                 except (OSError, ValueError) as e:
                     log.warning(f'cannot read {kinds[kind]}: {e}')
+                    unread.append(kind)
                     continue
                 for col, value in header_qa_values(header, camera).items():
                     row.setdefault(col, value)
             row = {'epoch': epoch, 'night': mjd, 'expnum': expnum, 'camera': camera,
-                   'calib': _classify(row, trace_nights, mjd), 'files': ','.join(order), **row}
+                   'calib': _classify(row, trace_nights, mjd), 'files': ','.join(order),
+                   'unread': ','.join(unread), **row}
             rows.append(row)
     table = pd.DataFrame(rows)
     if len(table):
@@ -775,6 +780,121 @@ def epoch_summary(epoch, master_outliers=None, frame_outliers=None, n_masters=No
     return '\n'.join(lines) + '\n'
 
 
+def missing_frames(table, chosen):
+    """Frames chosen by the build whose quality values are not all in the frame table.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        a frame table (:func:`frame_qa_table`)
+    chosen : dict[str, pandas.DataFrame or None]
+        {calibration type: the frames the build chose for it}, as returned by the steps of the
+        long-term build (one row per exposure and camera, with ``expnum`` and ``camera``); None for
+        a step that did not list its frames
+
+    Returns
+    -------
+    pandas.DataFrame
+        one row per missing frame: ``calib``, ``expnum``, ``camera`` and ``reason`` ('no row', the
+        frame has no row in the table; 'unreadable: <kinds>', some of its files could not be read;
+        'frames not listed', for a step that did not list its frames, with expnum and camera empty)
+    """
+    rows = []
+    found = {}
+    if len(table):
+        for _, r in table.iterrows():
+            found[(int(r.expnum), str(r.camera))] = str(r.get('unread', '') or '')
+    for calib, frames in chosen.items():
+        if frames is None:
+            rows.append({'calib': calib, 'expnum': None, 'camera': None, 'reason': 'frames not listed'})
+            continue
+        pairs = sorted({(int(e), str(c)) for e, c in zip(frames.expnum, frames.camera)})
+        for expnum, camera in pairs:
+            if (expnum, camera) not in found:
+                rows.append({'calib': calib, 'expnum': expnum, 'camera': camera, 'reason': 'no row'})
+            elif found[(expnum, camera)]:
+                rows.append({'calib': calib, 'expnum': expnum, 'camera': camera,
+                             'reason': f'unreadable: {found[(expnum, camera)]}'})
+    return pd.DataFrame(rows, columns=['calib', 'expnum', 'camera', 'reason'])
+
+
+def epoch_qa(epoch, drpver, chosen, epochs=None, redux_dir=None, masters_table=None, nsigma=5.0):
+    """Data quality of an epoch at the end of its build: frame table, checks and summary.
+
+    Writes the frame table of the epoch (:func:`frame_qa_table`, at :func:`frame_qa_path`), with
+    the keywords ``COMPLETE`` (every frame the build chose has a row and all its files were read),
+    ``NCHOSEN`` and ``NMISSING`` in its header; checks the frames (:func:`check_frames`) and, if a
+    master table of the version exists, the epoch's masters against those of the other epochs
+    (:func:`check_masters`); and writes the summary beside the log of the build
+    (:func:`epoch_summary_path`). The ancillary files may be deleted only if the frame table is
+    complete.
+
+    Parameters
+    ----------
+    epoch : int
+        MJD of the calibration epoch
+    drpver : str
+        pipeline version of the build
+    chosen : dict[str, pandas.DataFrame or None]
+        {calibration type: frames chosen by the build}, see :func:`missing_frames`
+    epochs : dict, optional
+        epoch definitions the build used; by default loaded from lvmcore
+    redux_dir : str, optional
+        reductions root directory; by default ``$LVM_SPECTRO_REDUX``
+    masters_table : str, optional
+        master table of the other epochs; by default that of the version, if it exists
+    nsigma : float, optional
+        threshold of the checks
+
+    Returns
+    -------
+    dict
+        ``complete`` (bool), ``frames_table`` and ``summary`` (paths), ``missing`` (the result of
+        :func:`missing_frames`)
+    """
+    table = frame_qa_table(epoch, drpver, epochs=epochs, redux_dir=redux_dir)
+    missing = missing_frames(table, chosen)
+    n_chosen = sum(len({(e, c) for e, c in zip(f.expnum, f.camera)}) for f in chosen.values() if f is not None)
+    complete = len(table) > 0 and len(missing) == 0
+    frames_table = frame_qa_path(epoch, drpver, redux_dir=redux_dir)
+    if len(table):
+        write_qa_table(table, frames_table, meta={'COMPLETE': complete, 'NCHOSEN': n_chosen,
+                                                  'NMISSING': len(missing)})
+    frame_outliers = check_frames(table, nsigma=nsigma) if len(table) else None
+
+    masters_table = masters_table or master_qa_path(drpver=drpver, redux_dir=redux_dir)
+    master_outliers, n_masters, reference = None, None, None
+    if os.path.isfile(masters_table):
+        own = master_qa_table([epoch], drpver=drpver, redux_dir=redux_dir)
+        others = read_qa_table(masters_table)
+        masters = pd.concat([others[others.epoch != epoch], own], ignore_index=True)
+        if len(own) and masters.epoch.nunique() > 1:
+            master_outliers = check_masters(masters, epochs=[epoch], nsigma=nsigma)
+            n_masters, reference = len(own), sorted(masters.epoch.unique())
+
+    summary = epoch_summary(epoch, master_outliers=master_outliers, frame_outliers=frame_outliers,
+                            n_masters=n_masters, n_frames=len(table) if len(table) else None,
+                            reference_epochs=reference, label=drpver)
+    head = [f'frame table: {frames_table if len(table) else "not written (no frames found)"}',
+            (f'frame table complete: {"yes" if complete else "NO"} ({n_chosen} frames chosen by the build, '
+             f'{len(missing)} missing)')]
+    for _, m in missing.iterrows():
+        what = m.calib if m.expnum is None or pd.isna(m.expnum) else f'{m.calib} {m.camera} {int(m.expnum)}'
+        head.append(f'  missing: {what}: {m.reason}')
+    if master_outliers is None:
+        head.append(f'masters: no master table of the version with other epochs ({masters_table}); '
+                    'checked after the batch')
+    lines = summary.splitlines()
+    summary = '\n'.join(lines[:3] + head + [''] + lines[3:]) + '\n'
+    summary_path = epoch_summary_path(epoch, drpver, redux_dir=redux_dir)
+    os.makedirs(os.path.dirname(summary_path), exist_ok=True)
+    with open(summary_path, 'w') as f:
+        f.write(summary)
+    log.info(f'data quality of epoch {epoch}: frame table {"complete" if complete else "INCOMPLETE"} '
+             f'({len(missing)} of {n_chosen} chosen frames missing), summary in {summary_path}')
+    return {'complete': complete, 'frames_table': frames_table, 'summary': summary_path, 'missing': missing}
+
+
 def epoch_summary_path(epoch, drpver, redux_dir=None):
     """Default path of the summary: beside the log and progress file of the epoch build"""
     return os.path.join(night_dir(drpver, epoch, redux_dir), f'lvm-calibrations-{CALIB_TILEID}-{epoch}-qa.txt')
@@ -1068,7 +1188,7 @@ def plot_master_checks(table, outdir, label=None, nsigma=5.0, prefix='lvm-qa_mas
     return paths
 
 
-def write_qa_table(table, path, overwrite=True):
+def write_qa_table(table, path, overwrite=True, meta=None):
     """Write a QA table as a FITS binary table.
 
     Missing values are NaN in number columns and empty in text columns.
@@ -1081,6 +1201,8 @@ def write_qa_table(table, path, overwrite=True):
         output path
     overwrite : bool, optional
         overwrite an existing file
+    meta : dict, optional
+        keywords for the header of the table
     """
     table = table.copy()
     for col in table.columns:
@@ -1092,7 +1214,9 @@ def write_qa_table(table, path, overwrite=True):
             else:
                 table[col] = table[col].map(lambda v: '' if v is None or (isinstance(v, float) and np.isnan(v)) else str(v))
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    Table.from_pandas(table).write(path, overwrite=overwrite)
+    out = Table.from_pandas(table)
+    out.meta.update(meta or {})
+    out.write(path, overwrite=overwrite)
     log.info(f'wrote {len(table)} rows to {path}')
 
 

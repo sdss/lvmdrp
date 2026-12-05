@@ -331,3 +331,75 @@ def test_qa_calib_check_cli_figures(tmp_path):
     assert len(list(tmp_path.glob('lvm-qa_masters-*.png'))) == 8
     assert open(tmp_path / 'lvm-qa_masters-summary.txt').readline().startswith(
         'Data quality of the masters of 8 calibration epochs (qatest)')
+
+
+def _chosen(**pairs):
+    """{calib: frames} as the build steps return them, from {calib: [(expnum, camera), ...]}"""
+    import pandas as pd
+    return {calib: pd.DataFrame(rows, columns=['expnum', 'camera']) for calib, rows in pairs.items()}
+
+
+def test_missing_frames(build):
+    from lvmdrp.qa.calibrations import missing_frames
+    table = frame_qa_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    chosen = _chosen(bias=[(1000, 'b1')], trace=[(1010, 'b1')], wave=[(1020, 'b1'), (1020, 'b2')],
+                     twilight=[(1030, 'b1')])
+    missing = missing_frames(table, chosen)
+    # b2 of the arc has no p file, so no row
+    assert missing.to_dict('records') == [{'calib': 'wave', 'expnum': 1020, 'camera': 'b2', 'reason': 'no row'}]
+    chosen['wave'] = None
+    assert list(missing_frames(table, chosen).reason) == ['frames not listed']
+
+
+def test_frame_qa_table_unreadable_file(build):
+    from lvmdrp.qa.calibrations import missing_frames
+    with open(_anc(build, 60101, 'lvm-xarc-b1-00001020.fits'), 'w') as f:
+        f.write('not a FITS file')
+    table = frame_qa_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    assert table.set_index('expnum').loc[1020, 'unread'] == 'x'
+    missing = missing_frames(table, _chosen(wave=[(1020, 'b1')]))
+    assert list(missing.reason) == ['unreadable: x']
+
+
+def test_epoch_qa(build):
+    from lvmdrp.qa.calibrations import epoch_qa, epoch_summary_path, frame_qa_path
+    chosen = _chosen(bias=[(1000, 'b1')], trace=[(1010, 'b1')], wave=[(1020, 'b1')], twilight=[(1030, 'b1')])
+    result = epoch_qa(EPOCH, DRPVER, chosen, epochs=EPOCHS, redux_dir=build)
+    assert result['complete']
+    assert result['frames_table'] == frame_qa_path(EPOCH, DRPVER, redux_dir=build)
+    header = fits.getheader(result['frames_table'], 1)
+    assert header['COMPLETE'] is True and header['NCHOSEN'] == 4 and header['NMISSING'] == 0
+    assert len(Table.read(result['frames_table'])) == 4
+    text = open(epoch_summary_path(EPOCH, DRPVER, redux_dir=build)).read()
+    assert 'frame table complete: yes (4 frames chosen by the build, 0 missing)' in text
+    assert 'masters: no master table of the version' in text
+    # a chosen frame without its files: the table is incomplete, and says so
+    chosen['bias'] = _chosen(bias=[(1000, 'b1'), (1001, 'b1')])['bias']
+    result = epoch_qa(EPOCH, DRPVER, chosen, epochs=EPOCHS, redux_dir=build)
+    assert not result['complete']
+    assert fits.getheader(result['frames_table'], 1)['COMPLETE'] is False
+    text = open(result['summary']).read()
+    assert 'frame table complete: NO (5 frames chosen by the build, 1 missing)' in text
+    assert 'missing: bias b1 1001: no row' in text
+
+
+def test_epoch_qa_epoch_not_in_epochs_file(build):
+    from lvmdrp.qa.calibrations import epoch_qa
+    # as the build with -m and no epochs file: the epoch is its own night for every type
+    result = epoch_qa(60100, DRPVER, _chosen(bias=[(1000, 'b1')]), epochs={}, redux_dir=build)
+    assert result['complete']
+    assert len(Table.read(result['frames_table'])) == 1
+
+
+def test_reduce_longterm_sequence_writes_frame_table(build, monkeypatch):
+    import lvmdrp.functions.run_calseq as rc
+    chosen = _chosen(bias=[(1000, 'b1')], trace=[(1010, 'b1')], wave=[(1020, 'b1')], twilight=[(1030, 'b1')])
+    for name, calib in (('create_bias', 'bias'), ('create_traces', 'trace'), ('create_wavelengths', 'wave'),
+                        ('create_twilight_fiberflats', 'twilight')):
+        monkeypatch.setattr(rc, name, lambda *a, calib=calib, **k: chosen[calib])
+    monkeypatch.setattr(rc, 'start_logging', lambda *a, **k: None)
+    monkeypatch.setattr(rc, 'drpver', DRPVER)
+    monkeypatch.setenv('LVM_SPECTRO_REDUX', build)
+    result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False)
+    assert result['complete'] and os.path.isfile(result['frames_table'])
+    assert rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False, dry_run=True) is None

@@ -416,7 +416,8 @@ Quality of the Calibrations
 ---------------------------
 
 Three commands turn a calibration build into numbers that can be checked, instead of figures
-to look through (:mod:`lvmdrp.qa.calibrations`). They are run by hand after a build.
+to look through (:mod:`lvmdrp.qa.calibrations`). The long-term build runs the first and the checks
+of its epoch itself (below); the commands also run them by hand.
 
 **A table of the calibration frames** of an epoch build, one row per frame and camera::
 
@@ -437,6 +438,19 @@ The values are read from the headers of each frame's files, not measured again:
 The overscan values and fiber shifts exist only in the ancillary files, so the table must be
 made before those are deleted. It is written to ``calib/lvm-qa_frames-<epoch>.fits`` in the
 epoch's folder of the build (``create-tag`` copies only the masters, ``lvm-m*``).
+
+**At the end of each epoch's build**, ``drp calibrations long-term`` writes the frame table
+itself, checks the frames (and the masters, if a master table of the version already exists),
+and writes the summary ``lvm-calibrations-11111-<epoch>-qa.txt`` beside the log. Each step of
+the build hands over the frames it chose, and the build checks that the table holds every one of
+them with all its files read. The result is in the table's header (``COMPLETE``, ``NCHOSEN``,
+``NMISSING``) and on the first lines of the summary, with any missing frame listed::
+
+    frame table complete: yes (403 frames chosen by the build, 0 missing)
+
+The ancillary files of an epoch may be deleted only when its table is complete. A failure of
+this step is logged and does not stop the build; the table can then be made by hand with
+``qa-calib-frames``.
 
 **A table of the masters**, one row per epoch, kind and camera, measured from the masters
 themselves, so it works on any calibration set, including those whose ancillary files are gone::
