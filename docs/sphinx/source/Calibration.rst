@@ -452,6 +452,16 @@ The ancillary files of an epoch may be deleted only when its table is complete. 
 this step is logged and does not stop the build; the table can then be made by hand with
 ``qa-calib-frames``.
 
+**When the ancillary files are still there**, ``qa-calib-check -e <epoch> -d <drpver>`` makes
+the frame table again from them before checking it, so that the table reflects the current code:
+builds made before the build wrote its table can be checked, and changes to the table or the
+checks can be tried on any build that still has its files. When they are gone, the saved table
+is used. A saved table is never replaced by a smaller one: if the rebuilt table would lack any of
+its frames (ancillary files deleted in part), the saved table is kept, and the summary says so.
+A rebuilt table keeps the build's ``COMPLETE``, ``NCHOSEN`` and ``NMISSING`` and is marked
+``REBUILT``. ``--no-rebuild`` uses the saved table as it is. The first line of the summary says
+which table was used.
+
 **A table of the masters**, one row per epoch, kind and camera, measured from the masters
 themselves, so it works on any calibration set, including those whose ancillary files are gone::
 

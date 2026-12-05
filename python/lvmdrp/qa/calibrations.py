@@ -736,7 +736,7 @@ def set_summary(table, master_outliers, label=None):
 
 
 def epoch_summary(epoch, master_outliers=None, frame_outliers=None, n_masters=None, n_frames=None,
-                  reference_epochs=None, label=None):
+                  reference_epochs=None, label=None, notes=None):
     """Text summary of the checks of a calibration epoch: the outliers found, one per line.
 
     Parameters
@@ -751,6 +751,8 @@ def epoch_summary(epoch, master_outliers=None, frame_outliers=None, n_masters=No
         epochs the masters were compared with
     label : str, optional
         pipeline version or calibration set, for the title
+    notes : list[str], optional
+        lines put under the title, e.g. where the frame table came from
 
     Returns
     -------
@@ -758,7 +760,7 @@ def epoch_summary(epoch, master_outliers=None, frame_outliers=None, n_masters=No
         the summary
     """
     title = f'Data quality of calibration epoch {epoch}' + (f' ({label})' if label else '')
-    lines = [title, '=' * len(title), '']
+    lines = [title, '=' * len(title), ''] + (list(notes) + [''] if notes else [])
     if master_outliers is None:
         lines.append('masters: not checked')
     else:
@@ -893,6 +895,66 @@ def epoch_qa(epoch, drpver, chosen, epochs=None, redux_dir=None, masters_table=N
     log.info(f'data quality of epoch {epoch}: frame table {"complete" if complete else "INCOMPLETE"} '
              f'({len(missing)} of {n_chosen} chosen frames missing), summary in {summary_path}')
     return {'complete': complete, 'frames_table': frames_table, 'summary': summary_path, 'missing': missing}
+
+
+def refresh_frame_table(epoch, drpver, epochs=None, redux_dir=None, path=None, rebuild=True):
+    """The frame table of an epoch build: rebuilt from the ancillary files if they are there.
+
+    The table is made again from the frames' files (:func:`frame_qa_table`), so that it reflects
+    the current code, whenever the epoch's ancillary files still exist. Safeguard: if a saved table
+    exists and the rebuilt one lacks any of its frames (e.g. the ancillary files were deleted in
+    part), the saved table is kept and not overwritten. A rebuilt table keeps the completeness
+    keywords the build wrote (``COMPLETE``, ``NCHOSEN``, ``NMISSING``) and gets ``REBUILT = T``.
+    Without ancillary files, or with `rebuild` False, the saved table is used.
+
+    Parameters
+    ----------
+    epoch : int
+        MJD of the calibration epoch
+    drpver : str
+        pipeline version of the build
+    epochs : dict, optional
+        epoch definitions; by default loaded from lvmcore
+    redux_dir : str, optional
+        reductions root directory; by default ``$LVM_SPECTRO_REDUX``
+    path : str, optional
+        the frame table; by default :func:`frame_qa_path`
+    rebuild : bool, optional
+        rebuild the table when the ancillary files are there
+
+    Returns
+    -------
+    tuple[pandas.DataFrame or None, str]
+        the table (None if there is none) and a line saying where it came from
+    """
+    path = path or frame_qa_path(epoch, drpver, redux_dir=redux_dir)
+    saved = read_qa_table(path) if os.path.isfile(path) else None
+    if not rebuild:
+        if saved is None:
+            return None, f'frame table: none ({path})'
+        return saved, f'frame table: saved, {len(saved)} frames ({path})'
+    if epochs is None:
+        from lvmdrp.functions.run_calseq import load_epochs_file
+        epochs = load_epochs_file('calibration', verbose=False) or {}
+    table = frame_qa_table(epoch, drpver, epochs=epochs, redux_dir=redux_dir)
+    if len(table) == 0:
+        if saved is None:
+            return None, f'frame table: none, and no ancillary files to make it ({path})'
+        return saved, f'frame table: saved, {len(saved)} frames; no ancillary files to rebuild it ({path})'
+    if saved is not None:
+        have = set(zip(table.expnum.astype(int), table.camera.astype(str)))
+        lost = sorted(set(zip(saved.expnum.astype(int), saved.camera.astype(str))) - have)
+        if lost:
+            log.warning(f'the rebuilt frame table of epoch {epoch} lacks {len(lost)} frames of the saved one '
+                        f'(ancillary files deleted in part?); keeping the saved table {path}')
+            return saved, (f'frame table: saved, {len(saved)} frames, KEPT: the ancillary files give only '
+                           f'{len(table)} frames and lack {len(lost)} of the saved ones ({path})')
+        meta = {k: v for k, v in fits.getheader(path, 1).items() if k in ('COMPLETE', 'NCHOSEN', 'NMISSING')}
+    else:
+        meta = {}
+    write_qa_table(table, path, meta={**meta, 'REBUILT': True})
+    was = f', replacing the saved one ({len(saved)} frames)' if saved is not None else ''
+    return table, f'frame table: rebuilt from the ancillary files, {len(table)} frames{was} ({path})'
 
 
 def epoch_summary_path(epoch, drpver, redux_dir=None):

@@ -59,7 +59,7 @@ from lvmdrp.qa.science import qa_science_exposure, QA_PARTS as SCIENCE_QA_PARTS
 from lvmdrp.qa.calibrations import (frame_qa_table, master_qa_table, write_qa_table, frame_qa_path,
                                     master_qa_path, MASTER_KINDS, read_qa_table, check_masters,
                                     check_frames, epoch_summary, epoch_summary_path, set_summary,
-                                    plot_master_checks)
+                                    plot_master_checks, refresh_frame_table)
 
 
 from sdss_access import Access
@@ -1102,12 +1102,14 @@ def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kind
 @click.option('--masters-table', type=str, default=None, help='Master table of the other epochs (qa-calib-masters). Defaults to the one of --drpver if it exists, else to the one of the calibration set')
 @click.option('--calib-dir', type=str, default=None, help='Calibration set whose master table is the default. Defaults to $LVM_MASTER_DIR')
 @click.option('--frames-table', type=str, default=None, help='Frame table of the epoch (qa-calib-frames). Defaults to the one of the --drpver build')
+@click.option('--rebuild/--no-rebuild', default=True, help='With -e and --drpver, make the frame table again from the ancillary files if they are there (a saved table is kept if the rebuilt one would lack any of its frames)')
+@click.option('--epochs-file', type=str, default=None, help='Calibration epochs file, for the nights of the epoch when the frame table is rebuilt. Defaults to the one in lvmcore')
 @click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
 @click.option('--nsigma', type=float, default=5.0, help='Threshold, in units of the scatter between epochs (masters) or frames')
 @click.option('--label', type=str, default=None, help='Name of the set for the titles of the summary and figures. Defaults to --drpver, or the calibration set')
 @click.option('--plots/--no-plots', default=True, help='Without -e, also write the figures of the master table beside the summary')
 @click.option('-o', '--output', type=str, default=None, help='Summary file. Defaults, with -e, to lvm-calibrations-11111-{epoch}-qa.txt beside the log of the --drpver build, else in the current directory; without -e, to lvm-qa_masters-summary.txt beside the master table')
-def qa_calib_check_cli(epoch, drpver, masters_table, calib_dir, frames_table, redux_dir, nsigma, label, plots, output):
+def qa_calib_check_cli(epoch, drpver, masters_table, calib_dir, frames_table, rebuild, epochs_file, redux_dir, nsigma, label, plots, output):
     """Check a calibration epoch, or all of them, and write a short summary of the outliers.
 
     Without -e, the masters of every epoch of the master table are checked (e.g. a whole calibration set,
@@ -1121,7 +1123,9 @@ def qa_calib_check_cli(epoch, drpver, masters_table, calib_dir, frames_table, re
     change of the instrument differs from one side only). With --drpver, the epoch's masters are measured
     in that build and replace those of the table, which should then preferably hold masters of the same
     version. Frames: each is compared with the other frames of the same kind and camera of the epoch;
-    frames with DRPQUAL not 0 or QAQUAL not GOOD are listed too.
+    frames with DRPQUAL not 0 or QAQUAL not GOOD are listed too. With --drpver, the frame table is
+    made again from the ancillary files when they are there (so changes to the table are tested), and
+    the saved one is used when they are gone; a saved table is never replaced by one with fewer frames.
     """
     if masters_table is None:
         candidates = ([master_qa_path(drpver=drpver, redux_dir=redux_dir)] if drpver else []) + [master_qa_path(calib_dir=calib_dir)]
@@ -1151,15 +1155,23 @@ def qa_calib_check_cli(epoch, drpver, masters_table, calib_dir, frames_table, re
         n_masters = int((table.epoch == epoch).sum())
     master_outliers = check_masters(table, epochs=[epoch], nsigma=nsigma) if n_masters else None
 
-    frames_table = frames_table or (frame_qa_path(epoch, drpver, redux_dir=redux_dir) if drpver else None)
-    frame_outliers, n_frames = None, None
-    if frames_table and os.path.isfile(frames_table):
+    frame_outliers, n_frames, notes, frames = None, None, [], None
+    if frames_table is None and drpver:
+        epochs = None
+        if epochs_file:
+            from lvmdrp.functions.run_calseq import load_epochs_file
+            epochs = load_epochs_file('calibration', epochs_path=epochs_file, verbose=False) or {}
+        frames, note = refresh_frame_table(epoch, drpver, epochs=epochs, redux_dir=redux_dir, rebuild=rebuild)
+        notes.append(note)
+    elif frames_table and os.path.isfile(frames_table):
         frames = read_qa_table(frames_table)
+        notes.append(f'frame table: {frames_table}')
+    if frames is not None and len(frames):
         frame_outliers, n_frames = check_frames(frames, nsigma=nsigma), len(frames)
 
     summary = epoch_summary(epoch, master_outliers=master_outliers, frame_outliers=frame_outliers,
                             n_masters=n_masters, n_frames=n_frames,
-                            reference_epochs=sorted(table.epoch.unique()), label=label or drpver)
+                            reference_epochs=sorted(table.epoch.unique()), label=label or drpver, notes=notes)
     output = output or (epoch_summary_path(epoch, drpver, redux_dir=redux_dir) if drpver
                         else f'lvm-calibrations-11111-{epoch}-qa.txt')
     with open(output, 'w') as f:

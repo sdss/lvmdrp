@@ -403,3 +403,63 @@ def test_reduce_longterm_sequence_writes_frame_table(build, monkeypatch):
     result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False)
     assert result['complete'] and os.path.isfile(result['frames_table'])
     assert rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False, dry_run=True) is None
+
+
+def test_refresh_frame_table(build):
+    from lvmdrp.qa.calibrations import frame_qa_path, refresh_frame_table
+    path = frame_qa_path(EPOCH, DRPVER, redux_dir=build)
+    # no saved table: made from the ancillary files and written
+    table, note = refresh_frame_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    assert len(table) == 4 and os.path.isfile(path) and note.startswith('frame table: rebuilt')
+    # a saved table from the build, with its completeness keywords: rebuilt, keywords kept
+    write_qa_table(table.iloc[:3], path, meta={'COMPLETE': True, 'NCHOSEN': 3, 'NMISSING': 0})
+    table, note = refresh_frame_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    assert len(table) == 4 and 'replacing the saved one (3 frames)' in note
+    header = fits.getheader(path, 1)
+    assert header['COMPLETE'] is True and header['NCHOSEN'] == 3 and header['REBUILT'] is True
+    # ancillary files deleted in part: the rebuilt table would lack a frame, so the saved one is kept
+    os.remove(_anc(build, 60100, 'lvm-pbias-b1-00001000.fits'))
+    table, note = refresh_frame_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    assert len(table) == 4 and 'KEPT' in note
+    assert len(Table.read(path)) == 4
+    # --no-rebuild: the saved table, whatever is on disk
+    table, note = refresh_frame_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build, rebuild=False)
+    assert len(table) == 4 and note.startswith('frame table: saved')
+
+
+def test_refresh_frame_table_without_ancillary_files(build, tmp_path):
+    import shutil
+    from lvmdrp.qa.calibrations import frame_qa_path, refresh_frame_table
+    table, _ = refresh_frame_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    for mjd in (60100, 60101, 60102):
+        shutil.rmtree(os.path.join(night_dir(DRPVER, mjd, build), 'ancillary'))
+    table, note = refresh_frame_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
+    assert len(table) == 4 and 'no ancillary files to rebuild it' in note
+    assert len(Table.read(frame_qa_path(EPOCH, DRPVER, redux_dir=build))) == 4
+    # neither files nor table
+    table, note = refresh_frame_table(EPOCH, 'other', epochs=EPOCHS, redux_dir=build)
+    assert table is None and note.startswith('frame table: none')
+
+
+def test_qa_calib_check_cli_rebuilds_frame_table(build, tmp_path):
+    from click.testing import CliRunner
+    from lvmdrp.cli.drp import cli
+    from lvmdrp.qa.calibrations import frame_qa_path
+    import yaml
+    epochs_file = str(tmp_path / 'epochs.yaml')
+    with open(epochs_file, 'w') as f:
+        yaml.safe_dump({'epochs': EPOCHS}, f)
+    masters = str(tmp_path / 'masters.fits')
+    write_qa_table(_master_series(np.full(8, 0.1)), masters)
+    out = str(tmp_path / 'summary.txt')
+    args = ['calibrations', 'qa-calib-check', '-e', str(EPOCH), '-d', DRPVER, '--redux-dir', build,
+            '--masters-table', masters, '-o', out]
+    result = CliRunner().invoke(cli, args + ['--epochs-file', epochs_file])
+    assert result.exit_code == 0, result.output
+    text = open(out).read()
+    assert 'frame table: rebuilt from the ancillary files, 4 frames' in text
+    assert 'frames: 4 checked' in text
+    assert os.path.isfile(frame_qa_path(EPOCH, DRPVER, redux_dir=build))
+    result = CliRunner().invoke(cli, args + ['--epochs-file', epochs_file, '--no-rebuild'])
+    assert result.exit_code == 0, result.output
+    assert 'frame table: saved, 4 frames' in open(out).read()
