@@ -481,9 +481,18 @@ them with all its files read. The result is in the table's header (``COMPLETE``,
 
     frame table complete: yes (403 frames chosen by the build, 0 missing)
 
-The ancillary files of an epoch may be deleted only when its table is complete. A failure of
-this step is logged and does not stop the build; the table can then be made by hand with
-``qa-calib-frames``.
+**Then the build deletes the ancillary files** of the frames it chose, but only if the table is
+complete. Two kinds are kept: the per-exposure fiber flats (``fflat``) and the extracted arcs
+(``xarc``), which ``long-term --remeasure-arcs`` and the wavelength checks (``qa-wavelengths``,
+``qa-arc-sky``) reuse; together they are a few per cent of the ancillary files. The deleted files
+are listed in ``lvm-calibrations-11111-<epoch>-deleted.txt`` beside the log, and the last line
+of the summary gives their number and size::
+
+    ancillary files: <n> deleted (<size> GB, listed in lvm-calibrations-11111-<epoch>-deleted.txt), <m> kept (fiber flats, extracted arcs)
+
+``--keep-ancillary`` keeps them all, for a build to be looked into. If the table is incomplete,
+or this step fails, nothing is deleted and the summary says why; a failure is logged and does not
+stop the build, and the table can then be made by hand with ``qa-calib-frames``.
 
 **When the ancillary files are still there**, ``qa-calib-check -e <epoch> -d <drpver>`` makes
 the frame table again from them before checking it, so that the table reflects the current code:

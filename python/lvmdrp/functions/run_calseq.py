@@ -2807,7 +2807,7 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
                              skip_combination=False,
                              skip_done=True,
                              link_pixelmasks=True, remeasure_arcs=False,
-                             dry_run=False):
+                             keep_ancillary=False, dry_run=False):
     """Reduces the long-term calibration sequence:
 
     The long-term calibration sequence consists of the following exposures:
@@ -2843,13 +2843,18 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         with `skip_done`; the detrended and extracted arcs are still reused, by default False
     link_pixelmasks : bool, optional
         Create a symbolic link of current version of pixel mask and pixel flats to current version, by default True
+    keep_ancillary : bool, optional
+        Keep all the ancillary files of the build, by default False: they are deleted once the frame
+        table is complete, except the per-exposure fiber flats and the extracted arcs
     dry_run : bool, optional
         Logs useful information abaut the current setup without actually reducing, by default False
 
     At the end of the build, the quality values of every calibration frame are collected into the
     frame table of the epoch, the frames and masters are checked, and a summary is written beside
     the log (:func:`lvmdrp.qa.calibrations.epoch_qa`). The table records whether it holds every frame
-    the build chose (``COMPLETE``), the condition for deleting the ancillary files.
+    the build chose (``COMPLETE``). Only then are the ancillary files of the chosen frames deleted
+    (:func:`lvmdrp.qa.calibrations.delete_ancillary_files`), unless `keep_ancillary`; if the table is
+    incomplete or could not be written, nothing is deleted.
 
     Returns
     -------
@@ -2923,11 +2928,33 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         return None
 
     # quality values of the frames, saved before any ancillary file can be deleted
-    from lvmdrp.qa.calibrations import epoch_qa
+    from lvmdrp.qa.calibrations import delete_ancillary_files, epoch_qa
     try:
-        return epoch_qa(mjd, drpver, chosen, epochs=epochs or {})
+        result = epoch_qa(mjd, drpver, chosen, epochs=epochs or {})
     except Exception as e:
-        log.error(f"data quality of epoch {mjd} failed, the frame table may be missing or incomplete: {e}")
+        log.error(f"data quality of epoch {mjd} failed, the frame table may be missing or incomplete: {e}; "
+                  "no ancillary file deleted")
         return None
+
+    # the ancillary files, deleted only once the frame table holds every frame the build chose
+    if keep_ancillary:
+        note = "ancillary files: kept (--keep-ancillary)"
+    elif not result["complete"]:
+        note = "ancillary files: kept, the frame table is not complete"
+        log.warning(f"epoch {mjd}: {note}")
+    else:
+        try:
+            deleted = delete_ancillary_files(mjd, drpver, chosen, epochs=epochs or {},
+                                             list_path=result["summary"].replace("-qa.txt", "-deleted.txt"))
+            note = (f"ancillary files: {deleted['deleted']} deleted ({deleted['bytes'] / 1024**3:.1f} GB, listed in "
+                    f"{os.path.basename(result['summary']).replace('-qa.txt', '-deleted.txt')}), "
+                    f"{deleted['kept']} kept (fiber flats, extracted arcs)")
+        except Exception as e:
+            note = f"ancillary files: deletion failed ({e}); some may be left"
+            log.error(f"epoch {mjd}: {note}")
+    with open(result["summary"], "a") as f:
+        f.write(f"\n{note}\n")
+    result["ancillary"] = note
+    return result
 
 

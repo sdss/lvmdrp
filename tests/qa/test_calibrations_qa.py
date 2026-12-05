@@ -2,6 +2,7 @@
 """Tests of the data-quality tables of the calibration build (lvmdrp.qa.calibrations)."""
 
 import os
+from glob import glob
 
 import numpy as np
 import pytest
@@ -402,11 +403,56 @@ def test_reduce_longterm_sequence_writes_frame_table(build, monkeypatch):
     monkeypatch.setattr(rc, 'start_logging', lambda *a, **k: logpath)
     monkeypatch.setattr(rc, 'drpver', DRPVER)
     monkeypatch.setenv('LVM_SPECTRO_REDUX', build)
-    result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False)
+    # --keep-ancillary: table written, nothing deleted
+    result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False, keep_ancillary=True)
     assert result['complete'] and os.path.isfile(result['frames_table'])
     # the PROGRESS file of the build (calib_memory) is written too
     assert os.path.isfile(logpath.with_name(logpath.stem + '-progress.txt'))
+    assert os.path.isfile(_anc(build, 60100, 'lvm-pbias-b1-00001000.fits'))
+    assert 'kept (--keep-ancillary)' in open(result['summary']).read()
+    # default: the table is complete, so the ancillary files of the chosen frames go, except fflat and xarc
+    result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False)
+    assert result['complete'] and len(Table.read(result['frames_table'])) == 4
+    assert not os.path.isfile(_anc(build, 60100, 'lvm-pbias-b1-00001000.fits'))
+    assert os.path.isfile(_anc(build, 60101, 'lvm-xarc-b1-00001020.fits'))
+    assert 'ancillary files: 5 deleted' in result['ancillary']
+    assert 'ancillary files: 5 deleted' in open(result['summary']).read()
+    assert os.path.isfile(result['summary'].replace('-qa.txt', '-deleted.txt'))
     assert rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False, dry_run=True) is None
+
+
+def test_reduce_longterm_sequence_keeps_ancillary_if_incomplete(build, monkeypatch):
+    import pathlib
+    import lvmdrp.functions.run_calseq as rc
+    # a chosen frame with no files: the frame table is incomplete, so nothing is deleted
+    chosen = _chosen(bias=[(1000, 'b1'), (1001, 'b1')], trace=[(1010, 'b1')], wave=[(1020, 'b1')],
+                     twilight=[(1030, 'b1')])
+    for name, calib in (('create_bias', 'bias'), ('create_traces', 'trace'), ('create_wavelengths', 'wave'),
+                        ('create_twilight_fiberflats', 'twilight')):
+        monkeypatch.setattr(rc, name, lambda *a, calib=calib, **k: chosen[calib])
+    logpath = pathlib.Path(build) / f'lvm-calibrations-11111-{EPOCH}.log'
+    monkeypatch.setattr(rc, 'start_logging', lambda *a, **k: logpath)
+    monkeypatch.setattr(rc, 'drpver', DRPVER)
+    monkeypatch.setenv('LVM_SPECTRO_REDUX', build)
+    result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False)
+    assert not result['complete']
+    assert 'not complete' in result['ancillary']
+    assert os.path.isfile(_anc(build, 60100, 'lvm-pbias-b1-00001000.fits'))
+
+
+def test_delete_ancillary_files(build, tmp_path):
+    from lvmdrp.qa.calibrations import delete_ancillary_files
+    chosen = _chosen(bias=[(1000, 'b1')], trace=[(1010, 'b1')], wave=[(1020, 'b1')], twilight=[(1030, 'b1')])
+    listing = str(tmp_path / 'deleted.txt')
+    result = delete_ancillary_files(EPOCH, DRPVER, chosen, epochs=EPOCHS, redux_dir=build, list_path=listing)
+    assert result['deleted'] == 5 and result['kept'] == 2 and result['bytes'] > 0
+    left = sorted(os.path.basename(p) for mjd in (60100, 60101, 60102)
+                  for p in glob(os.path.join(night_dir(DRPVER, mjd, build), 'ancillary', '*')))
+    # kept: extracted arcs, the channel's fiber flat, and the b2 file of a frame the build did not choose
+    assert left == ['lvm-fflat-b-00001030.fits', 'lvm-xarc-b1-00001020.fits', 'lvm-xarc-b2-00001020.fits']
+    # files outside the ancillary folders are not touched
+    assert os.path.isfile(os.path.join(night_dir(DRPVER, EPOCH, build), 'calib', 'lvm-wave-b1-00001020.fits'))
+    assert len(open(listing).read().split()) == 5
 
 
 def test_refresh_frame_table(build):
