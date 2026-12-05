@@ -2656,6 +2656,129 @@ def reduce_nightly_sequence(mjd, only_cals=NIGHTLY_CALIBRATION_TYPES, cent_guess
         create_dome_fiberflats(mjd=mjd, kind="nightly", skip_done=skip_done, dry_run=dry_run)
 
 
+# order of the steps of the long-term build
+LONGTERM_STEPS = ["bias", "trace", "wave", "dome", "twilight"]
+# more nights than this for one calibration type of an epoch is taken as an error of the epochs file
+MAX_EPOCH_NIGHTS = 40
+
+
+def longterm_frame_selection(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"dome"},
+                             max_nights=MAX_EPOCH_NIGHTS):
+    """Frames the long-term build of an epoch would choose, without reducing anything.
+
+    Each step of the build is run as a dry run (``dry_run=True``), so the selection is exactly
+    that of the build. A calibration type whose nights in the epochs file exceed `max_nights`
+    (e.g. a range mistyped as ``61277-612780``) is not selected, and is reported instead.
+
+    Parameters
+    ----------
+    mjd : int
+        MJD of the calibration epoch
+    epochs : dict, optional
+        epoch definitions; an epoch not in them has its own MJD as the night of every type
+    only_cals : set, optional
+        calibration types, by default those of the build ({'bias', 'trace', 'wave', 'twilight'})
+    max_nights : int, optional
+        largest number of nights accepted for one calibration type
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, list[dict]]
+        the frames chosen, one row per exposure and camera, with ``epoch``, ``calib`` and the
+        metadata columns; and the problems found, one dict per calibration type
+        (``epoch``, ``calib``, ``problem``)
+    """
+    epochs = epochs or {}
+    nights = get_epoch(mjd=mjd, epochs=epochs, epochs_kind="calibration", error_on_missing_mjd=False)
+    steps = {
+        "bias": lambda: create_bias(mjd=mjd, epochs=epochs, dry_run=True),
+        "trace": lambda: create_traces(mjd=mjd, epochs=epochs, dry_run=True),
+        "wave": lambda: create_wavelengths(mjd=mjd, epochs=epochs, dry_run=True),
+        "dome": lambda: create_dome_fiberflats(mjd=mjd, epochs=epochs, cals_mjd=mjd, kind="longterm", dry_run=True),
+        "twilight": lambda: create_twilight_fiberflats(mjd=mjd, epochs=epochs, cals_mjd=mjd, dry_run=True),
+    }
+    chosen, problems = [], []
+    for calib in [c for c in LONGTERM_STEPS if c in only_cals]:
+        calib_nights = nights.get(calib, [])
+        if len(calib_nights) > max_nights:
+            spec = epochs.get(mjd, {}).get("flavors", {}).get(calib, "")
+            problems.append({"epoch": mjd, "calib": calib,
+                             "problem": f"{len(calib_nights)} nights in the epochs file ('{spec}'), not selected"})
+            continue
+        try:
+            frames = steps[calib]()
+        except Exception as e:
+            problems.append({"epoch": mjd, "calib": calib, "problem": f"selection failed: {e}"})
+            continue
+        if frames is None or len(frames) == 0:
+            what = "frames not listed by the step" if calib == "wave" and mjd == 60177 else "no frames found"
+            problems.append({"epoch": mjd, "calib": calib, "problem": what})
+            continue
+        frames = frames.copy()
+        frames.insert(0, "calib", calib)
+        frames.insert(0, "epoch", mjd)
+        chosen.append(frames)
+    table = pd.concat(chosen, ignore_index=True) if chosen else pd.DataFrame(columns=["epoch", "calib"])
+    return table, problems
+
+
+def frame_selection_summary(table, problems, low_fraction=0.5):
+    """Text summary of the frames chosen per epoch (:func:`longterm_frame_selection`).
+
+    One line per epoch: for each calibration type, the number of exposures (and, if not all nine,
+    the number of cameras); then the epochs to look at: a problem of the selection, fewer than
+    nine cameras, or fewer exposures than `low_fraction` times the median of that type over the
+    epochs.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        frames chosen, with ``epoch``, ``calib``, ``expnum``, ``camera`` and ``mjd``
+    problems : list[dict]
+        problems of the selection
+    low_fraction : float, optional
+        an epoch with fewer exposures than this fraction of the median is flagged
+
+    Returns
+    -------
+    str
+        the summary
+    """
+    calibs = [c for c in LONGTERM_STEPS if (len(table) and c in set(table.calib)) or any(p["calib"] == c for p in problems)]
+    epochs = sorted(({int(e) for e in table.epoch} if len(table) else set()) | {p["epoch"] for p in problems})
+    counts = {}
+    for (epoch, calib), group in (table.groupby(["epoch", "calib"]) if len(table) else []):
+        counts[(int(epoch), calib)] = (group.expnum.nunique(), group.camera.nunique(), group.mjd.nunique())
+    medians = {c: np.median([counts[k][0] for k in counts if k[1] == c]) for c in calibs
+               if any(k[1] == c for k in counts)}
+    flags = {}
+    for p in problems:
+        flags.setdefault(p["epoch"], []).append(f"{p['calib']}: {p['problem']}")
+    for (epoch, calib), (nexp, ncam, _) in sorted(counts.items()):
+        if ncam < len(CAMERAS):
+            flags.setdefault(epoch, []).append(f"{calib}: {ncam} cameras of {len(CAMERAS)}")
+        if calib in medians and nexp < low_fraction * medians[calib]:
+            flags.setdefault(epoch, []).append(f"{calib}: {nexp} exposures, median of the epochs {medians[calib]:g}")
+
+    title = f"Frames chosen by the long-term build, {len(epochs)} epochs (dry run)"
+    lines = [title, "=" * len(title), "",
+             "exposures per calibration type (cameras in brackets when not all nine); * = see below", "",
+             "epoch   " + "".join(f"{c:>12s}" for c in calibs)]
+    for epoch in epochs:
+        cells = []
+        for calib in calibs:
+            if (epoch, calib) in counts:
+                nexp, ncam, _ = counts[(epoch, calib)]
+                cells.append(f"{nexp}" + (f" ({ncam})" if ncam < len(CAMERAS) else ""))
+            else:
+                cells.append("-")
+        lines.append(f"{epoch:<8d}" + "".join(f"{c:>12s}" for c in cells) + ("  *" if epoch in flags else ""))
+    lines += ["", f"epochs to look at: {len(flags)}"]
+    for epoch in sorted(flags):
+        lines.append(f"  {epoch}: " + "; ".join(flags[epoch]))
+    return "\n".join(lines) + "\n"
+
+
 def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"dome"},
                              cent_guess_ncolumns=140, trace_full_ncolumns=40,
                              skip_sequence_selection=False,

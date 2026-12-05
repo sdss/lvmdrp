@@ -32,6 +32,8 @@ from lvmdrp.functions.run_calseq import (
     detrend_calibrations,
     reduce_nightly_sequence,
     reduce_longterm_sequence,
+    longterm_frame_selection,
+    frame_selection_summary,
     fix_raw_pixel_shifts,
     create_calibfib_hdrfix,
     create_imagetyp_hdrfix,
@@ -421,6 +423,48 @@ def longterm(mjd, mjd_list, mjd_range, from_epochs, epochs_file,
             skip_done=skip_done,
             remeasure_arcs=remeasure_arcs,
             dry_run=dry_run)
+
+
+@cli.command('selection-summary', short_help='Summarize the frames the long-term build would choose for each epoch', context_settings=dict(show_default=True))
+@click.option('-m', '--mjd', type=int, help='an epoch MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of epoch MJDs')
+@click.option('-r', '--mjd-range', type=str, help='a range of epoch MJDs')
+@click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file. Defaults to the one in lvmcore")
+@click.option('--with-dome/--skip-dome', default=False, help='include the dome fiberflats')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-selection.txt', help='Summary file; the frames chosen go into a CSV file of the same name')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
+def selection_summary(mjd, mjd_list, mjd_range, epochs_file, with_dome, output):
+    """Summarize the frames the long-term build would choose, epoch by epoch, without reducing anything.
+
+    Each step of the build is run as a dry run, so the selection is exactly that of the build. One line
+    per epoch gives the number of exposures of each calibration type; epochs to look at are listed below:
+    a step that found no frames or failed, fewer than nine cameras, unusually few exposures, or a type
+    with an implausible number of nights in the epochs file (e.g. a mistyped range). Without -m, -l or
+    -r, all the epochs of the epochs file. The metadata of the nights are read as the build reads them
+    (and extracted from the raw frames where missing).
+    """
+    import pandas as pd
+    epochs = load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False) or {}
+    mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
+    if mjds is None:
+        mjds = sorted(epochs)
+    elif not isinstance(mjds, (list, tuple)):
+        mjds = [mjds]
+    only_cals = {"bias", "trace", "wave", "twilight"} | ({"dome"} if with_dome else set())
+    tables, problems = [], []
+    for epoch in mjds:
+        table, found = longterm_frame_selection(epoch, epochs=epochs, only_cals=only_cals)
+        tables.append(table)
+        problems += found
+    tables = [t for t in tables if len(t)]
+    table = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=["epoch", "calib"])
+    summary = frame_selection_summary(table, problems)
+    with open(output, 'w') as f:
+        f.write(summary)
+    frames_path = os.path.splitext(output)[0] + '.csv'
+    table.to_csv(frames_path, index=False)
+    click.echo(summary)
+    click.echo(f'written to {output}; frames chosen in {frames_path}')
 
 
 @cli.command('nightly', short_help='Run nightly calibrations', context_settings=dict(show_default=True))
@@ -1328,6 +1372,7 @@ calibrations.add_command(qaqual_bad_hdrfix)
 calibrations.add_command(detect_shifts)
 calibrations.add_command(detrend)
 calibrations.add_command(longterm)
+calibrations.add_command(selection_summary)
 calibrations.add_command(nightly)
 calibrations.add_command(fiberflats)
 calibrations.add_command(pixelflats)

@@ -352,6 +352,9 @@ nights default to the ``-m`` date::
     # Check the epochs file
     drp calibrations validate-epochs
 
+    # Summarize the frames the build would choose for every epoch (one line per epoch)
+    drp calibrations selection-summary
+
     # List the exposures each master of an epoch will use, then make them
     drp calibrations long-term -m <epoch> --from-epochs --dry-run
     drp calibrations long-term -m <epoch> --from-epochs
@@ -364,6 +367,17 @@ nights default to the ``-m`` date::
 
     # Nightly calibrations
     drp calibrations nightly -m <mjd>
+
+``selection-summary`` runs each step of the build as a dry run for every epoch of the epochs
+file (or those given with ``-m``, ``-l`` or ``-r``), so its selection is exactly the build's,
+and writes one line per epoch with the number of bias, trace, arc and twilight exposures
+(``lvm-calibrations-selection.txt``; the frames themselves go into the CSV file of the same
+name). Below it are listed the epochs to look at before a run: a step that found no frames or
+failed, fewer than nine cameras, fewer than half the usual number of exposures, or a
+calibration type with an implausible number of nights in the epochs file (more than 40, e.g. a
+mistyped range such as ``61277-612780``, which is not selected). It reads the nights'
+metadata as the build does, extracting them from the raw frames where missing, so it needs the
+raw data and is best run where the build runs.
 
 Each step uses the masters before it (bias, traces, wavelength/LSF, twilight
 fiberflats), so redoing one means redoing the ones after it. ``--skip-done``
