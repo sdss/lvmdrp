@@ -820,6 +820,71 @@ def missing_frames(table, chosen):
     return pd.DataFrame(rows, columns=['calib', 'expnum', 'camera', 'reason'])
 
 
+# ancillary files kept when the others are deleted (kind + image type of the file name): the
+# per-exposure fiber flats (fflat) and the extracted arcs (xarc), which long-term
+# --remeasure-arcs and the wavelength QA reuse
+KEEP_ANCILLARY = ('fflat', 'xarc')
+
+
+def delete_ancillary_files(epoch, drpver, chosen, epochs=None, redux_dir=None, list_path=None):
+    """Delete the ancillary files of the frames an epoch build chose, except those kept.
+
+    Only files named like a frame's ancillary files (``lvm-<kind><imagetype>-<camera or
+    channel>-<expnum>.fits``) of a chosen frame, in the ``ancillary`` folders of the epoch's
+    nights, are deleted; the per-exposure fiber flats (``fflat``) and the extracted arcs (``xarc``)
+    are kept (:data:`KEEP_ANCILLARY`), and so is everything else (figures, other frames' files).
+    Call it only once the frame table of the epoch is complete (:func:`epoch_qa`).
+
+    Parameters
+    ----------
+    epoch : int
+        MJD of the calibration epoch
+    drpver : str
+        pipeline version of the build
+    chosen : dict[str, pandas.DataFrame]
+        {calibration type: frames chosen by the build}, with ``expnum`` and ``camera``
+    epochs : dict, optional
+        epoch definitions the build used; by default loaded from lvmcore
+    redux_dir : str, optional
+        reductions root directory; by default ``$LVM_SPECTRO_REDUX``
+    list_path : str, optional
+        text file listing the deleted files; not written if None
+
+    Returns
+    -------
+    dict
+        ``deleted`` and ``kept`` (numbers of files) and ``bytes`` (size deleted)
+    """
+    if epochs is None:
+        from lvmdrp.functions.run_calseq import load_epochs_file
+        epochs = load_epochs_file('calibration', verbose=False) or {}
+    nights = epoch_nights(epoch, epochs)
+    all_nights = sorted(set(m for mjds in nights.values() for m in mjds))
+    frames = {(int(e), str(c)) for f in chosen.values() if f is not None for e, c in zip(f.expnum, f.camera)}
+    # a channel-level file (e.g. the twilight fiber flat of channel b) belongs to the frame of any of its cameras
+    frames |= {(e, c[0]) for e, c in frames}
+    deleted, kept, size = [], 0, 0
+    for mjd in all_nights:
+        adir = os.path.join(night_dir(drpver, mjd, redux_dir), 'ancillary')
+        for path in sorted(glob(os.path.join(adir, 'lvm-*.fits*'))):
+            m = FRAME_FILE_RE.match(os.path.basename(path))
+            if m is None or (int(m['expnum']), m['cam']) not in frames:
+                continue
+            if m['word'] in KEEP_ANCILLARY:
+                kept += 1
+                continue
+            size += os.path.getsize(path)
+            os.remove(path)
+            deleted.append(path)
+    if list_path is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(list_path)), exist_ok=True)
+        with open(list_path, 'w') as f:
+            f.write(''.join(f'{p}\n' for p in deleted))
+    log.info(f'epoch {epoch}: deleted {len(deleted)} ancillary files ({size / 1024**3:.1f} GB), kept {kept} '
+             f'({", ".join(KEEP_ANCILLARY)})')
+    return {'deleted': len(deleted), 'kept': kept, 'bytes': size}
+
+
 def epoch_qa(epoch, drpver, chosen, epochs=None, redux_dir=None, masters_table=None, nsigma=5.0):
     """Data quality of an epoch at the end of its build: frame table, checks and summary.
 

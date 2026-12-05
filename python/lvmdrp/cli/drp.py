@@ -386,6 +386,7 @@ def detrend(mjd, mjd_list, mjd_range, calibration, dry_run, skip_done):
 @click.option('--full-ncolumns', type=int, default=40, help='number of columns to full fiber tracing')
 @click.option('-s', '--skip-done', is_flag=True, default=False, help='flag to skip reduction steps that have already been done')
 @click.option('--remeasure-arcs', is_flag=True, default=False, help='measure the arc lines again, refit the wavelength/LSF solutions and rectify the arcs again even with --skip-done; detrended and extracted arcs are reused')
+@click.option('--keep-ancillary', is_flag=True, default=False, help='keep all the ancillary files; by default they are deleted at the end of each epoch once its frame table is complete, except the per-exposure fiber flats and the extracted arcs')
 @click.option("--dry-run", is_flag=True, default=False, help="Shows useful information about the current setup without actually running reductions")
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
@@ -394,7 +395,7 @@ def longterm(mjd, mjd_list, mjd_range, from_epochs, epochs_file,
              skip_bias, skip_trace, skip_wavelength,
              with_dome, skip_twilight,
              cent_ncolumns, full_ncolumns,
-             skip_done, remeasure_arcs, dry_run):
+             skip_done, remeasure_arcs, keep_ancillary, dry_run):
     """ Run calibration sequence reduction """
 
     only_cals = {flavor for flavor, skip in zip(["bias", "trace", "wave", "dome", "twilight"],
@@ -420,6 +421,7 @@ def longterm(mjd, mjd_list, mjd_range, from_epochs, epochs_file,
             skip_combination=skip_combination,
             skip_done=skip_done,
             remeasure_arcs=remeasure_arcs,
+            keep_ancillary=keep_ancillary,
             dry_run=dry_run)
 
 
