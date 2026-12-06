@@ -32,6 +32,8 @@ from lvmdrp.functions.run_calseq import (
     detrend_calibrations,
     reduce_nightly_sequence,
     reduce_longterm_sequence,
+    longterm_frame_selection,
+    frame_selection_summary,
     fix_raw_pixel_shifts,
     create_calibfib_hdrfix,
     create_imagetyp_hdrfix,
@@ -56,6 +58,10 @@ from lvmdrp.qa.fiberflats import (
     flatfield_qa_name, default_flatfield_qa_dir, qa_twilight_sequence, qa_twilight_trends, qa_dome_sequence, qa_dome_trends, TELESCOPES as QA_TELESCOPES,
 )
 from lvmdrp.qa.science import qa_science_exposure, QA_PARTS as SCIENCE_QA_PARTS
+from lvmdrp.qa.calibrations import (frame_qa_table, master_qa_table, write_qa_table, frame_qa_path,
+                                    master_qa_path, MASTER_KINDS, read_qa_table, check_masters,
+                                    check_frames, epoch_summary, epoch_summary_path, set_summary,
+                                    plot_master_checks, refresh_frame_table)
 
 
 from sdss_access import Access
@@ -382,6 +388,7 @@ def detrend(mjd, mjd_list, mjd_range, calibration, dry_run, skip_done):
 @click.option('--full-ncolumns', type=int, default=40, help='number of columns to full fiber tracing')
 @click.option('-s', '--skip-done', is_flag=True, default=False, help='flag to skip reduction steps that have already been done')
 @click.option('--remeasure-arcs', is_flag=True, default=False, help='measure the arc lines again, refit the wavelength/LSF solutions and rectify the arcs again even with --skip-done; detrended and extracted arcs are reused')
+@click.option('--keep-ancillary', is_flag=True, default=False, help='keep all the ancillary files; by default they are deleted at the end of each epoch once its frame table is complete, except the per-exposure fiber flats and the extracted arcs')
 @click.option("--dry-run", is_flag=True, default=False, help="Shows useful information about the current setup without actually running reductions")
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
@@ -390,7 +397,7 @@ def longterm(mjd, mjd_list, mjd_range, from_epochs, epochs_file,
              skip_bias, skip_trace, skip_wavelength,
              with_dome, skip_twilight,
              cent_ncolumns, full_ncolumns,
-             skip_done, remeasure_arcs, dry_run):
+             skip_done, remeasure_arcs, keep_ancillary, dry_run):
     """ Run calibration sequence reduction """
 
     only_cals = {flavor for flavor, skip in zip(["bias", "trace", "wave", "dome", "twilight"],
@@ -416,7 +423,93 @@ def longterm(mjd, mjd_list, mjd_range, from_epochs, epochs_file,
             skip_combination=skip_combination,
             skip_done=skip_done,
             remeasure_arcs=remeasure_arcs,
+            keep_ancillary=keep_ancillary,
             dry_run=dry_run)
+
+
+@cli.command('selection-summary', short_help='Summarize the frames the long-term build would choose for each epoch', context_settings=dict(show_default=True))
+@click.option('-m', '--mjd', type=int, help='an epoch MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of epoch MJDs')
+@click.option('-r', '--mjd-range', type=str, help='a range of epoch MJDs')
+@click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file. Defaults to the one in lvmcore")
+@click.option('--with-dome/--skip-dome', default=False, help='include the dome fiberflats')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-selection.txt', help='Summary file; the frames chosen go into a CSV file of the same name')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
+def selection_summary(mjd, mjd_list, mjd_range, epochs_file, with_dome, output):
+    """Summarize the frames the long-term build would choose, epoch by epoch, without reducing anything.
+
+    Each step of the build is run as a dry run, so the selection is exactly that of the build. One line
+    per epoch gives the number of exposures of each calibration type; epochs to look at are listed below:
+    a step that found no frames or failed, fewer than nine cameras, unusually few exposures, or a type
+    with an implausible number of nights in the epochs file (e.g. a mistyped range). Without -m, -l or
+    -r, all the epochs of the epochs file. The metadata of the nights are read as the build reads them
+    (and extracted from the raw frames where missing).
+    """
+    import pandas as pd
+    epochs = load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False) or {}
+    mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
+    if mjds is None:
+        mjds = sorted(epochs)
+    elif not isinstance(mjds, (list, tuple)):
+        mjds = [mjds]
+    only_cals = {"bias", "trace", "wave", "twilight"} | ({"dome"} if with_dome else set())
+    tables, problems = [], []
+    for epoch in mjds:
+        table, found = longterm_frame_selection(epoch, epochs=epochs, only_cals=only_cals)
+        tables.append(table)
+        problems += found
+    tables = [t for t in tables if len(t)]
+    table = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=["epoch", "calib"])
+    summary = frame_selection_summary(table, problems)
+    with open(output, 'w') as f:
+        f.write(summary)
+    frames_path = os.path.splitext(output)[0] + '.csv'
+    table.to_csv(frames_path, index=False)
+    click.echo(summary)
+    click.echo(f'written to {output}; frames chosen in {frames_path}')
+
+
+@cli.command('build-status', short_help='Which epoch builds finished, failed or are still to run', context_settings=dict(show_default=True))
+@click.option('-m', '--mjd', type=int, help='an epoch MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of epoch MJDs')
+@click.option('-r', '--mjd-range', type=str, help='a range of epoch MJDs')
+@click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file. Defaults to the one in lvmcore")
+@click.option('-d', '--drpver', type=str, default=None, help='version label of the builds; by default the current one')
+@click.option('--ended', is_flag=True, default=False, help='the batch run has ended: builds with no end line were killed and are run again')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-status.txt', help='summary file; the epochs to run again go into <output>-rerun.txt')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
+def build_status(mjd, mjd_list, mjd_range, epochs_file, drpver, ended, output):
+    """Report, epoch by epoch, how the latest long-term build ended, and list the epochs to run again.
+
+    Read from the files each build leaves: its PROGRESS file (steps started and done, how the run
+    ended), the summary beside its log (whether the frame table is complete, what happened to the
+    ancillary files) and its masters. Outcomes: finished; check (all steps done, frame table not
+    complete); failed (stopped in a step); no end (still running, or killed); not started; unknown
+    (no PROGRESS file). Failed and not-started epochs, and with --ended those with no end line, are
+    written to <output>-rerun.txt, one per line, with the command to run them again. Without -m, -l
+    or -r, all the epochs of the epochs file.
+    """
+    from lvmdrp import __version__
+    from lvmdrp.qa.calibrations import build_status_summary, epoch_build_status
+    drpver = drpver or __version__
+    mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
+    if mjds is None:
+        mjds = sorted(load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False) or {})
+    elif not isinstance(mjds, (list, tuple)):
+        mjds = [mjds]
+    statuses = [epoch_build_status(epoch, drpver) for epoch in mjds]
+    summary, rerun = build_status_summary(statuses, ended=ended, drpver=drpver)
+    with open(output, 'w') as f:
+        f.write(summary)
+    rerun_path = os.path.splitext(output)[0] + '-rerun.txt'
+    with open(rerun_path, 'w') as f:
+        f.write(''.join(f'{epoch}\n' for epoch in rerun))
+    click.echo(summary)
+    if rerun:
+        click.echo('to run them again (--skip-done keeps the masters already made):\n'
+                   f'   drp calibrations cluster --routine long-term {" ".join(f"-l {e}" for e in rerun)} '
+                   '--drp-options="--skip-done"')
+    click.echo(f'written to {output}; epochs to run again in {rerun_path}')
 
 
 @cli.command('nightly', short_help='Run nightly calibrations', context_settings=dict(show_default=True))
@@ -1034,6 +1127,148 @@ def qa_fiberflats_cli(mjd_ref, channels, kind, epochs_file, flats_dir, drpver, r
         click.echo(f"dashboard written to {result['report']}")
 
 
+@cloup.command('qa-calib-frames', short_help='Write a table of the quality values of every calibration frame of an epoch build', context_settings=dict(show_default=True))
+@click.option('-e', '--epoch', type=int, required=True, help='MJD of the calibration epoch')
+@click.option('-d', '--drpver', type=str, default=drpver, help='Pipeline version of the build')
+@click.option('--epochs-file', type=str, default=None, help='Path to a calibration epochs file. Defaults to the one in lvmcore')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('-c', '--cameras', type=StrListType(), default=",".join(CAMERAS), help='Cameras to include')
+@click.option('-o', '--output', type=str, default=None, help='Output FITS table. Defaults to calib/lvm-qa_frames-{epoch}.fits in the epoch directory of the build')
+def qa_calib_frames_cli(epoch, drpver, epochs_file, redux_dir, cameras, output):
+    """Collect the quality values that the build wrote into the headers of each calibration frame's files.
+
+    One row per frame and camera: overscan, gain and read noise per amplifier, fiber shift and width,
+    wavelength and LSF fit RMS, twilight factors and gradient, DRPQUAL and QAQUAL. The frames are those
+    with a preprocessed file in the ancillary directories of the epoch's nights, so run it before the
+    ancillary files are deleted.
+    """
+    from lvmdrp.functions.run_calseq import load_epochs_file
+    epochs = load_epochs_file('calibration', epochs_path=epochs_file, verbose=False)
+    if not epochs or epoch not in epochs:
+        raise click.UsageError(f'no calibration epoch {epoch} in the epochs file')
+    table = frame_qa_table(epoch, drpver, epochs=epochs, redux_dir=redux_dir, cameras=cameras)
+    if len(table) == 0:
+        raise click.UsageError(f'no calibration frames found for epoch {epoch} in {drpver}')
+    output = output or frame_qa_path(epoch, drpver, redux_dir=redux_dir)
+    write_qa_table(table, output)
+    click.echo(f'{len(table)} frames ({", ".join(f"{k} {v}" for k, v in table.calib.value_counts().items())}) written to {output}')
+
+
+@cloup.command('qa-calib-masters', short_help='Write a table of quality numbers measured on the masters of the calibration epochs', show_constraints=True, context_settings=dict(show_default=True))
+@click.option('-e', '--epochs', type=IntListType(), default=None, help='MJDs of the calibration epochs. Defaults to all epochs of the epochs file')
+@click.option('--epochs-file', type=str, default=None, help='Path to a calibration epochs file. Defaults to the one in lvmcore')
+@click.option('--calib-dir', type=str, default=None, help='Calibration set directory, one directory per epoch. Defaults to $LVM_MASTER_DIR')
+@click.option('-d', '--drpver', type=str, default=None, help='Measure the masters in the reductions of this pipeline version instead of a calibration set')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('-k', '--kinds', type=StrListType(), default=",".join(MASTER_KINDS), help='Kinds of master to measure')
+@click.option('-c', '--cameras', type=StrListType(), default=",".join(CAMERAS), help='Cameras to include (their channels for the fiber flats)')
+@click.option('-o', '--output', type=str, default=None, help='Output FITS table. Defaults to qa/calib/masters/lvm-qa_masters.fits in the calibration set, or in the reductions of --drpver')
+@cloup.constraint(mutually_exclusive, ['calib_dir', 'drpver'])
+def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kinds, cameras, output):
+    """Measure the masters of the calibration epochs: one row per epoch, kind and camera.
+
+    Bias level and noise per quadrant, trace positions and widths, wavelength, dispersion and LSF at the
+    reference column, twilight fiber flat statistics and factors, bad pixels and fibers. Works on any
+    calibration set, so masters made by different versions can be compared epoch by epoch.
+    """
+    unknown = set(kinds).difference(MASTER_KINDS)
+    if unknown:
+        raise click.BadParameter(f'unknown kinds {sorted(unknown)}, expected any of {", ".join(MASTER_KINDS)}', param_hint='--kinds')
+    if not epochs:
+        from lvmdrp.functions.run_calseq import load_epochs_file
+        epochs = sorted(load_epochs_file('calibration', epochs_path=epochs_file, verbose=False) or [])
+    table = master_qa_table(epochs, calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir, kinds=kinds, cameras=cameras)
+    if len(table) == 0:
+        raise click.UsageError('no masters found')
+    output = output or master_qa_path(calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir)
+    write_qa_table(table, output)
+    click.echo(f'{len(table)} masters of {table.epoch.nunique()} epochs written to {output}')
+
+
+@cloup.command('qa-calib-check', short_help='Check the masters and frames of a calibration epoch and write a summary of the outliers', context_settings=dict(show_default=True))
+@click.option('-e', '--epoch', type=int, default=None, help='MJD of the calibration epoch. Without it, the masters of all the epochs of the master table are checked')
+@click.option('-d', '--drpver', type=str, default=None, help='Pipeline version of the build to check: with -e, its masters of the epoch are measured and its frame table read; without, its master table is checked')
+@click.option('--masters-table', type=str, default=None, help='Master table of the other epochs (qa-calib-masters). Defaults to the one of --drpver if it exists, else to the one of the calibration set')
+@click.option('--calib-dir', type=str, default=None, help='Calibration set whose master table is the default. Defaults to $LVM_MASTER_DIR')
+@click.option('--frames-table', type=str, default=None, help='Frame table of the epoch (qa-calib-frames). Defaults to the one of the --drpver build')
+@click.option('--rebuild/--no-rebuild', default=True, help='With -e and --drpver, make the frame table again from the ancillary files if they are there (a saved table is kept if the rebuilt one would lack any of its frames)')
+@click.option('--epochs-file', type=str, default=None, help='Calibration epochs file, for the nights of the epoch when the frame table is rebuilt. Defaults to the one in lvmcore')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('--nsigma', type=float, default=5.0, help='Threshold, in units of the scatter between epochs (masters) or frames')
+@click.option('--label', type=str, default=None, help='Name of the set for the titles of the summary and figures. Defaults to --drpver, or the calibration set')
+@click.option('--plots/--no-plots', default=True, help='Without -e, also write the figures of the master table beside the summary')
+@click.option('-o', '--output', type=str, default=None, help='Summary file. Defaults, with -e, to lvm-calibrations-11111-{epoch}-qa.txt beside the log of the --drpver build, else in the current directory; without -e, to lvm-qa_masters-summary.txt beside the master table')
+def qa_calib_check_cli(epoch, drpver, masters_table, calib_dir, frames_table, rebuild, epochs_file, redux_dir, nsigma, label, plots, output):
+    """Check a calibration epoch, or all of them, and write a short summary of the outliers.
+
+    Without -e, the masters of every epoch of the master table are checked (e.g. a whole calibration set,
+    after the calibrations are made) and one summary is written: the outliers per epoch, then their list.
+    With it come three kinds of figure (unless --no-plots): the main quantities against epoch
+    (lvm-qa_masters-values.png), every quantity of each kind of master (lvm-qa_masters-values-{kind}.png)
+    and a map of where the checks fired (lvm-qa_masters-map.png).
+
+    Masters: each is compared with the masters of the neighbouring epochs, earlier and later, from a
+    master table; a master is an outlier if it differs from both sides in the same direction (a lasting
+    change of the instrument differs from one side only). With --drpver, the epoch's masters are measured
+    in that build and replace those of the table, which should then preferably hold masters of the same
+    version. Frames: each is compared with the other frames of the same kind and camera of the epoch;
+    frames with DRPQUAL not 0 or QAQUAL not GOOD are listed too. With --drpver, the frame table is
+    made again from the ancillary files when they are there (so changes to the table are tested), and
+    the saved one is used when they are gone; a saved table is never replaced by one with fewer frames.
+    """
+    if masters_table is None:
+        candidates = ([master_qa_path(drpver=drpver, redux_dir=redux_dir)] if drpver else []) + [master_qa_path(calib_dir=calib_dir)]
+        masters_table = next((p for p in candidates if os.path.isfile(p)), None)
+        if masters_table is None:
+            raise click.UsageError(f'no master table found ({", ".join(candidates)}); make one with qa-calib-masters or give --masters-table')
+    import pandas as pd
+    table = read_qa_table(masters_table)
+    if epoch is None:
+        outliers = check_masters(table, nsigma=nsigma)
+        label = label or drpver or (os.path.basename(os.path.normpath(calib_dir)) if calib_dir else None)
+        summary = set_summary(table, outliers, label=label or masters_table)
+        output = output or os.path.join(os.path.dirname(os.path.abspath(masters_table)), 'lvm-qa_masters-summary.txt')
+        with open(output, 'w') as f:
+            f.write(summary)
+        click.echo('\n'.join(summary.splitlines()[:6]))
+        click.echo(f'written to {output} (masters of {masters_table})')
+        if plots:
+            for path in plot_master_checks(table, os.path.dirname(os.path.abspath(output)), label=label, nsigma=nsigma):
+                click.echo(f'figure written to {path}')
+        return
+    if drpver:
+        own = master_qa_table([epoch], drpver=drpver, redux_dir=redux_dir)
+        table = pd.concat([table[table.epoch != epoch], own], ignore_index=True)
+        n_masters = len(own)
+    else:
+        n_masters = int((table.epoch == epoch).sum())
+    master_outliers = check_masters(table, epochs=[epoch], nsigma=nsigma) if n_masters else None
+
+    frame_outliers, n_frames, notes, frames = None, None, [], None
+    if frames_table is None and drpver:
+        epochs = None
+        if epochs_file:
+            from lvmdrp.functions.run_calseq import load_epochs_file
+            epochs = load_epochs_file('calibration', epochs_path=epochs_file, verbose=False) or {}
+        frames, note = refresh_frame_table(epoch, drpver, epochs=epochs, redux_dir=redux_dir, rebuild=rebuild)
+        notes.append(note)
+    elif frames_table and os.path.isfile(frames_table):
+        frames = read_qa_table(frames_table)
+        notes.append(f'frame table: {frames_table}')
+    if frames is not None and len(frames):
+        frame_outliers, n_frames = check_frames(frames, nsigma=nsigma), len(frames)
+
+    summary = epoch_summary(epoch, master_outliers=master_outliers, frame_outliers=frame_outliers,
+                            n_masters=n_masters, n_frames=n_frames,
+                            reference_epochs=sorted(table.epoch.unique()), label=label or drpver, notes=notes)
+    output = output or (epoch_summary_path(epoch, drpver, redux_dir=redux_dir) if drpver
+                        else f'lvm-calibrations-11111-{epoch}-qa.txt')
+    with open(output, 'w') as f:
+        f.write(summary)
+    click.echo(summary)
+    click.echo(f'written to {output} (masters compared using {masters_table})')
+
+
 @cli.command('fix-pixel-shifts', short_help='Fix the electronic pixel shifts in the raw data', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='the MJD to reduce')
 @click.option('-e', '--expnums', type=IntListType(), help='a list of exposure numbers to reduce')
@@ -1145,8 +1380,9 @@ def qaqual_bad_hdrfix(mjd, mjd_list, mjd_range, expnum, expnum_list, expnum_rang
 @click.option('--np', 'nproc', type=int, default=30, help='with --local: the number of jobs running at once')
 @click.option('--log-dir', type=str, default='logs', help='directory for one log per job and summary.txt (one line per job); with Slurm also the job scripts')
 @click.option('--stagger', type=float, default=20.0, help='with --local: seconds between the starts of the first --np jobs')
+@click.option('--skip-metadata', is_flag=True, default=False, help="long-term: don't regenerate the metadata of the epochs' nights before the jobs start")
 def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes, ppn, walltime, mem, alloc, submit, verbose, drp_options,
-                   dry_run, local, nproc, log_dir, stagger):
+                   dry_run, local, nproc, log_dir, stagger, skip_metadata):
     """ Run a calibration routine for several MJDs (or all calibration epochs): through Slurm, or locally with --local
 
     One job per MJD (drp calibrations <routine> -m <mjd>), each with its log in --log-dir. Through
@@ -1155,6 +1391,7 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
     """
 
     mjds = parse_mjds(mjd=mjd_list or mjd_range or None)
+    epochs = {}
     # if no MJD, get fiducial calibration epochs
     if from_epochs or mjds is None:
         epochs = load_epochs_file(
@@ -1164,9 +1401,13 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
             verbose=verbose)
         mjds = sorted(list(epochs.keys()))
 
+    # the nights whose metadata are regenerated first: those the jobs read (the epochs file
+    # only with --from-epochs, as the jobs)
     code = run_cluster_cals(mjds, from_epochs=from_epochs, nodes=nodes, ppn=ppn, walltime=walltime, alloc=alloc,
                             submit=submit, routine=routine, drp_options=drp_options, dry_run=dry_run,
-                            local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem)
+                            local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem,
+                            epochs=epochs if from_epochs else {}, metadata=not skip_metadata,
+                            epochs_file=epochs_file)
     sys.exit(code)
 
 
@@ -1182,6 +1423,7 @@ calibrations.add_command(qaqual_bad_hdrfix)
 calibrations.add_command(detect_shifts)
 calibrations.add_command(detrend)
 calibrations.add_command(longterm)
+calibrations.add_command(selection_summary)
 calibrations.add_command(nightly)
 calibrations.add_command(fiberflats)
 calibrations.add_command(pixelflats)
@@ -1224,6 +1466,9 @@ def qa_science_cli(expnum, drpver, cameras, parts, sky_lines, output_dir, remeas
 
 calibrations.add_command(qa_raw_pixelflats_cli)
 calibrations.add_command(qa_fiberflats_cli)
+calibrations.add_command(qa_calib_frames_cli)
+calibrations.add_command(qa_calib_masters_cli)
+calibrations.add_command(qa_calib_check_cli)
 calibrations.add_command(qa_twilights_cli)
 calibrations.add_command(qa_domes_cli)
 calibrations.add_command(qa_wavelengths_cli)
@@ -1231,6 +1476,7 @@ calibrations.add_command(qa_arc_sky_cli)
 calibrations.add_command(fiberflat_corrections)
 calibrations.add_command(ffactors_experiment)
 calibrations.add_command(cluster_calibs)
+calibrations.add_command(build_status)
 calibrations.add_command(create_pixelflats_tag)
 calibrations.add_command(create_longterm_tag)
 cli.add_command(calibrations)

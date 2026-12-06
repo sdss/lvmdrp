@@ -170,6 +170,16 @@ pixelflats
 QA
 --
 
+.. _api-qa-calibrations:
+
+calibrations
+^^^^^^^^^^^^
+
+.. automodule:: lvmdrp.qa.calibrations
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 .. _api-qa-fiberflats:
 
 fiberflats
