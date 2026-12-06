@@ -95,7 +95,9 @@ MASTER_MIN_CHANGE = {
 }
 # columns of the frame table compared between the frames of an epoch, and the smallest change worth
 # reporting; the overscan level drifts by up to about 5 ADU between the frames of an epoch (frame
-# tables of the 60465 and 60511 builds), which is harmless since the overscan is subtracted
+# tables of the 60465 and 60511 builds), which is harmless since the overscan is subtracted; the
+# spectrograph factors fitted to each twilight differ by up to 1.7% between the twilights of an epoch
+# (mostly the twilight sky, and removed before the twilights are combined), so 3% is listed
 FRAME_CHECKS = [
     (re.compile(r'^amp[1-4]_overscan_med$'), 10.0),
     (re.compile(r'^amp[1-4]_overscan_std$'), 0.3),
@@ -105,7 +107,7 @@ FRAME_CHECKS = [
     (re.compile(r'^fiber_cent_(min|max|avg)$'), 0.5),
     (re.compile(r'^fiber_width_(min|max|avg)$'), 0.05),
     (re.compile(r'^wave_(disp|fwhm)_rms_(min|median|max)$'), 0.0),
-    (re.compile(r'^fiberflat_factor\d+$'), 0.01),
+    (re.compile(r'^fiberflat_factor\d+$'), 0.03),
 ]
 # fewest frames of a kind and camera for the frames to be compared with each other
 MIN_FRAMES = 4

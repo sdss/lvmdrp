@@ -242,6 +242,17 @@ def test_check_frames():
     assert list(check_frames(table.iloc[:3]).column) == []
 
 
+def test_check_frames_twilight_factors():
+    import pandas as pd
+    n = 12
+    table = pd.DataFrame({'expnum': 2000 + np.arange(n), 'night': 60100, 'calib': 'twilight', 'camera': 'b1',
+                          'fiberflat_factor1': 1.05 + 0.001 * np.arange(n), 'drpqual': 0, 'qaqual': 'GOOD'})
+    table.loc[3, 'fiberflat_factor1'] = 1.07   # 1.5% off: within the twilights' usual spread
+    table.loc[7, 'fiberflat_factor1'] = 1.11   # 5% off
+    outliers = check_frames(table)
+    assert list(zip(outliers.expnum, outliers.column)) == [(2007, 'fiberflat_factor1')]
+
+
 def test_epoch_summary():
     values = np.full(8, 0.1)
     values[3] = 0.5
