@@ -469,6 +469,49 @@ def selection_summary(mjd, mjd_list, mjd_range, epochs_file, with_dome, output):
     click.echo(f'written to {output}; frames chosen in {frames_path}')
 
 
+@cli.command('build-status', short_help='Which epoch builds finished, failed or are still to run', context_settings=dict(show_default=True))
+@click.option('-m', '--mjd', type=int, help='an epoch MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of epoch MJDs')
+@click.option('-r', '--mjd-range', type=str, help='a range of epoch MJDs')
+@click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file. Defaults to the one in lvmcore")
+@click.option('-d', '--drpver', type=str, default=None, help='version label of the builds; by default the current one')
+@click.option('--ended', is_flag=True, default=False, help='the batch run has ended: builds with no end line were killed and are run again')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-status.txt', help='summary file; the epochs to run again go into <output>-rerun.txt')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
+def build_status(mjd, mjd_list, mjd_range, epochs_file, drpver, ended, output):
+    """Report, epoch by epoch, how the latest long-term build ended, and list the epochs to run again.
+
+    Read from the files each build leaves: its PROGRESS file (steps started and done, how the run
+    ended), the summary beside its log (whether the frame table is complete, what happened to the
+    ancillary files) and its masters. Outcomes: finished; check (all steps done, frame table not
+    complete); failed (stopped in a step); no end (still running, or killed); not started; unknown
+    (no PROGRESS file). Failed and not-started epochs, and with --ended those with no end line, are
+    written to <output>-rerun.txt, one per line, with the command to run them again. Without -m, -l
+    or -r, all the epochs of the epochs file.
+    """
+    from lvmdrp import __version__
+    from lvmdrp.qa.calibrations import build_status_summary, epoch_build_status
+    drpver = drpver or __version__
+    mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
+    if mjds is None:
+        mjds = sorted(load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False) or {})
+    elif not isinstance(mjds, (list, tuple)):
+        mjds = [mjds]
+    statuses = [epoch_build_status(epoch, drpver) for epoch in mjds]
+    summary, rerun = build_status_summary(statuses, ended=ended, drpver=drpver)
+    with open(output, 'w') as f:
+        f.write(summary)
+    rerun_path = os.path.splitext(output)[0] + '-rerun.txt'
+    with open(rerun_path, 'w') as f:
+        f.write(''.join(f'{epoch}\n' for epoch in rerun))
+    click.echo(summary)
+    if rerun:
+        click.echo('to run them again (--skip-done keeps the masters already made):\n'
+                   f'   drp calibrations cluster --routine long-term {" ".join(f"-l {e}" for e in rerun)} '
+                   '--drp-options="--skip-done"')
+    click.echo(f'written to {output}; epochs to run again in {rerun_path}')
+
+
 @cli.command('nightly', short_help='Run nightly calibrations', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='an MJD to reduce')
 @click.option('-l', '--mjd-list', type=IntListType(), help='a list of specific MJDs to reduce')
@@ -1427,6 +1470,7 @@ calibrations.add_command(qa_arc_sky_cli)
 calibrations.add_command(fiberflat_corrections)
 calibrations.add_command(ffactors_experiment)
 calibrations.add_command(cluster_calibs)
+calibrations.add_command(build_status)
 calibrations.add_command(create_pixelflats_tag)
 calibrations.add_command(create_longterm_tag)
 cli.add_command(calibrations)

@@ -509,3 +509,85 @@ def test_qa_calib_check_cli_rebuilds_frame_table(build, tmp_path):
     result = CliRunner().invoke(cli, args + ['--epochs-file', epochs_file, '--no-rebuild'])
     assert result.exit_code == 0, result.output
     assert 'frame table: saved, 4 frames' in open(out).read()
+
+
+def _progress(build, epoch, *texts, dry_run=False):
+    """Appends PROGRESS lines, as the build writes them, to the progress file of an epoch"""
+    from lvmdrp.qa.calibrations import epoch_progress_path
+    path = epoch_progress_path(epoch, DRPVER, redux_dir=build)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    label = f'long-term {epoch}' + (' (dry run)' if dry_run else '')
+    with open(path, 'a') as f:
+        for i, text in enumerate(texts):
+            f.write(f'2026-12-06 10:{i:02d}:00 PROGRESS {label}: {text}\n')
+
+
+RUN_START = ('started, 4 steps: bias, trace, wave, twilight', 'step 1/4 bias started',
+             'step 1/4 bias done (1 h 02 min, peak memory 1.5 GB)', 'step 2/4 trace started')
+
+
+def test_epoch_build_status(build):
+    from lvmdrp.qa.calibrations import epoch_build_status
+    # nothing there
+    assert epoch_build_status(60300, DRPVER, redux_dir=build)['outcome'] == 'not started'
+    # stopped in a step; a later dry run is ignored
+    _progress(build, 60301, *RUN_START, 'step 2/4 trace FAILED after 3 h 10 min',
+              'STOPPED in step trace after 4 h 12 min: ValueError: bad trace (done: bias 1 h 02 min)')
+    _progress(build, 60301, 'started, 4 steps: bias, trace, wave, twilight', dry_run=True)
+    status = epoch_build_status(60301, DRPVER, redux_dir=build)
+    assert status['outcome'] == 'failed' and status['step'] == 'trace' and 'ValueError' in status['detail']
+    assert status['last'] == '2026-12-06 10:05:00'
+    # no end line: running or killed, in the step started last
+    _progress(build, 60302, *RUN_START, 'trace: fitting the fibers of camera b1 (1/9)')
+    status = epoch_build_status(60302, DRPVER, redux_dir=build)
+    assert status['outcome'] == 'no end' and status['step'] == 'trace'
+    # an earlier failed run, then a run that finished: the latest counts; no summary -> check
+    _progress(build, 60301, *RUN_START, 'step 2/4 trace done (7 h, peak memory 6.6 GB)',
+              'finished, all 4 steps done in 19 h 24 min (bias 1 h), peak memory 10.7 GB')
+    status = epoch_build_status(60301, DRPVER, redux_dir=build)
+    assert status['outcome'] == 'check' and 'no summary' in status['detail']
+    # a log without a PROGRESS file
+    from lvmdrp.qa.calibrations import night_dir
+    os.makedirs(night_dir(DRPVER, 60303, build), exist_ok=True)
+    open(os.path.join(night_dir(DRPVER, 60303, build), 'lvm-calibrations-11111-60303.log'), 'w').close()
+    assert epoch_build_status(60303, DRPVER, redux_dir=build)['outcome'] == 'unknown'
+
+
+def test_epoch_build_status_finished(build):
+    from lvmdrp.qa.calibrations import epoch_build_status, epoch_qa
+    chosen = _chosen(bias=[(1000, 'b1')], trace=[(1010, 'b1')], wave=[(1020, 'b1')], twilight=[(1030, 'b1')])
+    assert epoch_qa(EPOCH, DRPVER, chosen, epochs=EPOCHS, redux_dir=build)['complete']
+    _progress(build, EPOCH, *RUN_START, 'finished, all 4 steps done in 19 h 24 min, peak memory 10.7 GB')
+    status = epoch_build_status(EPOCH, DRPVER, redux_dir=build)
+    assert status['outcome'] == 'finished' and status['masters'] == 0
+    # the same, with a frame table that is not complete: check
+    chosen['bias'] = _chosen(bias=[(1000, 'b1'), (1001, 'b1')])['bias']
+    assert not epoch_qa(EPOCH, DRPVER, chosen, epochs=EPOCHS, redux_dir=build)['complete']
+    status = epoch_build_status(EPOCH, DRPVER, redux_dir=build)
+    assert status['outcome'] == 'check' and 'not complete' in status['detail']
+
+
+def test_build_status_summary():
+    from lvmdrp.qa.calibrations import build_status_summary
+    statuses = [{'epoch': e, 'outcome': o, 'step': '', 'detail': '', 'last': '', 'masters': 0, 'ancillary': ''}
+                for e, o in ((60301, 'finished'), (60302, 'failed'), (60303, 'no end'), (60304, 'not started'),
+                             (60305, 'check'))]
+    text, rerun = build_status_summary(statuses, drpver=DRPVER)
+    assert rerun == [60302, 60304]
+    assert '1 finished, 1 check, 1 failed, 1 no end, 1 not started' in text
+    assert 'give --ended' in text and 'to run again (2): 60302,60304' in text
+    text, rerun = build_status_summary(statuses, ended=True)
+    assert rerun == [60302, 60303, 60304]
+
+
+def test_build_status_cli(build, tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from lvmdrp.cli.drp import cli
+    monkeypatch.setenv('LVM_SPECTRO_REDUX', build)
+    _progress(build, 60302, *RUN_START, 'STOPPED in step trace after 4 h: OSError: disk full')
+    out = str(tmp_path / 'status.txt')
+    result = CliRunner().invoke(cli, ['build-status', '-l', '60301,60302', '-d', DRPVER, '-o', out])
+    assert result.exit_code == 0, result.output
+    assert '-l 60301 -l 60302' in result.output and '--skip-done' in result.output
+    assert open(str(tmp_path / 'status-rerun.txt')).read().split() == ['60301', '60302']
+    assert 'OSError: disk full' in open(out).read()

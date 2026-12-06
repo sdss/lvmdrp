@@ -1027,6 +1027,128 @@ def epoch_summary_path(epoch, drpver, redux_dir=None):
     return os.path.join(night_dir(drpver, epoch, redux_dir), f'lvm-calibrations-{CALIB_TILEID}-{epoch}-qa.txt')
 
 
+def epoch_progress_path(epoch, drpver, redux_dir=None):
+    """Path of the PROGRESS file of an epoch build, beside its log"""
+    return os.path.join(night_dir(drpver, epoch, redux_dir), f'lvm-calibrations-{CALIB_TILEID}-{epoch}-progress.txt')
+
+
+# outcome of an epoch build, as read from the files it leaves
+BUILD_OUTCOMES = ('finished', 'check', 'failed', 'no end', 'not started', 'unknown')
+
+
+def epoch_build_status(epoch, drpver, redux_dir=None):
+    """Outcome of the latest long-term build of an epoch, read from the files the build leaves.
+
+    The PROGRESS file (beside the log) holds a line when a run starts, when each step starts and
+    ends, and when the run finishes or stops; runs are appended, and dry runs are ignored. The
+    latest real run gives the outcome:
+
+    - ``finished``: all steps done, and the summary of the epoch says its frame table is complete;
+    - ``check``: all steps done, but the summary is missing or says the frame table is incomplete;
+    - ``failed``: the run stopped in a step (the step and the error are given);
+    - ``no end``: the run started but wrote no end line: still running, or killed (e.g. by Slurm
+      at its time or memory limit);
+    - ``not started``: no PROGRESS file and no log;
+    - ``unknown``: a log but no PROGRESS file (a build made before the PROGRESS lines).
+
+    Parameters
+    ----------
+    epoch : int
+        MJD of the calibration epoch
+    drpver : str
+        version label of the build
+    redux_dir : str, optional
+        reductions root directory; by default ``$LVM_SPECTRO_REDUX``
+
+    Returns
+    -------
+    dict
+        ``epoch``, ``outcome``, ``step`` (step being run or stopped in, else ''), ``detail``,
+        ``last`` (time of the last PROGRESS line, else ''), ``masters`` (number of ``lvm-m*`` files
+        in the epoch's calib folder), ``ancillary`` (last line of the summary about them, else '')
+    """
+    progress = epoch_progress_path(epoch, drpver, redux_dir)
+    summary = epoch_summary_path(epoch, drpver, redux_dir)
+    log_path = progress.replace('-progress.txt', '.log')
+    masters = len(glob(os.path.join(night_dir(drpver, epoch, redux_dir), 'calib', 'lvm-m*.fits*')))
+    status = {'epoch': int(epoch), 'outcome': 'not started', 'step': '', 'detail': '', 'last': '',
+              'masters': masters, 'ancillary': ''}
+    summary_lines = open(summary).read().splitlines() if os.path.isfile(summary) else []
+    status['ancillary'] = next((line for line in reversed(summary_lines) if line.startswith('ancillary files:')), '')
+
+    if not os.path.isfile(progress):
+        if os.path.isfile(log_path):
+            status.update(outcome='unknown', detail='a log but no PROGRESS file')
+        return status
+    lines = [line.rstrip('\n') for line in open(progress) if ' (dry run): ' not in line and 'PROGRESS' in line]
+    starts = [i for i, line in enumerate(lines) if line.split(': ', 1)[-1].startswith('started, ')]
+    if not starts:
+        status.update(outcome='unknown', detail='no run started in the PROGRESS file')
+        return status
+    run = lines[starts[-1]:]
+    status['last'] = run[-1][:19]
+    text = [line.split(': ', 1)[-1] for line in run]
+    if text[-1].startswith('finished, '):
+        complete = any(line.startswith('frame table complete: yes') for line in summary_lines)
+        if complete:
+            status.update(outcome='finished', detail=text[-1])
+        else:
+            why = 'no summary' if not summary_lines else 'frame table not complete'
+            status.update(outcome='check', detail=f'all steps done, but {why}')
+        return status
+    if text[-1].startswith('STOPPED '):
+        match = re.match(r'STOPPED in step (\S+)', text[-1])
+        status.update(outcome='failed', step=match.group(1) if match else '', detail=text[-1])
+        return status
+    started = [re.match(r'step \d+/\d+ (\S+) started', t) for t in text]
+    current = next((m.group(1) for m in reversed(started) if m), '')
+    status.update(outcome='no end', step=current, detail=f'last line: {text[-1]}')
+    return status
+
+
+def build_status_summary(statuses, ended=False, drpver=None):
+    """Text summary of the outcomes of several epoch builds, and the epochs to run again.
+
+    Parameters
+    ----------
+    statuses : list[dict]
+        results of :func:`epoch_build_status`
+    ended : bool, optional
+        the batch run has ended, so a build with no end line was killed and is run again
+    drpver : str, optional
+        version label, for the header line
+
+    Returns
+    -------
+    tuple[str, list[int]]
+        the summary, and the epochs to run again (failed, not started, and with `ended` those
+        with no end line)
+    """
+    counts = {k: sum(s['outcome'] == k for s in statuses) for k in BUILD_OUTCOMES}
+    rerun_outcomes = {'failed', 'not started'} | ({'no end'} if ended else set())
+    rerun = [s['epoch'] for s in statuses if s['outcome'] in rerun_outcomes]
+    head = f'long-term builds{" of " + drpver if drpver else ""}: {len(statuses)} epoch{"" if len(statuses) == 1 else "s"}; '
+    lines = [head + ', '.join(f'{counts[k]} {k}' for k in BUILD_OUTCOMES if counts[k]), '']
+    lines.append(f'{"epoch":>6} {"outcome":<12} {"step":<9} {"masters":>7}  {"last line":<19}  detail')
+    for s in statuses:
+        lines.append(f"{s['epoch']:>6} {s['outcome']:<12} {s['step'] or '-':<9} {s['masters']:>7}  "
+                     f"{s['last'] or '-':<19}  {s['detail']}")
+    lines.append('')
+    if counts['no end']:
+        lines.append('no end: still running, or killed' + (' (the batch has ended: run again)' if ended else
+                                                             '; once the batch has ended, give --ended to run them again'))
+    if counts['check']:
+        lines.append('check: all steps done, but no summary or the frame table is not complete; not run again '
+                     '(see the summary and log beside the masters)')
+    if counts['unknown']:
+        lines.append('unknown: a build without PROGRESS lines; see its log')
+    if rerun:
+        lines.append(f'to run again ({len(rerun)}): {",".join(map(str, rerun))}')
+    else:
+        lines.append('nothing to run again')
+    return '\n'.join(lines) + '\n', rerun
+
+
 # figures of a master table: quantities shown, with their titles, in the figure of the main quantities
 # (kind, columns, title, combine the columns with their maximum, subtract the camera's median)
 MAIN_QUANTITIES = [
