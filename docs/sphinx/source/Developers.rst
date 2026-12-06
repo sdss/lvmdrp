@@ -94,3 +94,10 @@ commits:
    section at the top.
 
 Pull requests don't edit ``CHANGELOG.rst``; it is written for the release.
+
+lvmcore is tagged with the release as well, at the commit the release's calibrations and
+reductions used: the one recorded in their ``LVMCORE`` header card (without ``-dirty``, so any
+header fixes or epochs-file changes made for them are committed first). lvmcore holds the
+calibration epochs, exposure excludes and header fixes, which change independently of lvmdrp,
+so the tag names the lvmcore that goes with the release. Use the same name as the lvmdrp tag
+(for example ``1.3.2``).
