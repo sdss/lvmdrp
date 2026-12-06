@@ -6,6 +6,7 @@
 # @License: BSD 3-Clause
 # @Copyright: SDSS-V LVM
 
+import gzip
 import itertools
 import os
 import pathlib
@@ -594,10 +595,11 @@ def get_frames_metadata(
     pd.DataFrame
         a Pandas DataFrame of metadata
     """
-    # look up raw data in the relevant MJD path
+    # look up raw data in the relevant MJD path (one level below the raw data root: a recursive
+    # search would walk the whole raw tree on every call)
     raw_data_path = os.getenv("LVM_DATA_S")
     raw_frame = f"{mjd}/sdR*{suffix}*" if mjd else f"*/sdR*{suffix}*"
-    frames = list(pathlib.Path(raw_data_path).rglob(raw_frame))
+    frames = list(pathlib.Path(raw_data_path).glob(raw_frame))
 
     metadata_paths = _get_metadata_paths(tileid="*", mjd=mjd, kind="raw", filter_exist=True)
     if any(metadata_paths) and not overwrite:
@@ -611,6 +613,47 @@ def get_frames_metadata(
         meta = extract_metadata(frames, kind="raw")
 
     return meta
+
+
+_END_CARD = b"END" + b" " * 77
+
+
+def read_primary_header(path) -> fits.Header:
+    """Primary header of a FITS file, reading a gzip-compressed file only up to its END card
+
+    ``fits.getheader`` decompresses the whole of a ``.gz`` file to return its first header
+    (about 150 ms per raw frame); reading the start of the stream gives the same header in about
+    1-2 ms. Other files, and any ``.gz`` this fails on, are read with ``fits.getheader``.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        path of the FITS file
+
+    Returns
+    -------
+    astropy.io.fits.Header
+        the primary header
+
+    Raises
+    ------
+    OSError
+        if the file cannot be read
+    """
+    if str(path).endswith(".gz"):
+        try:
+            with gzip.open(path, "rb") as f:
+                blocks = []
+                while True:
+                    block = f.read(2880)
+                    if len(block) < 2880:
+                        break
+                    blocks.append(block)
+                    if any(block[i:i + 80] == _END_CARD for i in range(0, 2880, 80)):
+                        return fits.Header.fromstring(b"".join(blocks).decode("ascii"))
+        except (OSError, EOFError, ValueError):
+            pass
+    return fits.getheader(path, ext=0)
 
 
 def extract_metadata(frames_paths: list, kind: str = "raw") -> pd.DataFrame:
@@ -656,7 +699,7 @@ def extract_metadata(frames_paths: list, kind: str = "raw") -> pd.DataFrame:
     )
     for i, frame_path in iterator:
         try:
-            header = fits.getheader(frame_path, ext=0)
+            header = read_primary_header(frame_path)
         except OSError as e:
             log.error(f"Cannot read FITS header of {frame_path}: {e}")
             continue
