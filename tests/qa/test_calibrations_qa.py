@@ -72,6 +72,19 @@ def test_header_qa_values_keeps_own_camera_and_channel():
     assert values == {'amp2_gain': 2.7, 'fiberflat_factor2': 0.93, 'drpqual': 4}
 
 
+def test_header_qa_values_reads_lower_case_prefixes():
+    # fit_fiberflat and the wavelength fit write 'b FIBERFLAT ...' and 'b1 WAVE ...', and astropy
+    # keeps the case of HIERARCH keywords, also after writing and reading the file
+    header = fits.Header()
+    header['HIERARCH b FIBERFLAT FACTOR1'] = 0.97
+    header['HIERARCH b FIBERFLAT GCOEFF2'] = 0.01
+    header['HIERARCH b1 WAVE DISP RMS MIN'] = 0.02
+    header['HIERARCH r FIBERFLAT FACTOR1'] = 9.9
+    header = fits.Header.fromstring(header.tostring())
+    assert header_qa_values(header, 'b1') == {'fiberflat_factor1': 0.97, 'fiberflat_gcoeff2': 0.01,
+                                              'wave_disp_rms_min': 0.02}
+
+
 def test_frame_qa_table(build):
     table = frame_qa_table(EPOCH, DRPVER, epochs=EPOCHS, redux_dir=build)
     assert list(table.expnum) == [1000, 1010, 1020, 1030]
