@@ -49,6 +49,17 @@ def test_calibration_jobs_from_epochs_only_where_accepted():
     assert jobs == [('fiberflats-60465', 'umask 002 && drp calibrations fiberflats -m 60465')]
 
 
+def test_calibration_jobs_pass_the_epochs_file(tmp_path, monkeypatch):
+    # given as a relative path, passed as an absolute one, so jobs started elsewhere find it
+    monkeypatch.chdir(tmp_path)
+    jobs = cluster.calibration_jobs([60465], routine='long-term', from_epochs=True, epochs_file='epochs.yaml')
+    assert jobs == [('long-term-60465', 'umask 002 && drp calibrations long-term --from-epochs '
+                     f'--epochs-file {tmp_path / "epochs.yaml"} -m 60465')]
+    # a routine without the option is not given it
+    jobs = cluster.calibration_jobs([60465], routine='nightly', epochs_file='epochs.yaml')
+    assert jobs == [('nightly-60465', 'umask 002 && drp calibrations nightly -m 60465')]
+
+
 # --- outcomes ------------------------------------------------------------------------------------
 
 def test_run_outcomes_codes():
@@ -371,6 +382,10 @@ def test_cluster_calibs_cli_passes_epochs(monkeypatch):
     result = CliRunner().invoke(cli, ['calibrations', 'cluster', '--from-epochs', '--local'])
     assert result.exit_code == 0, result.output
     assert seen['mjds'] == [60100, 60200] and seen['epochs'] == EPOCHS_FILE and seen['metadata'] is True
+    result = CliRunner().invoke(cli, ['calibrations', 'cluster', '--from-epochs', '--epochs-file', 'mine.yaml',
+                                      '--local'])
+    assert result.exit_code == 0, result.output
+    assert seen['epochs_file'] == 'mine.yaml'
     # MJDs without --from-epochs: the jobs use each MJD alone, and so do the metadata
     result = CliRunner().invoke(cli, ['calibrations', 'cluster', '-l', '60100', '--local', '--skip-metadata'])
     assert seen['epochs'] == {} and seen['metadata'] is False

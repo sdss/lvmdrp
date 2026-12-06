@@ -429,8 +429,10 @@ Each job has its log in ``--log-dir``, with one line per job in ``summary.txt``;
 made. A local run exits with 1 if any job failed. Before the jobs start, the metadata of every
 night the epochs read (all calibration types, from the epochs file with ``--from-epochs``) are
 regenerated, one night at a time, so that jobs sharing a night do not all build its metadata at
-once; ``--skip-metadata`` leaves this out. ``drp calibrations build-status`` then tells which
-epochs finished, failed or are still to run (see above).
+once; ``--skip-metadata`` leaves this out. ``--epochs-file`` is passed on to every long-term
+job, so the jobs use the same epochs file as the batch (without it, the default one in
+lvmcore). ``drp calibrations build-status`` then tells which epochs finished, failed or are
+still to run (see above).
 
 The calibrations have their own QA commands (``drp calibrations qa-wavelengths``,
 ``qa-arc-sky``, ``qa-twilights``, ``qa-domes``, ``qa-fiberflats``,

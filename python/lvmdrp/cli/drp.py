@@ -1406,7 +1406,8 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
     code = run_cluster_cals(mjds, from_epochs=from_epochs, nodes=nodes, ppn=ppn, walltime=walltime, alloc=alloc,
                             submit=submit, routine=routine, drp_options=drp_options, dry_run=dry_run,
                             local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem,
-                            epochs=epochs if from_epochs else {}, metadata=not skip_metadata)
+                            epochs=epochs if from_epochs else {}, metadata=not skip_metadata,
+                            epochs_file=epochs_file)
     sys.exit(code)
 
 
