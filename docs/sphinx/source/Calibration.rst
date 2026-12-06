@@ -403,11 +403,199 @@ made. A local run exits with 1 if any job failed.
 The calibrations have their own QA commands (``drp calibrations qa-wavelengths``,
 ``qa-arc-sky``, ``qa-twilights``, ``qa-domes``, ``qa-fiberflats``,
 ``qa-pixelflats``, ``qa-raw-pixelflats``), and ``long-term`` writes QA plots into
-the ``qa/`` folder next to the masters.
+the ``qa/`` folder next to the masters. Tables of quality values and checks of them are
+described in :ref:`calibration-quality`.
 
 Pre-built master calibrations can be downloaded from the SAS::
 
     drp get-calibs -m <mjd>
+
+.. _calibration-quality:
+
+Quality of the Calibrations
+---------------------------
+
+Three commands turn a calibration build into numbers that can be checked, instead of figures
+to look through (:mod:`lvmdrp.qa.calibrations`). The long-term build runs the first and the checks
+of its epoch itself (below); the commands also run them by hand.
+
+**A table of the calibration frames** of an epoch build, one row per frame and camera::
+
+    drp calibrations qa-calib-frames -e <epoch> -d <drpver>
+
+The values are read from the headers of each frame's files, not measured again:
+
+- the preprocessed frame (``p``, ancillary): overscan level and scatter of each amplifier,
+  gain and read noise (usually as in the raw header), image type, exposure time, lamps,
+  ``QAQUAL`` (the observers' mark) and ``DRPQUAL`` (the pipeline's flags);
+- the extracted frame (``x``, ancillary; arcs and twilights): the shift of the fibers from the
+  master traces, and the range and mean of the fiber positions and widths;
+- the per-exposure fiber flat of a twilight (``f``, ancillary): the spectrograph factors and
+  the gradient across the IFU;
+- the per-exposure wavelength solution of an arc (``calib``): the RMS of the dispersion and
+  LSF fits.
+
+The overscan values and fiber shifts exist only in the ancillary files, so the table must be
+made before those are deleted. It is written to ``calib/lvm-qa_frames-<epoch>.fits`` in the
+epoch's folder of the build (``create-tag`` copies only the masters, ``lvm-m*``).
+
+**At the end of each epoch's build**, ``drp calibrations long-term`` writes the frame table
+itself, checks the frames (and the masters, if a master table of the version already exists),
+and writes the summary ``lvm-calibrations-11111-<epoch>-qa.txt`` beside the log. Each step of
+the build hands over the frames it chose, and the build checks that the table holds every one of
+them with all its files read. The result is in the table's header (``COMPLETE``, ``NCHOSEN``,
+``NMISSING``) and on the first lines of the summary, with any missing frame listed::
+
+    frame table complete: yes (403 frames chosen by the build, 0 missing)
+
+**Then the build deletes the ancillary files** of the frames it chose, but only if the table is
+complete. Two kinds are kept: the per-exposure fiber flats (``fflat``) and the extracted arcs
+(``xarc``), which ``long-term --remeasure-arcs`` and the wavelength checks (``qa-wavelengths``,
+``qa-arc-sky``) reuse; together they are a few per cent of the ancillary files. The deleted files
+are listed in ``lvm-calibrations-11111-<epoch>-deleted.txt`` beside the log, and the last line
+of the summary gives their number and size::
+
+    ancillary files: <n> deleted (<size> GB, listed in lvm-calibrations-11111-<epoch>-deleted.txt), <m> kept (fiber flats, extracted arcs)
+
+``--keep-ancillary`` keeps them all, for a build to be looked into. If the table is incomplete,
+or this step fails, nothing is deleted and the summary says why; a failure is logged and does not
+stop the build, and the table can then be made by hand with ``qa-calib-frames``.
+
+**When the ancillary files are still there**, ``qa-calib-check -e <epoch> -d <drpver>`` makes
+the frame table again from them before checking it, so that the table reflects the current code:
+builds made before the build wrote its table can be checked, and changes to the table or the
+checks can be tried on any build that still has its files. When they are gone, the saved table
+is used. A saved table is never replaced by a smaller one: if the rebuilt table would lack any of
+its frames (ancillary files deleted in part), the saved table is kept, and the summary says so.
+A rebuilt table keeps the build's ``COMPLETE``, ``NCHOSEN`` and ``NMISSING`` and is marked
+``REBUILT``. ``--no-rebuild`` uses the saved table as it is. The first line of the summary says
+which table was used.
+
+**A table of the masters**, one row per epoch, kind and camera, measured from the masters
+themselves, so it works on any calibration set, including those whose ancillary files are gone::
+
+    drp calibrations qa-calib-masters                     # the calibration set ($LVM_MASTER_DIR)
+    drp calibrations qa-calib-masters --calib-dir <dir>   # another calibration set
+    drp calibrations qa-calib-masters -d <drpver>         # the masters in the reductions of a version
+
+It gives the level and noise of each quadrant of the master bias, the fiber positions, spacing
+and widths, the wavelength, dispersion and LSF width at the reference column, and the median,
+scatter and low fibers of the twilight fiber flat, with bad pixels and fibers. It is written to
+``qa/calib/masters/lvm-qa_masters.fits`` of the calibration set or the version.
+
+**Checks of the tables**, with a short text summary of the outliers::
+
+    drp calibrations qa-calib-check -e <epoch> -d <drpver>     # one epoch of a build
+    drp calibrations qa-calib-check --masters-table <table>    # every epoch of a master table
+
+- *Masters* are compared with those of the neighbouring epochs: the median of the three epochs
+  before and, separately, of the three after. A master is an outlier if it differs from both,
+  in the same direction, by more than 5 times the usual scatter between consecutive epochs and
+  by more than a smallest change worth reporting (e.g. 0.3 e\ :sup:`-` for a bias level, 0.5
+  pixel for the fiber positions, 0.05 Å for the LSF width). A lasting change of the instrument
+  differs from one side only and is not reported. The first and last epochs have one side only;
+  their outliers are marked "one-sided", since there an outlier cannot be told from a step.
+- *Frames* are compared with the other frames of the same kind and camera of the epoch, and
+  frames with ``DRPQUAL`` not 0 or ``QAQUAL`` not GOOD are listed. Here too a difference must
+  exceed a smallest change (e.g. 10 ADU for an overscan level, which drifts by a few ADU between
+  frames, and 0.3 pixel for the fiber shift).
+
+With ``-e``, the masters of the epoch in the ``-d`` build are measured and compared with the
+other epochs of a master table (by default that of the version, else that of the calibration
+set; it should hold masters of the same version, or version differences show up as outliers),
+the frame table of the epoch is checked, and the summary is written beside the log of the
+build, as ``lvm-calibrations-11111-<epoch>-qa.txt``. Outliers are only listed: nothing is
+excluded, flagged or rebuilt; whoever reviews the epoch decides what to do. Without ``-e``, every epoch of the master
+table is checked and one summary is written beside it (``lvm-qa_masters-summary.txt``): the
+number of outliers of each epoch, then their list. The frame check needs the epoch's frame
+table, so it is run when an epoch is built; the master check needs the neighbouring epochs,
+so it is most useful once all the epochs of a version are built.
+
+**Figures.** Without ``-e``, the command also draws the master table (``--no-plots`` to skip
+them; ``--label`` names the set in the titles), beside the summary:
+
+- ``lvm-qa_masters-values.png``: the main quantities of the masters against epoch, one row of
+  panels per quantity, one column per channel, one line per spectrograph (blue circles
+  spectrograph 1, orange squares spectrograph 2, green triangles spectrograph 3). Fiber positions
+  and wavelengths are shown as the change from the camera's median over all epochs. The outliers
+  of the checks are ringed; dashed rings are the one-sided ones of the first and last epochs.
+- ``lvm-qa_masters-values-<kind>.png``: every quantity measured on one kind of master (bias,
+  centroids, sigmas, wave, lsf, fiberflat_twilight), as measured, laid out the same way, with
+  the first and last epochs shaded.
+- ``lvm-qa_masters-map.png``: where the checks fired. One panel per kind of master, one row per
+  camera, one column per epoch; the colour is how far the master departs from its neighbouring
+  epochs in units of the threshold (1 is the threshold), red dots are outliers, red rings the
+  one-sided ones.
+
+Making them for a calibration set takes two commands and a few minutes::
+
+    drp calibrations qa-calib-masters --calib-dir <set> -o masters.fits
+    drp calibrations qa-calib-check --masters-table masters.fits --label <name>
+
+Using the results: the 1.3.2 calibrations as an example
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The figures below were made this way from the masters of the 44 epochs of the 1.3.2
+calibrations. They show how to read the results.
+
+.. figure:: _static/qa_calib/values_132.png
+   :width: 100%
+
+   The main quantities of the 1.3.2 masters against epoch.
+
+**Start from the values figure, not from the list of outliers.** The checks only report what
+differs from the epochs on both sides, so they see an isolated bad master but not a change that
+lasts several epochs, a drift, or a state that comes and goes. Those are plain in the values
+figure. In 1.3.2:
+
+- *A state that comes and goes:* the wavelength of spectrograph 2 (orange, "Wavelength at the
+  reference column") is 5–6 Å lower in all three channels for 60573–60698, in the first epoch
+  and in the last, and 2–3.5 Å lower in 60465–60550, while its fiber positions do not move.
+  The checks flagged only the first and last epochs. A change this large along the dispersion
+  is either a real move of the spectrograph or a wrong wavelength solution; sky lines in science
+  exposures of those epochs tell which.
+- *Structure in a master bias:* the r1 bias (channel r, blue, "Bias: highest quadrant level")
+  carries 2–6 e\ :sup:`-` of structure that the overscan does not remove, changing from epoch
+  to epoch and dropping to 0 in some. A master corrects it only if it holds through its epoch.
+  Its "noise" follows its level, the sign of structure rather than noise.
+- *Drifts:* the fiber widths of spectrograph 2 grow over the survey (channel b, orange). The
+  masters follow them, but they are worth watching.
+
+.. figure:: _static/qa_calib/values_wave_132.png
+   :width: 100%
+
+   Every quantity of the 1.3.2 wavelength solutions, as measured.
+
+**Use the per-kind figures to see what changed.** They show each quantity as measured, so a
+change can be put in scale: here the wavelength states of spectrograph 2 are the only large
+change of the wavelength solutions, and the dispersion hardly changes at all. A quantity that is
+the same in every epoch (in 1.3.2, the bad fibers and the bias bad-pixel fraction) carries no
+information.
+
+.. figure:: _static/qa_calib/map_132.png
+   :width: 100%
+
+   Where the checks fired on the 1.3.2 masters.
+
+**Use the map as an index.** A column with many marks is an epoch to look at as a whole: in 1.3.2
+the last epoch, 61319, differs from 61277 in nearly every master, including all three twilight
+fiber flats, as if built differently or after a change to the instrument, and its master biases
+are made of 15 frames against about 95 elsewhere. A row of scattered marks is a camera whose
+master varies: here the noise of the z1, z2, z3 and b3 bias quadrants, probably a few bad
+frames in the combination, which the frame table of a 2.0 build can identify.
+
+**The first and last epochs.** Their marks are one-sided: the master differs from the epochs on
+one side, and nothing on the other side says whether the change lasted. The values figure shows
+whether the difference is real. In 1.3.2 it is at both ends: the first epoch (60177) has a line
+width about 15 % wider in channel r than every later epoch, and the last differs as described
+above.
+
+**What to do with a suspect epoch:** look at the masters themselves (e.g. with ``ds9``); for a
+master bias or traces, look at the frame table of the build for frames that differ; for a
+wavelength solution, compare sky lines in science exposures reduced with it; then decide whether
+to rebuild the epoch, leave out frames (in the calibration epochs file), or keep it with a note.
+Run the same commands on a new version and on the previous one, epoch by epoch, to see which
+differences are new.
 
 Calibration Selection During Science Reduction
 ------------------------------------------------

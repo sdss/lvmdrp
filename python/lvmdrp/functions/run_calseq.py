@@ -1601,7 +1601,7 @@ def create_bias(mjd, epochs=None, skip_done=True, dry_run=False):
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_bias.__name__)
-        return
+        return frames
 
     # preprocess and detrend frames
     reduce_2d(mjds=mjds, calibrations=calibs, expnums=frames.expnum.unique(), assume_imagetyp="bias", reject_cr=False, add_astro=False, sub_straylight=False, skip_done=skip_done)
@@ -1620,6 +1620,7 @@ def create_bias(mjd, epochs=None, skip_done=True, dry_run=False):
         os.makedirs(os.path.dirname(mframe_path), exist_ok=True)
         pframe_paths = [path.full("lvm_anc", drpver=drpver, kind="p", imagetype="bias", **frame) for frame in analogs.to_dict("records")]
         image_tasks.create_master_frame(in_images=pframe_paths, out_image=mframe_path, batch_size=200, master_mjd=mjd, **kwargs)
+    return frames
 
 
 def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=140, trace_full_ncolumns=40, skip_done=True):
@@ -1840,7 +1841,7 @@ def create_traces(mjd, epochs=None, cameras=CAMERAS, ring="primary",
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_traces.__name__)
-        return
+        return frames
 
     # run 2D reduction on flats: preprocessing, detrending
     reduce_2d(mjds, calibrations=calibs, expnums=expnums, cameras=cameras, reject_cr=False,
@@ -1851,6 +1852,7 @@ def create_traces(mjd, epochs=None, cameras=CAMERAS, ring="primary",
         _fit_fiber_model(camera_frames[camera], camera=camera, mjd=mjd, kind="longterm",
                          cent_guess_ncolumns=cent_guess_ncolumns, trace_full_ncolumns=trace_full_ncolumns,
                          skip_done=skip_done)
+    return frames
 
 
 def _fit_exposure_fiberflats(frames: pd.DataFrame, channel: str, mjd: int, calibs: dict, product: str,
@@ -2108,7 +2110,7 @@ def create_dome_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: i
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_dome_fiberflats.__name__)
-        return
+        return frames
 
     for channel, sequence in frames.groupby(frames.camera.str[0]):
         # 2D reduction of the dome flats of this channel only
@@ -2131,6 +2133,7 @@ def create_dome_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: i
         mflat_path = path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd,
                                kind="mfiberflat_dome" if kind == "longterm" else "nfiberflat_dome", camera=channel)
         _combine_fiberflat_sequence(channel, calibs, xflat_paths, fflat_paths, lvmflat_paths, mflat_path)
+    return frames
 
 
 def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: int = None, channels: str = "brz",
@@ -2199,7 +2202,7 @@ def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mj
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_twilight_fiberflats.__name__)
-        return
+        return frames
 
     # 2D reduction of twilight sequence
     reduce_2d(mjds=mjds, calibrations=calibs, expnums=expnums,
@@ -2226,6 +2229,7 @@ def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mj
         # combine individual fiberflats into master fiberflat
         mflat_path = path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, kind="mfiberflat_twilight", camera=channel)
         _combine_fiberflat_sequence(channel, calibs, xtwi_paths, fflat_paths, lvmflat_paths, mflat_path)
+    return frames
 
 
 def create_fiberflats_corrections(
@@ -2506,7 +2510,7 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_wavelengths.__name__)
-        return
+        return frames
 
     reduce_2d(mjds, calibrations=calibs, expnums=expnums, assume_imagetyp="arc", reject_cr=False,
               add_astro=False, sub_straylight=False, skip_done=skip_done)
@@ -2563,6 +2567,7 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
             # apply wavelength solution to arcs and rectify
             rss_tasks.create_pixel_table(in_rss=xarc_path, out_rss=harc_path, in_waves=mwave_paths, in_lsfs=mlsf_paths)
             rss_tasks.resample_wavelength(in_rss=harc_path, out_rss=harc_path, method="linear", wave_range=SPEC_CHANNELS[channel], wave_disp=0.5)
+    return frames
 
 
 def detrend_calibrations(mjd, calibration, dry_run=False, skip_done=True):
@@ -2657,7 +2662,7 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
                              skip_combination=False,
                              skip_done=True,
                              link_pixelmasks=True, remeasure_arcs=False,
-                             dry_run=False):
+                             keep_ancillary=False, dry_run=False):
     """Reduces the long-term calibration sequence:
 
     The long-term calibration sequence consists of the following exposures:
@@ -2693,8 +2698,23 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         with `skip_done`; the detrended and extracted arcs are still reused, by default False
     link_pixelmasks : bool, optional
         Create a symbolic link of current version of pixel mask and pixel flats to current version, by default True
+    keep_ancillary : bool, optional
+        Keep all the ancillary files of the build, by default False: they are deleted once the frame
+        table is complete, except the per-exposure fiber flats and the extracted arcs
     dry_run : bool, optional
         Logs useful information abaut the current setup without actually reducing, by default False
+
+    At the end of the build, the quality values of every calibration frame are collected into the
+    frame table of the epoch, the frames and masters are checked, and a summary is written beside
+    the log (:func:`lvmdrp.qa.calibrations.epoch_qa`). The table records whether it holds every frame
+    the build chose (``COMPLETE``). Only then are the ancillary files of the chosen frames deleted
+    (:func:`lvmdrp.qa.calibrations.delete_ancillary_files`), unless `keep_ancillary`; if the table is
+    incomplete or could not be written, nothing is deleted.
+
+    Returns
+    -------
+    dict or None
+        result of :func:`lvmdrp.qa.calibrations.epoch_qa`, or None for a dry run or if it failed
     """
     if mjd is None:
         log.error(f"nothing to reduce, MJD = {mjd}")
@@ -2711,11 +2731,14 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         raise ValueError(f"some chosen image types in 'only_cals' are not valid: {only_cals.difference(CALIBRATION_TYPES)}")
     log.info(f"going to produce long-term calibrations: {only_cals}")
 
+    # frames chosen by each step, to check that the frame table holds them all
+    chosen = {}
+
     if "bias" in only_cals:
-        create_bias(mjd=mjd, epochs=epochs, skip_done=skip_done, dry_run=dry_run)
+        chosen["bias"] = create_bias(mjd=mjd, epochs=epochs, skip_done=skip_done, dry_run=dry_run)
 
     if "trace" in only_cals:
-        create_traces(
+        chosen["trace"] = create_traces(
             mjd=mjd,
             epochs=epochs,
             cent_guess_ncolumns=cent_guess_ncolumns,
@@ -2724,11 +2747,11 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
             dry_run=dry_run)
 
     if "wave" in only_cals:
-        create_wavelengths(mjd=mjd, epochs=epochs, skip_done=skip_done,
-                           remeasure_arcs=remeasure_arcs, dry_run=dry_run)
+        chosen["wave"] = create_wavelengths(mjd=mjd, epochs=epochs, skip_done=skip_done,
+                                            remeasure_arcs=remeasure_arcs, dry_run=dry_run)
 
     if "dome" in only_cals:
-        create_dome_fiberflats(
+        chosen["dome"] = create_dome_fiberflats(
             mjd=mjd,
             epochs=epochs,
             cals_mjd=mjd,
@@ -2739,7 +2762,7 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
             dry_run=dry_run)
 
     if "twilight" in only_cals:
-        create_twilight_fiberflats(
+        chosen["twilight"] = create_twilight_fiberflats(
             mjd=mjd,
             epochs=epochs,
             cals_mjd=mjd,
@@ -2747,5 +2770,38 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
             skip_combination=skip_combination,
             skip_done=skip_done,
             dry_run=dry_run)
+
+    if dry_run:
+        return None
+
+    # quality values of the frames, saved before any ancillary file can be deleted
+    from lvmdrp.qa.calibrations import delete_ancillary_files, epoch_qa
+    try:
+        result = epoch_qa(mjd, drpver, chosen, epochs=epochs or {})
+    except Exception as e:
+        log.error(f"data quality of epoch {mjd} failed, the frame table may be missing or incomplete: {e}; "
+                  "no ancillary file deleted")
+        return None
+
+    # the ancillary files, deleted only once the frame table holds every frame the build chose
+    if keep_ancillary:
+        note = "ancillary files: kept (--keep-ancillary)"
+    elif not result["complete"]:
+        note = "ancillary files: kept, the frame table is not complete"
+        log.warning(f"epoch {mjd}: {note}")
+    else:
+        try:
+            deleted = delete_ancillary_files(mjd, drpver, chosen, epochs=epochs or {},
+                                             list_path=result["summary"].replace("-qa.txt", "-deleted.txt"))
+            note = (f"ancillary files: {deleted['deleted']} deleted ({deleted['bytes'] / 1024**3:.1f} GB, listed in "
+                    f"{os.path.basename(result['summary']).replace('-qa.txt', '-deleted.txt')}), "
+                    f"{deleted['kept']} kept (fiber flats, extracted arcs)")
+        except Exception as e:
+            note = f"ancillary files: deletion failed ({e}); some may be left"
+            log.error(f"epoch {mjd}: {note}")
+    with open(result["summary"], "a") as f:
+        f.write(f"\n{note}\n")
+    result["ancillary"] = note
+    return result
 
 
