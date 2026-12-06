@@ -89,30 +89,6 @@ def test_write_read_frames_extension(tmp_path):
         assert hdul[0].header['NFRAMES'] == 1
 
 
-class _FakeFlat:
-    """ stands in for an RSS, whose writer keeps only its own extensions """
-    def writeFitsData(self, out_path):
-        if os.path.exists(out_path):
-            os.remove(out_path)
-        _flat(out_path)
-
-
-def test_write_flat_keeps_frames(tmp_path):
-    from lvmdrp.functions.flatgradient import _write_flat
-    src = str(tmp_path / 'in.fits')
-    _flat(src)
-    write_frames_extension(src, metadata_frames_table(_frames()))
-    # in place
-    _write_flat(_FakeFlat(), src)
-    assert len(read_frames_extension(src)) == 4
-    # to another file, replacing a link to the input (never writing through it)
-    dst = str(tmp_path / 'out.fits')
-    os.symlink(src, dst)
-    _write_flat(_FakeFlat(), dst, in_path=src)
-    assert not os.path.islink(dst)
-    assert len(read_frames_extension(dst)) == 4
-
-
 def test_combine_fiberflat_sequence_frames(tmp_path, monkeypatch):
     from lvmdrp.functions import run_calseq
     mflat = str(tmp_path / 'lvm-mfiberflat_twilight-b.fits')

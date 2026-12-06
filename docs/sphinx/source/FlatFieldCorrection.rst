@@ -179,12 +179,6 @@ With master flats made from the twilights alone, science is reduced twice:
 
    This is much faster than a full reduction, since it starts from the lvmFrames.
 
-``drp calibrations twilight-gradient`` offers another way to use the twilights: it puts the
-instrument gradient measured in the twilights (a constant plane per epoch, after fitting out the
-twilight sky gradient towards the Sun) into the master twilight flats, in a new calibration
-directory by default (``--in-place`` changes the original flats; ``--undo`` takes the gradient
-out again).
-
 
 Calibration sets
 ----------------
