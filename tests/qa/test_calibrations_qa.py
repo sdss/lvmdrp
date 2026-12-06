@@ -219,7 +219,7 @@ def _frames(n=8):
 def test_check_frames():
     table = _frames()
     table.loc[2, 'amp1_overscan_med'] = 990.0   # 18 ADU off
-    table.loc[4, 'amp1_overscan_med'] = 973.5   # within the smallest change of 2 ADU
+    table.loc[4, 'amp1_overscan_med'] = 978.0   # within the smallest change of 10 ADU
     table.loc[5, 'drpqual'] = 4
     table.loc[6, 'qaqual'] = 'BAD'
     outliers = check_frames(table)
