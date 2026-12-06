@@ -119,16 +119,18 @@ Master Bias
 
 **Function**: :func:`~lvmdrp.functions.run_calseq.create_bias`
 
-**Inputs**: A set of bias exposures (typically 7–9 frames) taken at the
-calibration epoch.
+**Inputs**: The bias exposures of the epoch's bias nights (about 100–130 per
+camera; at most 200 are used, chosen at random).
 
 **Process**:
 
 1. Each bias frame is preprocessed (overscan subtraction, pixel masking) and
    detrended.
-2. The individual frames are combined with sigma-clipping into a single
-   ``lvm-mbias-<camera>.fits`` file per detector (9 cameras total: b1–b3,
-   r1–r3, z1–z3).
+2. The frames are scaled to a common level (the median of each frame) and
+   median-combined into a single ``lvm-mbias-<camera>.fits`` file per detector
+   (9 cameras total: b1–b3, r1–r3, z1–z3). The median is taken a strip of rows
+   at a time (:func:`~lvmdrp.core.image.combine_median_from_files`), so a camera
+   needs about 1 GB of memory whatever the number of frames.
 
 **Output**: Master bias frames used in subsequent detrending steps.
 
@@ -368,6 +370,23 @@ nights default to the ``-m`` date::
 Each step uses the masters before it (bias, traces, wavelength/LSF, twilight
 fiberflats), so redoing one means redoing the ones after it. ``--skip-done``
 skips steps already done. A full epoch takes about two days on one Utah node.
+
+The log of a run, ``lvm-calibrations-11111-<epoch>.log`` in the epoch's folder of the
+reduction tree, records every fit. To see where a run is, look at the lines that start
+with ``PROGRESS``: one when the run starts, one when each step (bias, trace, wave, dome
+with ``--with-dome``, twilight) starts and ends, a few at the main stages inside a step,
+and one when the run ends or stops. They are also written to a small file next to the log,
+``lvm-calibrations-11111-<epoch>-progress.txt``::
+
+    grep PROGRESS lvm-calibrations-11111-<epoch>.log
+    cat lvm-calibrations-11111-<epoch>-progress.txt
+
+Each step's end line gives its duration and its peak memory, e.g.
+``PROGRESS long-term 60465: step 2/4 trace done (4 h 10 min, peak memory 6.4 GB)``,
+and the last line the peak memory of the whole run, which is what to allow per epoch
+when several epochs are run at once. On Linux the peak is reset at the start of each
+step, so each step reports its own; elsewhere (e.g. macOS) the peak of the run so far
+is given, marked "so far".
 
 Fiberflat factor corrections (see :ref:`fiberflat-refinement`) have their own
 commands::
