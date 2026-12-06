@@ -537,7 +537,8 @@ With ``-e``, the masters of the epoch in the ``-d`` build are measured and compa
 other epochs of a master table (by default that of the version, else that of the calibration
 set; it should hold masters of the same version, or version differences show up as outliers),
 the frame table of the epoch is checked, and the summary is written beside the log of the
-build, as ``lvm-calibrations-11111-<epoch>-qa.txt``. Without ``-e``, every epoch of the master
+build, as ``lvm-calibrations-11111-<epoch>-qa.txt``. Outliers are only listed: nothing is
+excluded, flagged or rebuilt; whoever reviews the epoch decides what to do. Without ``-e``, every epoch of the master
 table is checked and one summary is written beside it (``lvm-qa_masters-summary.txt``): the
 number of outliers of each epoch, then their list. The frame check needs the epoch's frame
 table, so it is run when an epoch is built; the master check needs the neighbouring epochs,
