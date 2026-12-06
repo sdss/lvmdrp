@@ -426,7 +426,11 @@ current machine with ``--local`` (see :doc:`RunningAtUtah` and Batch Runs in :do
     drp calibrations cluster --routine long-term --from-epochs -r <first>-<last> --local --np 4
 
 Each job has its log in ``--log-dir``, with one line per job in ``summary.txt``; no drpall is
-made. A local run exits with 1 if any job failed.
+made. A local run exits with 1 if any job failed. Before the jobs start, the metadata of every
+night the epochs read (all calibration types, from the epochs file with ``--from-epochs``) are
+regenerated, one night at a time, so that jobs sharing a night do not all build its metadata at
+once; ``--skip-metadata`` leaves this out. ``drp calibrations build-status`` then tells which
+epochs finished, failed or are still to run (see above).
 
 The calibrations have their own QA commands (``drp calibrations qa-wavelengths``,
 ``qa-arc-sky``, ``qa-twilights``, ``qa-domes``, ``qa-fiberflats``,

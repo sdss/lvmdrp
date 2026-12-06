@@ -1380,8 +1380,9 @@ def qaqual_bad_hdrfix(mjd, mjd_list, mjd_range, expnum, expnum_list, expnum_rang
 @click.option('--np', 'nproc', type=int, default=30, help='with --local: the number of jobs running at once')
 @click.option('--log-dir', type=str, default='logs', help='directory for one log per job and summary.txt (one line per job); with Slurm also the job scripts')
 @click.option('--stagger', type=float, default=20.0, help='with --local: seconds between the starts of the first --np jobs')
+@click.option('--skip-metadata', is_flag=True, default=False, help="long-term: don't regenerate the metadata of the epochs' nights before the jobs start")
 def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes, ppn, walltime, mem, alloc, submit, verbose, drp_options,
-                   dry_run, local, nproc, log_dir, stagger):
+                   dry_run, local, nproc, log_dir, stagger, skip_metadata):
     """ Run a calibration routine for several MJDs (or all calibration epochs): through Slurm, or locally with --local
 
     One job per MJD (drp calibrations <routine> -m <mjd>), each with its log in --log-dir. Through
@@ -1390,6 +1391,7 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
     """
 
     mjds = parse_mjds(mjd=mjd_list or mjd_range or None)
+    epochs = {}
     # if no MJD, get fiducial calibration epochs
     if from_epochs or mjds is None:
         epochs = load_epochs_file(
@@ -1399,9 +1401,12 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
             verbose=verbose)
         mjds = sorted(list(epochs.keys()))
 
+    # the nights whose metadata are regenerated first: those the jobs read (the epochs file
+    # only with --from-epochs, as the jobs)
     code = run_cluster_cals(mjds, from_epochs=from_epochs, nodes=nodes, ppn=ppn, walltime=walltime, alloc=alloc,
                             submit=submit, routine=routine, drp_options=drp_options, dry_run=dry_run,
-                            local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem)
+                            local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem,
+                            epochs=epochs if from_epochs else {}, metadata=not skip_metadata)
     sys.exit(code)
 
 

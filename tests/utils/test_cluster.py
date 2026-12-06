@@ -320,3 +320,57 @@ def test_ancillary_dir_of(monkeypatch, tmp_path):
     out = main.ancillary_dir_of(meta, drpver='test')
     assert out.startswith(str(tmp_path / 'test'))
     assert out.endswith(os.path.join('1054275', '60478', 'ancillary'))
+
+
+# --- calibration batch runs: metadata of the epochs' nights first (#235) ------------------------
+
+EPOCHS_FILE = {60100: {'flavors': {'bias': '60100-60102', 'trace': '60101', 'wave': '60101', 'twilight': '60102'}},
+               60200: {'flavors': {'bias': '60200-602100', 'trace': '60201', 'wave': '60201', 'twilight': '60202'}}}
+
+
+def test_calibration_nights():
+    # union over the epochs; a mistyped range (60200-602100) is left out, as in the frame selection
+    assert cluster.calibration_nights([60100, 60200], epochs=EPOCHS_FILE) == [60100, 60101, 60102, 60201, 60202]
+    # an epoch not in the epochs (or no epochs): its own MJD, as the build
+    assert cluster.calibration_nights([60300], epochs=EPOCHS_FILE) == [60300]
+    assert cluster.calibration_nights([60100]) == [60100]
+
+
+def test_run_cluster_cals_regenerates_metadata(tmp_path, monkeypatch):
+    calls = {}
+    monkeypatch.setattr(cluster, 'regenerate_metadata', lambda mjds: calls.setdefault('metadata', mjds))
+    monkeypatch.setattr(cluster, 'run_local', lambda jobs, **kw: calls.setdefault('jobs', jobs)
+                        and [{'name': n, 'outcome': 'done', 'exit': 0} for n, _ in jobs])
+    code = cluster.run_cluster_cals([60100], from_epochs=True, local=True, epochs=EPOCHS_FILE, log_dir=str(tmp_path))
+    assert code == 0
+    assert calls['metadata'] == [60100, 60101, 60102]
+    assert [n for n, _ in calls['jobs']] == ['long-term-60100']
+    # without metadata, or for another routine: none regenerated
+    calls.clear()
+    cluster.run_cluster_cals([60100], local=True, epochs=EPOCHS_FILE, metadata=False, log_dir=str(tmp_path))
+    assert calls['metadata'] == []
+    calls.clear()
+    cluster.run_cluster_cals([60100], local=True, routine='nightly', epochs=EPOCHS_FILE, log_dir=str(tmp_path))
+    assert calls['metadata'] == []
+
+
+def test_run_cluster_cals_dry_run_and_no_slurm(monkeypatch):
+    monkeypatch.setattr(cluster, 'regenerate_metadata', lambda mjds: pytest.fail('metadata regenerated'))
+    monkeypatch.setattr(cluster, 'run_local', lambda *a, **k: pytest.fail('jobs run'))
+    assert cluster.run_cluster_cals([60100], local=True, dry_run=True, epochs=EPOCHS_FILE) == 0
+    # through Slurm where there is none: stop before regenerating anything
+    monkeypatch.setattr(cluster, 'slurm_available', lambda: False)
+    assert cluster.run_cluster_cals([60100], epochs=EPOCHS_FILE) == 1
+
+
+def test_cluster_calibs_cli_passes_epochs(monkeypatch):
+    from lvmdrp.cli.drp import cli
+    seen = {}
+    monkeypatch.setattr('lvmdrp.cli.drp.load_epochs_file', lambda **kw: dict(EPOCHS_FILE))
+    monkeypatch.setattr('lvmdrp.cli.drp.run_cluster_cals', lambda mjds, **kw: seen.update(kw, mjds=mjds) or 0)
+    result = CliRunner().invoke(cli, ['calibrations', 'cluster', '--from-epochs', '--local'])
+    assert result.exit_code == 0, result.output
+    assert seen['mjds'] == [60100, 60200] and seen['epochs'] == EPOCHS_FILE and seen['metadata'] is True
+    # MJDs without --from-epochs: the jobs use each MJD alone, and so do the metadata
+    result = CliRunner().invoke(cli, ['calibrations', 'cluster', '-l', '60100', '--local', '--skip-metadata'])
+    assert seen['epochs'] == {} and seen['metadata'] is False
