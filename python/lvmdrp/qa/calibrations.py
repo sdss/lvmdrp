@@ -125,7 +125,8 @@ def header_qa_values(header, camera):
         header to read
     camera : str
         camera, e.g. 'b1'; keywords prefixed with the camera ('B1 ...') or with its channel
-        ('B ...') are read, those of other cameras are ignored
+        ('B ...') are read, in either case (some steps write 'b FIBERFLAT ...'), and those of
+        other cameras are ignored
 
     Returns
     -------
@@ -138,9 +139,11 @@ def header_qa_values(header, camera):
         if key in FRAME_KEYS:
             values[_qa_column(key)] = header[key]
             continue
+        # astropy keeps the case of HIERARCH keywords
+        upper = key.upper()
         for prefix in prefixes:
-            if key.startswith(prefix):
-                rest = key[len(prefix):]
+            if upper.startswith(prefix):
+                rest = upper[len(prefix):]
                 if any(p.match(rest) for p in QA_KEY_PATTERNS):
                     values[_qa_column(rest)] = header[key]
                 break
