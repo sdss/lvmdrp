@@ -94,9 +94,10 @@ MASTER_MIN_CHANGE = {
     'sci_median': 0.01, 'sci_scatter': 0.005, 'sci_low': 2, 'bad_fibers': 2,
 }
 # columns of the frame table compared between the frames of an epoch, and the smallest change worth
-# reporting (provisional: to be set on the frame tables of real builds)
+# reporting; the overscan level drifts by up to about 5 ADU between the frames of an epoch (frame
+# tables of the 60465 and 60511 builds), which is harmless since the overscan is subtracted
 FRAME_CHECKS = [
-    (re.compile(r'^amp[1-4]_overscan_med$'), 2.0),
+    (re.compile(r'^amp[1-4]_overscan_med$'), 10.0),
     (re.compile(r'^amp[1-4]_overscan_std$'), 0.3),
     (re.compile(r'^amp[1-4]_rdnoise$'), 0.3),
     (re.compile(r'^amp[1-4]_gain$'), 0.05),

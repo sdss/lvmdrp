@@ -530,8 +530,9 @@ scatter and low fibers of the twilight fiber flat, with bad pixels and fibers. I
   differs from one side only and is not reported. The first and last epochs have one side only;
   their outliers are marked "one-sided", since there an outlier cannot be told from a step.
 - *Frames* are compared with the other frames of the same kind and camera of the epoch, and
-  frames with ``DRPQUAL`` not 0 or ``QAQUAL`` not GOOD are listed. The thresholds of this check
-  are provisional.
+  frames with ``DRPQUAL`` not 0 or ``QAQUAL`` not GOOD are listed. Here too a difference must
+  exceed a smallest change (e.g. 10 ADU for an overscan level, which drifts by a few ADU between
+  frames, and 0.3 pixel for the fiber shift).
 
 With ``-e``, the masters of the epoch in the ``-d`` build are measured and compared with the
 other epochs of a master table (by default that of the version, else that of the calibration
