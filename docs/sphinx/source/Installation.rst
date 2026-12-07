@@ -8,6 +8,13 @@ The LVM DRP is based on a collection of routines from `Py3D <https://github.com/
 Prerequisites
 -------------
 
+.. warning::
+
+   **Upgrading from an earlier version (before 2.0)?** Version 2.0 needs Python 3.12 and
+   NumPy 2. An environment made for an earlier version (Python 3.10) cannot be upgraded in
+   place: create a new environment and install the DRP into it again, following the steps
+   below.
+
 The DRP is developed and tested on Ubuntu-based systems using **Python 3.12**. We recommend
 using a Python environment manager such as Anaconda to maintain a consistent Python version
 and avoid conflicts with the system Python installation.
