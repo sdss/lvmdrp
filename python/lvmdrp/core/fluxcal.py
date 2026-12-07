@@ -7,6 +7,7 @@
 # @Copyright: SDSS-V LVM
 
 import os
+import re
 import numpy as np
 import pathlib
 from contextlib import redirect_stdout
@@ -74,6 +75,27 @@ def retrieve_header_stars(rss):
             # print(gid, fib, et, secz)
             stddata.append((i + 1, fiber, gaia_id, exptime, secz, zenith_angle))
     return stddata
+
+
+def _parse_xp_array(text):
+    """Return the numbers in an array field of a gaiaxpy CSV file.
+
+    gaiaxpy writes each array as one text field, ``"(336.0, 338.0, ...)"``. Versions
+    before 2.1.3 running under NumPy 2 write ``"(np.float64(336.0), ...)"`` instead;
+    both forms are read.
+
+    Parameters
+    ----------
+    text : str
+        The array field as written by gaiaxpy.
+
+    Returns
+    -------
+    ndarray
+        The values as floats.
+    """
+    text = re.sub(r'np\.float\d+\(([^()]*)\)', r'\1', str(text).strip())
+    return np.fromstring(text[1:-1], sep=',')
 
 
 class GaiaXPSpectra(object):
@@ -287,8 +309,8 @@ class GaiaXPSpectra(object):
         spectrum_xp = Table.read(spectrum_path, format="csv")
 
         # make numpy arrays from whatever weird objects the Gaia stuff creates
-        wave_xp = np.fromstring(wave_xp["pos"][0][1:-1], sep=",")
-        spectrum_xp = np.atleast_2d(np.fromstring(spectrum_xp["flux"][0][1:-1], sep=","))
+        wave_xp = _parse_xp_array(wave_xp["pos"][0])
+        spectrum_xp = np.atleast_2d(_parse_xp_array(spectrum_xp["flux"][0]))
 
         if convert_to_cgs:
             return self._convert_to_csg(wave_xp, spectrum_xp)
