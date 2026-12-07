@@ -22,7 +22,7 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
 from astropy.wcs import WCS
-from lvmdrp.core.constants import CAMERAS, SPEC_CHANNELS, MASTERS_DIR
+from lvmdrp.core.constants import CAMERAS, SPEC_CHANNELS, get_masters_dir, set_masters_dir, get_lvmcore_version
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions.astrometryMethod import add_astrometry
 from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame,
@@ -950,6 +950,8 @@ def combine_channels(tileid: int, mjd: int, expnum: int, imagetype: str):
     hdr['SPEC'] = ', '.join([f"sp{specid+1}" for specid in range(3)])
     hdr['FILENAME'] = pathlib.Path(cframe_path).name
     hdr['DRPVER'] = drpver
+    hdr['CALIBDIR'] = (get_masters_dir() or '', 'calibration directory')
+    hdr['LVMCORE'] = (get_lvmcore_version(), 'lvmcore commit')
 
     # remove the wcs from the primary header; add it to flux header
     [hdr.pop(i, None) for i in wcs.to_header().keys()]
@@ -1536,8 +1538,12 @@ def science_reduction(expnum: int,
                       skip_skysub: bool = False,
                       skip_drpall: bool = False,
                       debug_mode: bool = False,
-                      force_run: bool = False) -> None:
+                      force_run: bool = False) -> bool:
     """ Run the science reduction for a given exposure number.
+
+    Returns:
+        True if the reduction reached its end; None if it stopped early (an error or
+        missing input, logged), which :func:`run_drp` counts as a failed exposure.
     """
 
     if debug_mode:
@@ -1626,7 +1632,6 @@ def science_reduction(expnum: int,
             # define science camera
             sci_camera = sci["camera"]
 
-            dsci_path = path.full("lvm_anc", drpver=drpver, kind="d", imagetype=sci["imagetyp"], **sci)
             xsci_path = path.full("lvm_anc", drpver=drpver, kind="x", imagetype=sci["imagetyp"], **sci)
             wsci_path = path.full("lvm_anc", drpver=drpver, kind="w", imagetype=sci["imagetyp"], **sci)
             ssci_path = path.full("lvm_anc", drpver=drpver, kind="s", imagetype=sci["imagetyp"], **sci)
@@ -1718,7 +1723,7 @@ def science_reduction(expnum: int,
                                 camera=channel, imagetype=sci_imagetyp, expnum=expnum) for channel in "brz"]
 
         # #The model stellar atmosphere spectra selection
-        model_selection(hsci_all_bands, GAIA_CACHE_DIR=MASTERS_DIR + '/gaia_cache')
+        model_selection(hsci_all_bands, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
 
         for channel in "brz":
             hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
@@ -1727,8 +1732,8 @@ def science_reduction(expnum: int,
             #  and field stars found in the sci ifu
             # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
             with Timer(name='Fluxcal '+hsci_path, logger=log.info):
-                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=MASTERS_DIR+'/gaia_cache')
-                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=MASTERS_DIR+'/gaia_cache')
+                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
+                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
 
                 # flux-calibrate each channel
                 fframe_path = path.full("lvm_frame", mjd=sci_mjd, drpver=drpver, tileid=sci_tileid, expnum=sci_expnum, kind=f'FFrame-{channel}')
@@ -1760,7 +1765,7 @@ def science_reduction(expnum: int,
 
     # clean ancillary folder
     if clean_ancillary:
-        ancillary_dir = os.path.dirname(dsci_path)
+        ancillary_dir = ancillary_dir_of(sci_metadata, drpver=drpver)
         log.info(f"removing ancillary files for expnum={sci_expnum} from {ancillary_dir}")
 
         if os.path.isdir(ancillary_dir):
@@ -1783,6 +1788,30 @@ def science_reduction(expnum: int,
             except Exception as e:
                 log.warning(f"error while removing {ancillary_dir}: {e}")
 
+    return True
+
+
+def ancillary_dir_of(sci_metadata, drpver: str = drpver) -> str:
+    """Returns the ancillary directory of a science exposure (``.../<tileid>/<mjd>/ancillary``)
+
+    Worked out from the metadata of the exposure, so that ``--clean-ancillary`` finds the
+    directory also when the 1D steps are skipped (``-1d``, ``--from-frame``).
+
+    Parameters
+    ----------
+    sci_metadata : pandas.DataFrame
+        the metadata of the exposure's frames (one row per camera)
+    drpver : str, optional
+        the version label of the reduction, by default the current one
+
+    Returns
+    -------
+    str
+        the directory of the exposure's ancillary files
+    """
+    sci = sci_metadata.iloc[0].to_dict()
+    return os.path.dirname(path.full("lvm_anc", drpver=drpver, kind="d", imagetype=sci["imagetyp"], **sci))
+
 
 def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             with_cals: bool = False, no_sci: bool = False,
@@ -1791,7 +1820,7 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             skip_waveres: bool = False, skip_fluxcal: bool = False, skip_skysub: bool = False,
             skip_drpall: bool = False, use_nightly_cals: bool = False, use_untagged_cals: bool = False,
             clean_ancillary: bool = False, debug_mode: bool = False, force_run: bool = False,
-            force_excluded: bool = False):
+            force_excluded: bool = False, calib_dir: str = None) -> dict:
     """ Run the quick DRP
 
     Run the quick DRP for an MJD, or a range of MJDs. Reduces
@@ -1836,24 +1865,61 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
         Flag to force reductions even if the data was flagged as BAD by the QC pipeline, by default False
     force_excluded : bool, optional
         Flag to force reductions of exposures listed in $LVMCORE_DIR/etc/exclude-exposures.yaml, by default False
+    calib_dir : str, optional
+        Calibration directory to use instead of $LVM_MASTER_DIR, laid out as $LVM_MASTER_DIR
+        (e.g. a copy or a tree of links with some calibrations replaced), by default None
+
+    Returns
+    -------
+    dict
+        the outcome of each science exposure considered, {expnum: 'done' | 'skipped' | 'failed'}:
+        'skipped' for exposures left out on purpose (excluded, or flagged BAD by the QC pipeline),
+        'failed' for an exception or a reduction that stopped before its end. Exposures that were
+        asked for but not found in the metadata are absent (see :func:`run_outcomes`).
     """
     # # write the drp parameter configuration
     # write_config_file()
 
+    # the calibration directory: set here, so that it holds whatever the environment says
+    if calib_dir is not None:
+        if use_untagged_cals:
+            log.warning("calib_dir is not used for untagged (or nightly) calibrations")
+        try:
+            calib_dir = set_masters_dir(calib_dir)
+        except FileNotFoundError as err:
+            log.error(str(err))
+            return {}
+    log.info(f"calibration directory: {get_masters_dir()}")
+    log.info(f"lvmcore: {os.getenv('LVMCORE_DIR')} at commit {get_lvmcore_version()}")
+
     if mjd is None and expnum is None:
         log.error("you must provide either an exposure number `expnum` or an MJD `mjd`. None was given")
-        return
+        return {}
 
     if mjd is None:
-        # parse expnums and get MJDs
-        mjds = mjd_from_expnum(expnum)
+        # parse expnums and get their MJDs, once each; exposures without raw data are left out
+        # (and reported as failed by run_outcomes)
+        exps = parse_expnums(expnum)
+        if isinstance(exps, tuple):
+            log.error(f"a closed range of exposure numbers is required, {expnum} given instead")
+            return {}
+        mjds = set()
+        for exp in exps:
+            try:
+                mjds.add(mjd_from_expnum(int(exp))[0])
+            except ValueError as err:
+                log.error(f"{err}")
+        mjds = sorted(mjds)
+        if not mjds:
+            return {}
     else:
         # parse the input MJD and loop over all reductions
         mjds = parse_mjds(mjd)
 
     if isinstance(mjds, list):
+        outcomes = {}
         for mjd in mjds:
-            run_drp(mjd=mjd, expnum=expnum, with_cals=with_cals, no_sci=no_sci,
+            outcomes |= run_drp(mjd=mjd, expnum=expnum, with_cals=with_cals, no_sci=no_sci,
                     fluxcal_method=fluxcal_method,
                     skip_2d=skip_2d,
                     skip_1d=skip_1d,
@@ -1868,7 +1934,7 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                     debug_mode=debug_mode,
                     force_run=force_run,
                     force_excluded=force_excluded)
-        return
+        return outcomes
 
     log.info(f'Processing MJD {mjd}')
 
@@ -1877,7 +1943,7 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
     log.info(f'MJD processing path: {mjd_path}')
     if not mjd_path.is_dir():
         log.warning(f'{mjd = } is not valid raw data directory.')
-        return
+        return {}
 
     # update metadata if there are new paths to cache
     update_metadata(mjd=mjd)
@@ -1892,18 +1958,28 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
         sub = filter_expnum(sub, expnum)
         if sub.empty:
             log.error(f"exposure {expnum = } not found in metadata for MJD = {mjd}")
-            return
+            return {}
+
+    # science exposures before the exclusions and the quality cut, to report those left out
+    outcomes = {}
+
+    def _skip_removed(before, after, reason):
+        for exp in sorted(_science_expnums(before) - _science_expnums(after)):
+            log.warning(f"skipping exposure {exp}: {reason}")
+            outcomes[exp] = 'skipped'
 
     # remove excluded exposures
     if force_excluded:
         log.warning("forcing reduction of exposures listed in the exclude list, if any")
     else:
         excludes = load_excludes()
-        sub = remove_excluded_frames(sub, excludes)
+        kept = remove_excluded_frames(sub, excludes)
+        _skip_removed(sub, kept, 'listed in the exclude list')
+        sub = kept
         if sub.empty:
             log.error(f"no frames found for MJD {mjd} after removing excluded exposures")
             log.error("use `force_excluded=True` (`--force-excluded` in the CLI) to reduce them anyway")
-            return
+            return outcomes
 
     # remove bad or test quality frames
     if force_run and (sub.qaqual == "BAD").all():
@@ -1913,14 +1989,18 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
         log.warning(f"We advice you to look for a good quality exposure of the same {tileid = }")
     else:
         try:
-            sub = sub[(sub['qaqual'] == 'GOOD')]
+            good = sub[(sub['qaqual'] == 'GOOD')]
         except KeyError:
             log.error("error while getting qaqual field in metadata.")
             log.error(f"Please try running `drp metadata regenerate -m {mjd}` before trying reducing your exposure again.")
-            return
+            for exp in _science_expnums(sub):
+                outcomes[exp] = 'failed'
+            return outcomes
+        _skip_removed(sub, good, "flagged as 'BAD' by the raw data quality pipeline")
+        sub = good
         if sub.empty:
             log.error(f"exposure {expnum = } was flagged as 'BAD' by the raw data quality pipeline")
-            return
+            return outcomes
 
     # sort the frames
     sub = sub.sort_values(['expnum', 'camera'])
@@ -1964,7 +2044,7 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             for expnum in sci['expnum'].unique():
                 with Timer(name=f'Reduction EXPNUM {expnum}', logger=log.info):
                     try:
-                        science_reduction(expnum,
+                        completed = science_reduction(expnum,
                                         fluxcal_method=fluxcal_method,
                                         skip_2d=skip_2d,
                                         skip_1d=skip_1d,
@@ -1984,11 +2064,61 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                         trace = traceback.format_exc()
                         update_error_file(tileid, mjd, expnum, trace)
                         log.info(f"the log file can be found here: {logfile_path}")
+                        outcomes[int(expnum)] = 'failed'
                         continue
+                    if completed is True:
+                        outcomes[int(expnum)] = 'done'
+                    else:
+                        log.error(f'the reduction of exposure {expnum} stopped before its end')
+                        outcomes[int(expnum)] = 'failed'
 
         # create done status on successful run
         if not status_file_exists(tileid, mjd, status='error'):
             create_status_file(tileid, mjd, status='done')
+
+    return outcomes
+
+
+def _science_expnums(frames: pd.DataFrame) -> set:
+    """Returns the exposure numbers of the science frames in a metadata table"""
+    if frames.empty or 'imagetyp' not in frames.columns:
+        return set()
+    return {int(exp) for exp in frames.loc[frames['imagetyp'] == 'object', 'expnum'].unique()}
+
+
+#: exit codes of ``drp run``: all done (or nothing to do), at least one failure, none failed but some skipped
+RUN_EXIT_CODES = {'done': 0, 'failed': 1, 'skipped': 3}
+
+
+def run_outcomes(outcomes: dict, requested: list = None) -> Tuple[dict, int]:
+    """Summarises the outcomes of :func:`run_drp` and gives the exit code of ``drp run``
+
+    Parameters
+    ----------
+    outcomes : dict
+        {expnum: 'done' | 'skipped' | 'failed'}, as returned by :func:`run_drp`
+    requested : list, optional
+        the exposure numbers asked for; any without an outcome (not found) counts as failed
+
+    Returns
+    -------
+    dict
+        {'done': [...], 'skipped': [...], 'failed': [...]}, sorted exposure numbers
+    int
+        the exit code: 1 if any failed, else 3 if any was skipped, else 0
+    """
+    outcomes = dict(outcomes)
+    for exp in requested or []:
+        if int(exp) not in outcomes:
+            outcomes[int(exp)] = 'failed'
+    groups = {kind: sorted(e for e, o in outcomes.items() if o == kind) for kind in ('done', 'skipped', 'failed')}
+    if groups['failed']:
+        code = RUN_EXIT_CODES['failed']
+    elif groups['skipped']:
+        code = RUN_EXIT_CODES['skipped']
+    else:
+        code = RUN_EXIT_CODES['done']
+    return groups, code
 
 
 def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: str = None) -> None:
@@ -2063,7 +2193,7 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
 
 def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False, dry_run: bool = False) -> None:
     log.info("start of Gaia XP spectra caching for science field flux calibration")
-    gaia_cache_dir = os.path.join(os.getenv("LVM_MASTER_DIR"), "gaia_cache")
+    gaia_cache_dir = os.path.join(get_masters_dir(), "gaia_cache")
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):
@@ -2114,7 +2244,7 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
         lists exposures that will be targeted
     """
     log.info("start of Gaia XP spectra caching for science field flux calibration")
-    gaia_cache_dir = os.path.join(os.getenv("LVM_MASTER_DIR"), "gaia_cache")
+    gaia_cache_dir = os.path.join(get_masters_dir(), "gaia_cache")
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):
