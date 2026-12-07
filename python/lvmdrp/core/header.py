@@ -3,6 +3,33 @@ from astropy.table import Table
 import numpy as np
 
 
+def _first_value(header, keys, default):
+    """Returns the value of the first of `keys` that is in the header and not empty
+
+    A card that is present without a value (read back as None, or an empty string)
+    counts as missing, so that the next key, or the default, is used.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header to read
+    keys : list[str]
+        Keywords to try, in order
+    default : object
+        Value returned when none of the keywords has a value
+
+    Returns
+    -------
+    object
+        The first non-empty value, or `default`
+    """
+    for key in keys:
+        value = header.get(key)
+        if value is not None and not (isinstance(value, str) and not value.strip()):
+            return value
+    return default
+
+
 def individual_frames_table(headers):
     """Returns the FRAMES table listing the individual exposures of a combined product
 
@@ -10,7 +37,8 @@ def individual_frames_table(headers):
     individual frames, one row per exposure. Its MJD column is the SJD of the
     frame (header SMJD), as used in the directory paths, so that exposures taken
     before the MJD rollover of the night point to the night's directory. The
-    header MJD is used only for frames without SMJD.
+    header MJD is used only for frames without SMJD, or whose SMJD card is empty;
+    an empty card of any of the columns counts as missing.
 
     Parameters
     ----------
@@ -25,12 +53,12 @@ def individual_frames_table(headers):
     frames = Table(names=["TILEID", "MJD", "EXPNUM", "SPEC", "CAMERA", "EXPTIME"], dtype=(int, int, int, str, str, float))
     for header in headers:
         frames.add_row([
-            header.get("TILEID", 11111),
-            header.get("SMJD", header.get("MJD", -1)),
-            header.get("EXPOSURE", -1),
-            header.get("SPEC", ""),
-            header.get("CCD", ""),
-            header.get("EXPTIME", np.nan),
+            _first_value(header, ["TILEID"], 11111),
+            _first_value(header, ["SMJD", "MJD"], -1),
+            _first_value(header, ["EXPOSURE"], -1),
+            _first_value(header, ["SPEC"], ""),
+            _first_value(header, ["CCD"], ""),
+            _first_value(header, ["EXPTIME"], np.nan),
         ])
     return frames
 
