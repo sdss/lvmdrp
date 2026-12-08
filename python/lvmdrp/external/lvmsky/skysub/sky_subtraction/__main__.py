@@ -15,7 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', help='lvmCFrame FITS input')
     parser.add_argument('--ensemble', required=True, help='Trusted trained ensemble .pt archive')
-    parser.add_argument('--gaia-dir', help='Existing per-fiber Gaia cache; ARI TAP otherwise')
+    parser.add_argument('--gaia-dir', help='Existing per-fiber Gaia cache; Gaia TAP otherwise')
     parser.add_argument('--lsf-calibration', help='Survey ASCII LSF directory (bundled by default)')
     parser.add_argument('--output', help='Output path; default is adjacent lvmSFrame-skyml-*.fits')
     parser.add_argument('--jobs', type=int, default=1, help='Fiber fit worker processes')

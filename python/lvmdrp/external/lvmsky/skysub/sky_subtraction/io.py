@@ -122,7 +122,7 @@ def _query_sources(path, destination):
 
 
 def resolve_gaia(path, frame, directory, cache):
-    """Per-fiber Gaia photometry from a matching aggregate cache, otherwise from ARI TAP.
+    """Per-fiber Gaia photometry from a matching aggregate cache, otherwise from Gaia TAP.
 
     The observed (source + sky) G flux of every fiber is always recomputed from the CFrame.
     """
@@ -134,7 +134,7 @@ def resolve_gaia(path, frame, directory, cache):
         if candidate.is_file():
             fibers, miss = _cached_fibers(candidate, frame.slit, expnum)
     if fibers is None:
-        LOG.info('Gaia cache not used (%s); querying ARI TAP', miss)
+        LOG.info('Gaia cache not used (%s); querying Gaia TAP', miss)
         cache = Path(cache)
         cache.mkdir(parents=True, exist_ok=True)
         sources, provenance = _query_sources(path, cache / f'lvmGAIA-sources-{expnum:08d}.fits')

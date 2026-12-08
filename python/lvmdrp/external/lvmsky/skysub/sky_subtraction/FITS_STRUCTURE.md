@@ -50,7 +50,7 @@ Example: exposure 59750, 1944 input fibers × 12401 wavelengths; 1754 processed 
 | `SLITMAP` | table; 1944 | 0.283 | Fiber identity/geometry/telescope/status and skyml_applied. |
 | `SKY` | f4; 1944 × 12401 | 91.964 | Final sky actually subtracted (Science and Sky rows); the only stored full-resolution sky-model image. |
 | `GAIA` | table; 1944 | 0.368 | Fiber photometry, Gaia contamination ratios, eligibility/selection/reasons. |
-| `GAIA_SOURCES` | table; optional | — | Gaia source matches; present only when photometry came from ARI TAP rather than an aggregate cache. |
+| `GAIA_SOURCES` | table; optional | — | Gaia source matches; present only when photometry came from Gaia TAP rather than an aggregate cache. |
 | `MED_LABELS` | table; 3 | 0.003 | Median spectrum/state order: Sci, SkyE, SkyW. |
 | `MED_META` | table; 1 | 0.003 | Observing geometry, conditions, selection thresholds and fiber counts. |
 | `MED_QA` | table; 3 | 0.003 | Median fit status, diagnostic objective and O2 temperature. |

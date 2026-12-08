@@ -36,7 +36,14 @@ TAP_SERVICES = {
     "ari": "https://gaia.ari.uni-heidelberg.de/tap",
     "esa": "https://gea.esac.esa.int/tap-server/tap",
     "aip": "https://gaia.aip.de/tap",
+    "mast": "https://mast.stsci.edu/vo-tap/api/v0.1/gaiadr3",
 }
+# Services without table uploads: Gaia DR3 table name for cone searches.
+CONE_SERVICES = {
+    "https://mast.stsci.edu/vo-tap/api/v0.1/gaiadr3": "dbo.gaia_source",
+}
+# A group of fibers wider than this (deg) is queried one fiber at a time.
+MAX_CONE_RADIUS_DEG = 0.5
 APERTURE_ARCSEC = 35.3 / 2
 QUERY = f"""
 SELECT f.expnum, f.fiberid, g.source_id, g.ra, g.dec,
@@ -315,6 +322,76 @@ def _service(url: str, timeout: float, token: str | None) -> Any:
     return _LOCAL.service
 
 
+def _cone_query(
+    service: Any, table: str, fibers: Table, telescope: np.ndarray, maxrec: int
+) -> Table:
+    """Gaia sources within the fiber aperture, for services that take no uploads.
+
+    One cone search covers each telescope's fibers (or each fiber, when they are
+    spread wider than MAX_CONE_RADIUS_DEG or the cone reaches the service's row
+    limit); the sources are then matched to the fibers here, giving the same rows
+    and columns as QUERY.
+    """
+    import warnings
+
+    from astropy.coordinates import SkyCoord
+    from pyvo.dal.exceptions import DALOverflowWarning
+
+    columns = ["source_id", "ra", "dec", "phot_g_mean_mag", "phot_g_mean_flux_over_error"]
+    ra = np.asarray(fibers["ra"], dtype=float)
+    dec = np.asarray(fibers["dec"], dtype=float)
+    good = np.isfinite(ra) & np.isfinite(dec)
+    aperture = APERTURE_ARCSEC / 3600.0
+    limit = min(maxrec, getattr(service, "hardlimit", None) or maxrec)
+
+    def cone(ra0: float, dec0: float, radius: float) -> Table:
+        query = (
+            f"SELECT {', '.join(columns)} FROM {table} WHERE 1=CONTAINS("
+            f"POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra0:.10f}, {dec0:.10f}, {radius:.10f}))"
+        )
+        # MAST flags every result as truncated; the row count is checked instead
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DALOverflowWarning)
+            return service.run_sync(query, maxrec=limit).to_table()
+
+    found = []
+    for name in np.unique(telescope[good]):
+        group = good & (telescope == name)
+        ra0, dec0 = np.median(ra[group]), np.median(dec[group])
+        sep = np.hypot((ra[group] - ra0) * np.cos(np.radians(dec0)), dec[group] - dec0)
+        stars = None
+        if sep.max() <= MAX_CONE_RADIUS_DEG:
+            stars = cone(ra0, dec0, sep.max() + aperture + 1e-3)
+        if stars is not None and len(stars) < limit:
+            found.append(stars)
+        else:
+            for r, d in zip(ra[group], dec[group]):
+                stars = cone(r, d, aperture + 1e-3)
+                if len(stars) >= limit:
+                    raise RuntimeError(f"Gaia cone at ({r}, {d}) reached the {limit}-row limit")
+                found.append(stars)
+    found = [t for t in found if len(t)]
+    if not found:
+        dtypes = [np.int64, np.int64, np.int64] + [float] * 4
+        return Table(names=["expnum", "fiberid", *columns], dtype=dtypes)
+    stars = vstack(found)
+    stars = stars[np.unique(np.asarray(stars["source_id"]), return_index=True)[1]]
+    star_coords = SkyCoord(
+        np.asarray(stars["ra"], float) * u.deg, np.asarray(stars["dec"], float) * u.deg
+    )
+    fiber_coords = SkyCoord(ra[good] * u.deg, dec[good] * u.deg)
+    i_star, i_fiber, _, _ = fiber_coords.search_around_sky(star_coords, APERTURE_ARCSEC * u.arcsec)
+    result = Table(
+        {
+            "expnum": np.asarray(fibers["expnum"])[good][i_fiber],
+            "fiberid": np.asarray(fibers["fiberid"])[good][i_fiber],
+        }
+    )
+    for column in columns:
+        result[column] = np.asarray(stars[column])[i_star]
+    return result
+
+
 def _download(
     sframe: Path,
     source_path: Path,
@@ -335,12 +412,24 @@ def _download(
             "dec": np.asarray(slitmap["dec"], dtype=float),
         }
     )
-    result = (
-        _service(service_url, timeout, token)
-        .run_async(QUERY, uploads={"fibers": upload}, maxrec=maxrec)
-        .to_table()
-    )
-    query_hash = hashlib.sha256(QUERY.encode()).hexdigest()[:16]
+    if service_url in CONE_SERVICES:
+        telescope = np.char.strip(np.asarray(slitmap["telescope"]).astype(str))
+        result = _cone_query(
+            _service(service_url, timeout, token),
+            CONE_SERVICES[service_url],
+            upload,
+            telescope,
+            maxrec,
+        )
+        query_id = f"cones {CONE_SERVICES[service_url]} {APERTURE_ARCSEC}"
+    else:
+        result = (
+            _service(service_url, timeout, token)
+            .run_async(QUERY, uploads={"fibers": upload}, maxrec=maxrec)
+            .to_table()
+        )
+        query_id = QUERY
+    query_hash = hashlib.sha256(query_id.encode()).hexdigest()[:16]
     cache_header = fits.Header()
     cache_header["CACHEVER"] = 1
     cache_header["EXPNUM"] = expnum

@@ -7,6 +7,7 @@ used by rendering.py and fiber_lsf.py.
 
 from dataclasses import asdict, dataclass, field
 import logging
+import os
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,9 @@ KINDS = ('sci', 'sky1', 'sky2')
 SKY_LABELS = ('SkyE', 'SkyW')
 GAIA_TAP_TIMEOUT_SECONDS = 120
 GAIA_TAP_MAX_RECORDS = 1_000_000
+# Gaia TAP service: a name in lvm_medians.gaia.TAP_SERVICES or a URL. ARI no longer
+# serves Gaia DR3 (only DR4), so the default is MAST.
+GAIA_TAP_SERVICE = os.environ.get('LVMSKY_GAIA_SERVICE', 'mast')
 
 line_design = _line_design
 wave_fingerprint = _wave_fingerprint
@@ -146,8 +150,8 @@ def fit_lsf_surface(wave, source, target, weight, initial, knots, degree, kernel
 
 
 def query_gaia_sources(cframe, destination):
-    """Run the lvm_medians ARI TAP query and cache its source table at ``destination``."""
-    service = gaia.TAP_SERVICES['ari']
+    """Run the lvm_medians Gaia TAP query and cache its source table at ``destination``."""
+    service = gaia.resolve_service(GAIA_TAP_SERVICE)
     table = gaia._download(
         Path(cframe),
         Path(destination),
@@ -156,7 +160,11 @@ def query_gaia_sources(cframe, destination):
         token=None,
         maxrec=GAIA_TAP_MAX_RECORDS,
     )
-    provenance = dict(mode='ARI TAP', query=gaia.QUERY, service=service, aperture_arcsec=gaia.APERTURE_ARCSEC)
+    if service in gaia.CONE_SERVICES:
+        mode, query = 'TAP cone searches, matched locally', gaia.CONE_SERVICES[service]
+    else:
+        mode, query = 'TAP upload join', gaia.QUERY
+    provenance = dict(mode=mode, query=query, service=service, aperture_arcsec=gaia.APERTURE_ARCSEC)
     return table, provenance
 
 

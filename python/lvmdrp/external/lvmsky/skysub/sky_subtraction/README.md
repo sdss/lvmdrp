@@ -15,7 +15,7 @@ python -m skysub.sky_subtraction /path/to/lvmCFrame-00012630.fits \
 - Existing destinations and standard DRP filenames are never overwritten; `--output` selects another path.
 - `--lsf-calibration` selects another survey ASCII LSF directory on the same wavelength grid (bundled by default).
 - `--survey-only` keeps survey R/Z LSFs (validation baseline).
-- Without a matching `--gaia-dir` cache the ARI TAP Gaia DR3 query runs (three attempts); its source table is cached in `.skyml-gaia/` beside the output and the cache-miss reason is logged and recorded.
+- Without a matching `--gaia-dir` cache the Gaia DR3 TAP query runs (three attempts; service from `LVMSKY_GAIA_SERVICE`, default `mast`, which takes cone searches matched to the fibers locally); its source table is cached in `.skyml-gaia/` beside the output and the cache-miss reason is logged and recorded.
 - The ensemble archive must be trusted: its loader restores Python/PyTorch objects.
 - The CLI limits native threads to one per worker. When calling `pipeline.run()` from Python, set `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `MKL_NUM_THREADS` to 1 before importing numpy.
 

@@ -2,10 +2,10 @@ Unmodified copy of part of the lvmsky repository -- DO NOT EDIT these files in l
 Change lvmsky instead and run python -m lvmdrp.external.sync_lvmsky again.
 
 repository:  git@github.com:sdss/lvmsky.git
-ref:         1.4.0-alpha
-commit:      cf5f9b58065bb6b9a25b54ea1ec4f2f3b93a08c9
-commit date: 2026-11-19 18:49:08 +0400
-subject:     Handle sparse Gaia sky selections and propagate degraded-fit flags
+ref:         lvmdrp_140alpha
+commit:      7743b451701b6c0766a6115e8ea686dcceba1097
+commit date: 2026-12-08 20:56:09 +0100
+subject:     Query Gaia DR3 at MAST by cone searches; choose the service with LVMSKY_GAIA_SERVICE
 copied:      2026-12-08
 files:       skysub/sky_subtraction, skysub/decompose_parallel.py, skysub/sky_decomp, skysub/mlp_predictor, skysub/medians_computation/src
 excluded:    skysub/sky_decomp/data, skysub/sky_decomp/tests, skysub/sky_subtraction/tests
