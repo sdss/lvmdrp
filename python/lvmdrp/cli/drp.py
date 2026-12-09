@@ -1335,10 +1335,12 @@ def cluster(mjd_list, mjd_range, expnum, exp_list, exp_range, exp_file, nodes, p
 @click.option('-o', '--overwrite', is_flag=True, default=False, help='Overwrites any existing drpall file before creating a new one')
 @click.option('--output-dir', type=str, default=None, help='Write the drpall summary file to this directory instead of the '
                                                              'standard SAS redux location, e.g. when you lack write access there')
-def summary(drp_version, overwrite, output_dir):
+@click.option('--cframe', is_flag=True, default=False, help='Summarize the lvmCFrames (e.g. reduced without sky subtraction) '
+                                                           'into drpall-cframe-<version> instead of the lvmSFrames')
+def summary(drp_version, overwrite, output_dir, cframe):
     """ Creates the DRP summary file for a given version of the DRP """
 
-    create_drpall(drp_version=drp_version, overwrite=overwrite, output_dir=output_dir)
+    create_drpall(drp_version=drp_version, overwrite=overwrite, output_dir=output_dir, cframe=cframe)
 
 
 @cli.command(short_help='Caches Gaia XP spectra for flux calibration based on standard stars')

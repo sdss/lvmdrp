@@ -1600,14 +1600,14 @@ def put_reduction_stage(
 def _collect_header_data(filename: str) -> dict:
     """ Collect the relevant header information from a file
 
-    Get the relevant header keys from the lvmSFrame file.  Remaps
+    Get the relevant header keys from the lvmSFrame (or lvmCFrame) file.  Remaps
     some of the keys into new, cleaner column names for the summary
     file.
 
     Parameters
     ----------
     filename : str
-        the lvmSFrame filename
+        the lvmSFrame or lvmCFrame filename
 
     Returns
     -------
@@ -1672,18 +1672,47 @@ def safe_hdf_append(df: pd.DataFrame, h5file: str, key: str = "summary",
                 min_itemsize=min_itemsize)
 
 
+def drpall_path(drpver: str, cframe: bool = False, output_dir: str = None) -> str:
+    """Path of the drpall summary file (FITS; the HDF5 file has the same name with ``.h5``)
+
+    Parameters
+    ----------
+    drpver : str
+        the DRP version
+    cframe : bool, optional
+        the summary of the lvmCFrames, ``drpall-cframe-<drpver>.fits``, instead of the
+        summary of the lvmSFrames, ``drpall-<drpver>.fits``; by default False
+    output_dir : str, optional
+        directory of the file instead of the standard SAS redux location, by default None
+
+    Returns
+    -------
+    str
+        the path of the FITS file
+    """
+    drpall = path.full('lvm_drpall', drpver=drpver)
+    if cframe:
+        drpall = os.path.join(os.path.dirname(drpall), os.path.basename(drpall).replace('drpall-', 'drpall-cframe-', 1))
+    if output_dir is not None:
+        drpall = os.path.join(output_dir, os.path.basename(drpall))
+    return drpall
+
+
 def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expnum: int = None,
                         master_mjd: int = None, drpver: str = None, output_dir: str = None):
     """ Update the DRPall summary file
 
     Update the LVM DRPall summary file with a new row of data for a given lvmSFrame file.
+    An lvmCFrame (an exposure reduced without sky subtraction) goes into its own summary
+    file, ``drpall-cframe-<drpver>``, never into the summary of the lvmSFrames; the
+    ``filename`` and ``location`` columns name the lvmCFrame.
     This writes out the summary file as an HDF5 file using pandas built-in "to_hdf", which
     uses pytables.  This allows for efficient read/writes, updates, and handles file creation.
 
     Parameters
     ----------
     filename : str
-        the lvmSFrame filepath
+        the lvmSFrame or lvmCFrame filepath
     tileid : int, optional
         the tileid of the exposure, by default None
     mjd : int, optional
@@ -1715,8 +1744,9 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
 
     # add additional metadata
     # get SAS location and name
-    location = path.location("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind='SFrame')
-    name = path.name("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind='SFrame')
+    kind = 'CFrame' if os.path.basename(filename).startswith('lvmCFrame') else 'SFrame'
+    location = path.location("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=kind)
+    name = path.name("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=kind)
     gdr_location = path.location('lvm_agcam_coadd', mjd=mjd, specframe=expnum, tel='sci')
     hdr_data['filename'] = name
     hdr_data['location'] = location
@@ -1746,11 +1776,9 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     df.fillna(-999, inplace=True)
 
     # create drpall h5 filepath
-    drpall = path.full('lvm_drpall', drpver=drpver)
-    drpall = drpall.replace('.fits', '.h5')
+    drpall = drpall_path(drpver, cframe=kind == 'CFrame', output_dir=output_dir).replace('.fits', '.h5')
     if output_dir is not None:
         os.makedirs(output_dir, exist_ok=True)
-        drpall = os.path.join(output_dir, os.path.basename(drpall))
     # log.info(f'Updating the drpall summary file {drpall}')
     lock = FileLock(drpall.replace('.h5', '.h5.lock'), timeout=5)
 

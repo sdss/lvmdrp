@@ -139,3 +139,70 @@ def test_get_frames_metadata_looks_only_in_the_night(make_fits):
     meta = get_frames_metadata(61299, overwrite=True)
     assert list(meta['camera']) == ['b1']
     shutil.rmtree(os.path.join(os.getenv('LVM_DATA_S'), 'elsewhere'))
+
+
+
+def _read_drpall(cframe=False, output_dir=None):
+    import pandas as pd
+    from lvmdrp.utils.metadata import drpall_path
+    return pd.read_hdf(drpall_path('test', cframe=cframe, output_dir=output_dir).replace('.fits', '.h5'), key='summary')
+
+
+def test_drpall_path():
+    """ the summary of the lvmCFrames has its own name beside the summary of the lvmSFrames """
+    import os
+    from lvmdrp.utils.metadata import drpall_path
+    sframes, cframes = drpall_path('2.0.0dev'), drpall_path('2.0.0dev', cframe=True)
+    assert os.path.basename(sframes) == 'drpall-2.0.0dev.fits'
+    assert os.path.basename(cframes) == 'drpall-cframe-2.0.0dev.fits'
+    assert os.path.dirname(sframes) == os.path.dirname(cframes)
+    assert drpall_path('2.0.0dev', cframe=True, output_dir='/x') == '/x/drpall-cframe-2.0.0dev.fits'
+
+
+def test_update_summary_file_from_cframe(make_fits, make_framefits, tmp_path):
+    """ an lvmCFrame row goes into drpall-cframe, never into the summary of the lvmSFrames """
+    import os
+    from lvmdrp.utils.metadata import drpall_path
+    item = dict(tileid=1054755, mjd=60310, expnum=9600)
+    make_fits(tileid=item['tileid'], mjd=item['mjd'], cameras=['b1'], expnum=item['expnum'])
+    get_frames_metadata(item['mjd'])
+    cframe = make_framefits(kind='C', **item)
+    sframe = make_framefits(kind='S', **item)
+
+    # the header gives the same row
+    assert _collect_header_data(cframe) == _collect_header_data(sframe)
+    update_summary_file(cframe, master_mjd=60255, output_dir=str(tmp_path), **item)
+
+    assert not os.path.isfile(drpall_path('test', output_dir=str(tmp_path)).replace('.fits', '.h5'))
+    row = _read_drpall(cframe=True, output_dir=str(tmp_path)).set_index('expnum').loc[9600]
+    assert row['filename'] == 'lvmCFrame-00009600.fits'
+    assert row['location'].endswith('lvmCFrame-00009600.fits')
+    assert row['sci_ra'] == 65.949555
+
+    update_summary_file(sframe, master_mjd=60255, output_dir=str(tmp_path), **item)
+    assert _read_drpall(output_dir=str(tmp_path)).set_index('expnum').loc[9600, 'filename'] == 'lvmSFrame-00009600.fits'
+
+
+@pytest.mark.parametrize('cframe', [False, True])
+def test_create_drpall_cframe_switch(make_fits, make_framefits, monkeypatch, tmp_path, cframe):
+    """ drp summary reads the lvmSFrames, or with the switch all lvmCFrames into drpall-cframe """
+    import os
+    import lvmdrp.main as main
+    from lvmdrp.utils.metadata import drpall_path
+    monkeypatch.setattr(main, 'get_master_mjd', lambda mjd: 60255)
+    mjd, e1, e2 = (60312, 9612, 9613) if cframe else (60311, 9610, 9611)
+    for expnum in (e1, e2):
+        make_fits(tileid=1054755, mjd=mjd, cameras=['b1'], expnum=expnum)
+    get_frames_metadata(mjd)
+    make_framefits(kind='C', tileid=1054755, mjd=mjd, expnum=e1)
+    make_framefits(kind='S', tileid=1054755, mjd=mjd, expnum=e1)
+    make_framefits(kind='C', tileid=1054755, mjd=mjd, expnum=e2)   # reduced with -sk
+
+    main.create_drpall(drp_version='test', overwrite=True, output_dir=str(tmp_path), cframe=cframe)
+
+    drpall = _read_drpall(cframe=cframe, output_dir=str(tmp_path)).set_index('expnum')
+    kind = 'C' if cframe else 'S'
+    assert {e1, e2} <= set(drpall.index) if cframe else e1 in drpall.index and e2 not in drpall.index
+    assert all(name.startswith(f'lvm{kind}Frame') for name in drpall['filename'])
+    assert os.path.isfile(drpall_path('test', cframe=cframe, output_dir=str(tmp_path)))
+    assert not os.path.isfile(drpall_path('test', cframe=not cframe, output_dir=str(tmp_path)).replace('.fits', '.h5'))

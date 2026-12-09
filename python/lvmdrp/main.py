@@ -36,7 +36,7 @@ from lvmdrp.core import fluxcal
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
-                                   update_summary_file, convert_h5_to_fits)
+                                   update_summary_file, convert_h5_to_fits, drpall_path)
 from lvmdrp.utils.excludes import load_excludes, remove_excluded_frames
 from lvmdrp.utils.convert import tileid_grp
 from lvmdrp.utils.paths import get_master_mjd, mjd_from_expnum, get_calib_paths, group_calib_paths
@@ -1568,10 +1568,11 @@ def science_reduction(expnum: int,
     if skip_drpall:
         log.info("skipping create/update drpall summary file")
     else:
-        # update the drpall summary file
-        with Timer(name='DRPAll '+sframe_path, logger=log.info):
-            log.info('Updating the drpall summary file')
-            update_summary_file(sframe_path, tileid=sci_tileid, mjd=sci_mjd, expnum=sci_expnum, master_mjd=cals_mjd)
+        # update the drpall summary file; without sky subtraction the summary of the lvmCFrames
+        drpall_source = cframe_path if skip_skysub else sframe_path
+        with Timer(name='DRPAll '+drpall_source, logger=log.info):
+            log.info(f'Updating the drpall summary file from {os.path.basename(drpall_source)}')
+            update_summary_file(drpall_source, tileid=sci_tileid, mjd=sci_mjd, expnum=sci_expnum, master_mjd=cals_mjd)
 
     # clean ancillary folder
     if clean_ancillary:
@@ -1931,7 +1932,8 @@ def run_outcomes(outcomes: dict, requested: list = None) -> Tuple[dict, int]:
     return groups, code
 
 
-def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: str = None) -> None:
+def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: str = None,
+                  cframe: bool = False) -> None:
     """Create drpall summary file for a given DRP version
 
     Parameters
@@ -1945,13 +1947,16 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
         SAS redux location, by default None (use the standard location). Useful
         when the caller does not have write access to the redux tree, e.g. for
         rebuilding/testing a drpall summary from lvmSFrames already on disk.
+    cframe : bool, optional
+        Summarize the lvmCFrames instead of the lvmSFrames, e.g. for exposures reduced
+        without sky subtraction, into ``drpall-cframe-<drpver>``; by default False
     """
     drp_version = drp_version or drpver
+    kind = "CFrame" if cframe else "SFrame"
 
-    drpall = path.full('lvm_drpall', drpver=drp_version)
+    drpall = drpall_path(drp_version, cframe=cframe, output_dir=output_dir)
     if output_dir is not None:
         os.makedirs(output_dir, exist_ok=True)
-        drpall = os.path.join(output_dir, os.path.basename(drpall))
     drpall_h5 = drpall.replace('.fits', '.h5')
     if overwrite:
         if os.path.isfile(drpall_h5):
@@ -1965,10 +1970,10 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
         else:
             log.info(f"no drpall file found for {drp_version = }")
 
-    # define lvmSFrame paths
-    sframe_paths = sorted(path.expand("lvm_frame", kind="SFrame", drpver=drp_version, tileid="*", mjd="*", expnum=8*"?"))
+    # define lvmSFrame (or lvmCFrame) paths
+    sframe_paths = sorted(path.expand("lvm_frame", kind=kind, drpver=drp_version, tileid="*", mjd="*", expnum=8*"?"))
     nframes = len(sframe_paths)
-    log.info(f"found {nframes} lvmSFrames under {drp_version = }")
+    log.info(f"found {nframes} lvm{kind}s under {drp_version = }")
     # iterate over each file and create/update the drpall file
     nfailed = 0
     failed = []
@@ -1988,7 +1993,7 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
             failed.append(sframe_path)
             continue
 
-    log.info(f"finished summarizing {nframes-nfailed} lvmSFrames in {drpall_h5}")
+    log.info(f"finished summarizing {nframes-nfailed} lvm{kind}s in {drpall_h5}")
     if nfailed == nframes:
         log.error("all attempted frames failed:")
         log.error(f"{failed = }")

@@ -226,6 +226,8 @@ them, so the choice only changes which one is applied.
   and a table mapping each column to its source ``lvmSFrame`` header keyword
 - Batch runs (``drp cluster``) skip this step in every job and make the summary once, after
   all the jobs have ended (see `Batch Runs`_); ``drp summary`` makes it by hand
+- Only when sky subtraction is skipped (``-sk``), the row goes into a separate file,
+  ``drpall-cframe-<drpver>`` (see :doc:`SummaryFile`)
 
 Output Data Products
 --------------------
