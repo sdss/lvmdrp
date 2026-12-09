@@ -51,6 +51,7 @@ from lvmdrp.utils import hdrfix, parse_list
 from lvmdrp.utils.convert import tileid_grp
 from lvmdrp.utils.paths import get_calib_paths, group_calib_paths, get_master_mjd
 from lvmdrp.utils import pixshifts
+from lvmdrp.utils import progress
 from lvmdrp.core.plot import save_fig, slit
 from lvmdrp.core.constants import (
     LVM_NFIBERS,
@@ -70,7 +71,8 @@ from lvmdrp.core.constants import (
     get_masters_dir,
     PIXELSHIFTS_PATH)
 from lvmdrp.core.tracemask import TraceMask
-from lvmdrp.core.image import loadImage
+from lvmdrp.core.header import metadata_frames_table, write_frames_extension
+from lvmdrp.core.image import loadImage, ImageSum
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.fit_profile import gaussians, IFUGradient
 
@@ -87,6 +89,8 @@ SLITMAP = read_fibermap(as_table=True)
 MASTER_CON_LAMPS = {"b": "ldls", "r": "ldls", "z": "quartz"}
 # calibrations produced by the nightly sequence, to track the instrument and the long-term calibrations
 NIGHTLY_CALIBRATION_TYPES = {"bias", "trace", "wave", "dome"}
+# the order in which reduce_longterm_sequence runs the calibration steps
+LONGTERM_STEPS = ("bias", "trace", "wave", "dome", "twilight")
 MASK_BANDS = {
     "b": [(3910, 4000), (4260, 4330)],
     "r": [(6840,6960)],
@@ -1604,13 +1608,15 @@ def create_bias(mjd, epochs=None, skip_done=True, dry_run=False):
         return frames
 
     # preprocess and detrend frames
+    progress.note(f"preprocessing {frames.expnum.nunique()} exposures")
     reduce_2d(mjds=mjds, calibrations=calibs, expnums=frames.expnum.unique(), assume_imagetyp="bias", reject_cr=False, add_astro=False, sub_straylight=False, skip_done=skip_done)
 
     # reduce each image type
     frames_analog = frames.groupby(["camera"])
 
-    for camera in frames_analog.groups:
+    for icam, camera in enumerate(frames_analog.groups, start=1):
         analogs = frames_analog.get_group((camera,))
+        progress.note(f"combining camera {camera} ({icam}/{len(frames_analog.groups)})")
 
         # combine into master frame
         kwargs = get_config_options('reduction_steps.create_master_frame', "bias")
@@ -1661,7 +1667,7 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
         "sigmas": TraceMask.create_empty(data_dim=(LVM_NFIBERS, LVM_NCOLS), slitmap=SLITMAP, samples_columns=columns)
     }
 
-    models = []
+    model_sum, traced_headers = ImageSum(), []
     exposed_stds, unexposed_stds = get_sequence_iterator(frames, camera)
     for expnum, (std_fiberid, block_idxs) in exposed_stds.items():
         frame = frames.query("expnum == @expnum").squeeze()
@@ -1711,8 +1717,10 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
             for iblock in block_idxs:
                 fibers_param.set_block(iblock=iblock, from_instance=fitted_param.get_block(iblock))
 
-        # store blocks models
-        models.append(model)
+        # add the blocks model to the running sum
+        model_sum.add(model)
+        traced_headers.append(img._header.copy())
+        del model
 
     for name, fibers_param in fibers_params.items():
         fibers_param.setHeader(img._header)
@@ -1724,11 +1732,13 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
         fibers_param._mask[untraced_fibers] = True
         # interpolate master traces in missing fibers
         fibers_param.interpolate_data(axis="Y", reset_mask=True)
+        # list the traced exposures in the FRAMES extension
+        fibers_param.setIndividualFrames(traced_headers)
 
         fibers_param.writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}{name}"))
 
     # store final model and ratio
-    model = image_tasks.combineImages(images=models, method="sum", normalize=False, background_subtract=False, replace_with_nan=False)
+    model = model_sum.result()
     model.writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}model"))
     (model / img).writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}ratio"))
 
@@ -1844,11 +1854,13 @@ def create_traces(mjd, epochs=None, cameras=CAMERAS, ring="primary",
         return frames
 
     # run 2D reduction on flats: preprocessing, detrending
+    progress.note(f"detrending {len(expnums)} exposures")
     reduce_2d(mjds, calibrations=calibs, expnums=expnums, cameras=cameras, reject_cr=False,
               add_astro=False, sub_straylight=False, skip_done=skip_done)
 
     # fit the fiber model of each camera with the exposures that have its standard fibers exposed
-    for camera in cameras:
+    for icam, camera in enumerate(cameras, start=1):
+        progress.note(f"fitting the fibers of camera {camera} ({icam}/{len(cameras)})")
         _fit_fiber_model(camera_frames[camera], camera=camera, mjd=mjd, kind="longterm",
                          cent_guess_ncolumns=cent_guess_ncolumns, trace_full_ncolumns=trace_full_ncolumns,
                          skip_done=skip_done)
@@ -1970,14 +1982,20 @@ def _fit_exposure_fiberflats(frames: pd.DataFrame, channel: str, mjd: int, calib
 
 
 def _combine_fiberflat_sequence(channel: str, calibs: dict, xflat_paths: List[str], fflat_paths: List[str],
-                                lvmflat_paths: List[str], mflat_path: str) -> None:
-    """Combine the per-exposure fiber flats of a channel into a master fiber flat and write the lvmFlat products"""
+                                lvmflat_paths: List[str], mflat_path: str, frames: pd.DataFrame = None) -> None:
+    """Combine the per-exposure fiber flats of a channel into a master fiber flat and write the lvmFlat products
+
+    With `frames` (the metadata of the camera frames of the sequence), the frames of the
+    channel are listed in the FRAMES extension of the master flat.
+    """
     calibs_grp = {flavor: group_calib_paths(calibs[flavor]) for flavor in ("centroids", "sigmas", "wave", "lsf")}
     combine_twilight_sequence(
         in_twilights=xflat_paths,
         in_fflats=fflat_paths, out_mflat=mflat_path, out_lvmflats=lvmflat_paths,
         in_cents=calibs_grp["centroids"][channel], in_widths=calibs_grp["sigmas"][channel],
         in_waves=calibs_grp["wave"][channel], in_lsfs=calibs_grp["lsf"][channel])
+    if frames is not None:
+        write_frames_extension(mflat_path, metadata_frames_table(frames.loc[frames.camera.str.startswith(channel)]))
 
 
 def choose_dome_sequence(frames: pd.DataFrame, channels: str = "brz", kind: str = "longterm", ring: str = "primary") -> pd.DataFrame:
@@ -2132,7 +2150,7 @@ def create_dome_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: i
         # combine individual fiberflats into master fiberflat
         mflat_path = path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd,
                                kind="mfiberflat_dome" if kind == "longterm" else "nfiberflat_dome", camera=channel)
-        _combine_fiberflat_sequence(channel, calibs, xflat_paths, fflat_paths, lvmflat_paths, mflat_path)
+        _combine_fiberflat_sequence(channel, calibs, xflat_paths, fflat_paths, lvmflat_paths, mflat_path, frames=sequence)
     return frames
 
 
@@ -2205,14 +2223,17 @@ def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mj
         return frames
 
     # 2D reduction of twilight sequence
+    progress.note(f"detrending {len(expnums)} exposures")
     reduce_2d(mjds=mjds, calibrations=calibs, expnums=expnums,
               reject_cr=True, add_astro=False, sub_straylight=True,
               skip_done=skip_done, **{"lam_x": 0.1, "lam_y": 100})
 
-    for channel in sorted(_channels):
+    for ichan, channel in enumerate(sorted(_channels), start=1):
         if not frames.camera.str.startswith(channel).any():
             log.error(f"no twilight frames found for {channel = }, skipping")
+            progress.note(f"no twilight frames for channel {channel}")
             continue
+        progress.note(f"extracting and fitting the flats of channel {channel} ({ichan}/{len(_channels)})")
 
         # extract, rectify and fit the fiber flat of each exposure
         xtwi_paths, fflat_paths, lvmflat_paths = _fit_exposure_fiberflats(
@@ -2228,7 +2249,7 @@ def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mj
 
         # combine individual fiberflats into master fiberflat
         mflat_path = path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, kind="mfiberflat_twilight", camera=channel)
-        _combine_fiberflat_sequence(channel, calibs, xtwi_paths, fflat_paths, lvmflat_paths, mflat_path)
+        _combine_fiberflat_sequence(channel, calibs, xtwi_paths, fflat_paths, lvmflat_paths, mflat_path, frames=frames)
     return frames
 
 
@@ -2512,12 +2533,14 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_wavelengths.__name__)
         return frames
 
+    progress.note(f"detrending {len(expnums)} exposures")
     reduce_2d(mjds, calibrations=calibs, expnums=expnums, assume_imagetyp="arc", reject_cr=False,
               add_astro=False, sub_straylight=False, skip_done=skip_done)
 
     arc_analogs = frames.groupby(["camera",])
-    for camera in arc_analogs.groups:
+    for icam, camera in enumerate(arc_analogs.groups, start=1):
         arcs = arc_analogs.get_group((camera,))
+        progress.note(f"extracting, measuring and fitting the arcs of camera {camera} ({icam}/{len(arc_analogs.groups)})")
 
         # define product paths
         if kind == "longterm":
@@ -2545,6 +2568,7 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
         rss_tasks.fit_wavelength_solution(in_arcs=larc_paths, out_wave=mwave_path, out_lsf=mlsf_path)
 
     for channel in "brz":
+        progress.note(f"rectifying the arcs of channel {channel}")
         if kind == "longterm":
             mwave_paths = sorted(path.expand("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=f"{channel}?", kind="mwave"))
             mlsf_paths = sorted(path.expand("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=f"{channel}?", kind="mlsf"))
@@ -2721,7 +2745,7 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         return
 
     # start logging to file
-    start_logging(mjd, tileid=11111, for_calibrations=True)
+    logpath = start_logging(mjd, tileid=11111, for_calibrations=True)
 
     # create symbolic link to pixel flats and masks
     if link_pixelmasks:
@@ -2731,45 +2755,53 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         raise ValueError(f"some chosen image types in 'only_cals' are not valid: {only_cals.difference(CALIBRATION_TYPES)}")
     log.info(f"going to produce long-term calibrations: {only_cals}")
 
+    # PROGRESS lines in the log and in a small file next to it: the step, its stages, the end
+    steps = [name for name in LONGTERM_STEPS if name in only_cals]
+    progress_path = logpath.with_name(logpath.stem + "-progress.txt")
     # frames chosen by each step, to check that the frame table holds them all
     chosen = {}
+    with progress.Progress("long-term", mjd, steps, path=progress_path, dry_run=dry_run) as run:
+        if "bias" in only_cals:
+            with run.step("bias"):
+                chosen["bias"] = create_bias(mjd=mjd, epochs=epochs, skip_done=skip_done, dry_run=dry_run)
 
-    if "bias" in only_cals:
-        chosen["bias"] = create_bias(mjd=mjd, epochs=epochs, skip_done=skip_done, dry_run=dry_run)
+        if "trace" in only_cals:
+            with run.step("trace"):
+                chosen["trace"] = create_traces(
+                    mjd=mjd,
+                    epochs=epochs,
+                    cent_guess_ncolumns=cent_guess_ncolumns,
+                    trace_full_ncolumns=trace_full_ncolumns,
+                    skip_done=skip_done,
+                    dry_run=dry_run)
 
-    if "trace" in only_cals:
-        chosen["trace"] = create_traces(
-            mjd=mjd,
-            epochs=epochs,
-            cent_guess_ncolumns=cent_guess_ncolumns,
-            trace_full_ncolumns=trace_full_ncolumns,
-            skip_done=skip_done,
-            dry_run=dry_run)
+        if "wave" in only_cals:
+            with run.step("wave"):
+                chosen["wave"] = create_wavelengths(mjd=mjd, epochs=epochs, skip_done=skip_done,
+                                                    remeasure_arcs=remeasure_arcs, dry_run=dry_run)
 
-    if "wave" in only_cals:
-        chosen["wave"] = create_wavelengths(mjd=mjd, epochs=epochs, skip_done=skip_done,
-                                            remeasure_arcs=remeasure_arcs, dry_run=dry_run)
+        if "dome" in only_cals:
+            with run.step("dome"):
+                chosen["dome"] = create_dome_fiberflats(
+                    mjd=mjd,
+                    epochs=epochs,
+                    cals_mjd=mjd,
+                    kind="longterm",
+                    skip_sequence_selection=skip_sequence_selection,
+                    skip_combination=skip_combination,
+                    skip_done=skip_done,
+                    dry_run=dry_run)
 
-    if "dome" in only_cals:
-        chosen["dome"] = create_dome_fiberflats(
-            mjd=mjd,
-            epochs=epochs,
-            cals_mjd=mjd,
-            kind="longterm",
-            skip_sequence_selection=skip_sequence_selection,
-            skip_combination=skip_combination,
-            skip_done=skip_done,
-            dry_run=dry_run)
-
-    if "twilight" in only_cals:
-        chosen["twilight"] = create_twilight_fiberflats(
-            mjd=mjd,
-            epochs=epochs,
-            cals_mjd=mjd,
-            skip_sequence_selection=skip_sequence_selection,
-            skip_combination=skip_combination,
-            skip_done=skip_done,
-            dry_run=dry_run)
+        if "twilight" in only_cals:
+            with run.step("twilight"):
+                chosen["twilight"] = create_twilight_fiberflats(
+                    mjd=mjd,
+                    epochs=epochs,
+                    cals_mjd=mjd,
+                    skip_sequence_selection=skip_sequence_selection,
+                    skip_combination=skip_combination,
+                    skip_done=skip_done,
+                    dry_run=dry_run)
 
     if dry_run:
         return None

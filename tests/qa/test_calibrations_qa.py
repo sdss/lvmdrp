@@ -422,12 +422,16 @@ def test_reduce_longterm_sequence_writes_frame_table(build, monkeypatch):
     for name, calib in (('create_bias', 'bias'), ('create_traces', 'trace'), ('create_wavelengths', 'wave'),
                         ('create_twilight_fiberflats', 'twilight')):
         monkeypatch.setattr(rc, name, lambda *a, calib=calib, **k: chosen[calib])
-    monkeypatch.setattr(rc, 'start_logging', lambda *a, **k: None)
+    import pathlib
+    logpath = pathlib.Path(build) / f'lvm-calibrations-11111-{EPOCH}.log'
+    monkeypatch.setattr(rc, 'start_logging', lambda *a, **k: logpath)
     monkeypatch.setattr(rc, 'drpver', DRPVER)
     monkeypatch.setenv('LVM_SPECTRO_REDUX', build)
     # --keep-ancillary: table written, nothing deleted
     result = rc.reduce_longterm_sequence(EPOCH, epochs=EPOCHS, link_pixelmasks=False, keep_ancillary=True)
     assert result['complete'] and os.path.isfile(result['frames_table'])
+    # the PROGRESS file of the build (calib_memory) is written too
+    assert os.path.isfile(logpath.with_name(logpath.stem + '-progress.txt'))
     assert os.path.isfile(_anc(build, 60100, 'lvm-pbias-b1-00001000.fits'))
     assert 'kept (--keep-ancillary)' in open(result['summary']).read()
     # default: the table is complete, so the ancillary files of the chosen frames go, except fflat and xarc
