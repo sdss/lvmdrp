@@ -192,6 +192,11 @@ def cli(ctx):
 @click.option('-fl', '--skip-fluxcal', is_flag=True, default=False, help='Skip flux calibration')
 @click.option('-sk', '--skip-skysub', is_flag=True, default=False, help='Skip sky subtraction')
 @click.option('-da', '--skip-drpall', is_flag=True, default=False, help='Skip create/update drpall summary file')
+@click.option('--skip-flatgrad', is_flag=True, default=False, help='Skip the large-scale flat-field correction of the lvmCFrames')
+@click.option('--flatgrad-direct', is_flag=True, default=False, help='Also apply the direct fit of the flat-field error left after the model')
+@click.option('--from-cframe', is_flag=True, default=False, help='Start from the existing lvmCFrames: measure, correct the flat-field gradient and replace them, then redo the sky subtraction and the drpall')
+@click.option('--from-frame', is_flag=True, default=False, help='Start from the existing lvmFrames: correct all fibers for the flat-field error measured in the lvmCFrame (and the model, if any), then redo the sky, resampling, flux calibration, joining, sky subtraction and the drpall')
+@click.option('--new-cframe', is_flag=True, default=False, help='With --from-cframe, write the corrected frames as new .flatgrad.fits files and leave the originals and the drpall as they are (for testing)')
 @click.option('-c', '--clean-ancillary', is_flag=True, default=False, help='Remove ancillary paths after run')
 @click.option('-d', '--debug-mode', is_flag=True, default=False, help='Set debug mode on to run using aperture extraction and skip CR rejection')
 @click.option('--force-run', is_flag=True, default=False, help='force reduction even if the exposure was flagged as BAD by the QC pipeline')
@@ -203,8 +208,9 @@ def cli(ctx):
 # @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])
 def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range, exp_file, fluxcal_method,
-        skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, clean_ancillary, debug_mode, force_run,
-        force_excluded, use_nightly_cals, use_untagged_cals, calib_dir):
+        skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, skip_flatgrad, flatgrad_direct,
+        from_cframe, from_frame, new_cframe, clean_ancillary, debug_mode, force_run, force_excluded, use_nightly_cals,
+        use_untagged_cals, calib_dir):
     """ Run the DRP reduction for a given MJD or range of MJDs
 
     Run the DRP for an MJD or range of MJDs.  Various flags and options are available
@@ -227,6 +233,10 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
 
     if use_nightly_cals:
         use_untagged_cals = True
+    if new_cframe and not from_cframe:
+        raise click.UsageError('--new-cframe only applies with --from-cframe')
+    if from_frame and from_cframe:
+        raise click.UsageError('--from-frame and --from-cframe are alternatives')
 
     outcomes = run_drp(mjd=mjd, expnum=expnum, no_sci=no_sci, with_cals=with_cals, fluxcal_method=fluxcal_method,
             skip_2d=skip_2d,
@@ -242,6 +252,11 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
             debug_mode=debug_mode,
             force_run=force_run,
             force_excluded=force_excluded,
+            skip_flatgrad=skip_flatgrad,
+            flatgrad_direct=flatgrad_direct,
+            from_cframe=from_cframe,
+            from_frame=from_frame,
+            new_cframe=new_cframe,
             calib_dir=calib_dir)
 
     requested = parse_expnums(expnum) if expnum else None
@@ -590,6 +605,124 @@ def fiberflat_corrections(mjd, mjd_list, mjd_range, channels, calibration_epochs
                                           skip_done=skip_done, undo_correction=undo_correction, display_plots=False, dry_run=dry_run)
 
 
+@cli.command('fit-fiberflat-gradient', short_help='Fit the large-scale flat-field error model to the sky-line planes in a drpall file', context_settings=dict(show_default=True))
+@click.option('--drpall', type=str, default=None, help='drpall file (HDF5 or FITS) with the skyplane_* columns; default: that of --drpver')
+@click.option('--drpver', type=str, default=None, help='DRP version of the reduction to fit; default: the current version')
+@click.option('--channels', type=str, default='brz', help='spectrograph channels to fit')
+@click.option('--ffactor-epochs-file', type=str, default=None, help='path to a fiber flat factors epoch file')
+@click.option('--out-dir', type=str, default=None, help='write <out-dir>/<epoch>/lvm-mfiberflat_gradient-<channel>.fits (e.g. the calibration set the models are for)')
+@click.option('--to-redux', is_flag=True, default=False, help='write into the calibration directories of the --drpver reduction')
+@click.option('--to-calib-dir', is_flag=True, default=False, help='write into the calibration directory in use (lvmdrp.yaml calib_dir, else $LVM_MASTER_DIR)')
+@click.option('--minexp', type=float, default=300.0, help='shortest exposure time used, in seconds')
+@click.option('--dry-run', is_flag=True, default=False, help='fit and report, but write nothing')
+@click.option('--epochs', 'epochs_kind', type=click.Choice(['ffactor', 'calibration']), default='ffactor', help='model epochs: the ffactor epochs (flats with stage-2 factors) or the calibration epochs (twilight flats alone, with drp run --from-frame)')
+@click.option('--calib-epochs-file', type=str, default=None, help='path to a calibration epochs file (with --epochs calibration)')
+@click.option('--shared-from', type=str, default=None, help='directory with lvm-mfiberflat_gradient-<channel>.fits files whose focus and K-mirror terms are held fixed; only the epoch terms are fitted')
+@click.option('--epoch-terms', type=str, default='c0,t1,t2,t3', help='epoch terms to fit: a constant c0 and Legendre drift terms t1-t3 (e.g. c0 for a few nights per epoch)')
+def fit_fiberflat_gradient(drpall, drpver, channels, ffactor_epochs_file, out_dir, to_redux, to_calib_dir, minexp,
+                           dry_run, epochs_kind, calib_epochs_file, shared_from, epoch_terms):
+    """Fit the model of the large-scale flat-field error (sdss/lvmdrp#268)
+
+    The model (spectrograph factors and a plane across the science IFU, as a constant and drift per
+    ffactor epoch plus focus and K-mirror terms) is fitted to the sky-line planes measured in the
+    lvmCFrames of a reduction and written as one lvm-mfiberflat_gradient-<channel>.fits file per epoch.
+    Where they are written has to be given (--out-dir, --to-redux or --to-calib-dir): every reduction
+    with that calibration set applies them.
+    """
+    from lvmdrp import __version__, path
+    from lvmdrp.core.constants import get_masters_dir
+    from lvmdrp.functions.flatgradient import create_flat_models
+
+    ndest = sum([out_dir is not None, to_redux, to_calib_dir])
+    if ndest > 1 or (ndest == 0 and not dry_run):
+        raise click.UsageError('give where the models go: one of --out-dir DIR, --to-redux or --to-calib-dir')
+    if to_calib_dir:
+        from lvmdrp import log
+        log.info(f'writing the models into the calibration directory in use, {get_masters_dir()}')
+    drpver = drpver or __version__
+    if drpall is None:
+        drpall = path.full('lvm_drpall', drpver=drpver).replace('.fits', '.h5')
+    if epochs_kind == 'calibration':
+        epochs = load_epochs_file(epochs_kind='calibration', epochs_path=calib_epochs_file, verbose=False)
+    else:
+        epochs = load_epochs_file(epochs_kind='ffactor', epochs_path=ffactor_epochs_file, verbose=False)
+    if not epochs:
+        raise click.ClickException(f'no {epochs_kind} epochs found')
+    terms = tuple(t.strip() for t in epoch_terms.split(','))
+    bad = [t for t in terms if t not in ('c0', 't1', 't2', 't3')]
+    if bad or 'c0' not in terms:
+        raise click.UsageError(f'--epoch-terms must include c0 and only c0, t1, t2, t3 (got {epoch_terms})')
+    create_flat_models(drpall, sorted(int(e) for e in epochs), channels=channels, drpver=drpver, out_dir=out_dir,
+                       from_sandbox=not to_redux, minexp=minexp, dry_run=dry_run, shared_from=shared_from,
+                       epoch_terms=terms)
+
+
+@cli.command('build-calib-set', short_help='Build a calibration set: links to an existing set, with the masters a reduction rebuilt', context_settings=dict(show_default=True))
+@click.option('--out', 'out_dir', type=str, required=True, help='the calibration set to build or update (e.g. $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_2.0.0dev)')
+@click.option('--from', 'source_dir', type=str, default=None, help='the set to link from; default: $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib')
+@click.option('--masters-from', type=str, default=None, help='version label of the reduction whose masters of each epoch are copied in (drp calibrations long-term, fiberflats -e)')
+@click.option('--flats-from', type=str, default=None, help='like --masters-from, but copies only the stage-1 twilight flats (drp calibrations fiberflats -e)')
+@click.option('-e', '--epoch', type=IntListType(), default=None, help='epochs whose masters are copied; default: all with masters in --masters-from')
+@click.option('--dry-run', is_flag=True, default=False, help='report what would be done, change nothing')
+@click.option('--checksum', is_flag=True, default=False, help='record the MD5 checksum of every file in MANIFEST.csv (reads every file once)')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the set differs from its MANIFEST.csv (something changed underneath it), and record the new state')
+def build_calib_set(out_dir, source_dir, masters_from, flats_from, epoch, dry_run, checksum, accept_changes):
+    """Build or update a calibration set (sdss/lvmdrp#268, #272, #280)
+
+    Every file of the source set gets a symbolic link in the new set, except entries the new set already
+    has (so copies made earlier stay), and the Gaia cache is shared. With --masters-from, the masters that
+    reduction made for each epoch (in redux/<label>/0011XX/11111/<epoch>/calib: bias, traces, wavelength
+    and LSF, twilight flats) are copied in place of their links; kinds it didn't remake stay links, and a
+    kind that lacks some cameras is an error. The source set is never changed, and nothing is written into
+    it (unlike create-tag); each run is recorded in README.txt in the new set. Reductions use the set with
+    drp run --calib-dir, or calib_dir in lvmdrp.yaml. Every build writes MANIFEST.csv (what each link
+    points to, size, time); a later build stops if the set differs from it (drp calibrations
+    check-calib-set), unless --accept-changes.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged, build_calibration_set
+    if masters_from and flats_from:
+        raise click.UsageError('give --masters-from or --flats-from, not both')
+    if epoch and not (masters_from or flats_from):
+        raise click.UsageError('--epoch needs --masters-from (or --flats-from)')
+    try:
+        result = build_calibration_set(out_dir, source_dir=source_dir, masters_from=masters_from,
+                                       flats_from=flats_from, epochs=epoch, dry_run=dry_run,
+                                       checksum=checksum, accept_changes=accept_changes)
+    except CalibrationSetChanged as err:
+        raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                   'give --accept-changes to go ahead') from err
+    except (ValueError, FileNotFoundError) as err:
+        raise click.ClickException(str(err)) from err
+    if result['missing']:
+        raise click.ClickException(f'no masters in {masters_from or flats_from} for epochs {result["missing"]}')
+
+
+@cli.command('check-calib-set', short_help='Check a calibration set against its MANIFEST.csv', context_settings=dict(show_default=True))
+@click.option('--set', 'set_dir', type=str, default=None, help='the calibration set; default: the calibration directory in use (lvmdrp.yaml calib_dir, else $LVM_MASTER_DIR)')
+@click.option('--checksum', is_flag=True, default=False, help='compare checksums too, where the manifest has them (reads every file)')
+def check_calib_set(set_dir, checksum):
+    """Check a calibration set against its manifest (sdss/lvmdrp#280)
+
+    Lists the files that changed (a link pointing elsewhere, a different size or time, or checksum), went
+    missing, or were added since the set was last built with drp calibrations build-calib-set. Exits with
+    an error if anything differs, so that it can guard a reduction script.
+    """
+    from lvmdrp import log
+    from lvmdrp.core.constants import get_masters_dir
+    from lvmdrp.utils.calibset import check_calibration_set
+    set_dir = set_dir or get_masters_dir()
+    diff = check_calibration_set(set_dir, checksum=checksum)
+    if diff is None:
+        raise click.ClickException(f'{set_dir} has no MANIFEST.csv (made by drp calibrations build-calib-set)')
+    for kind, paths in diff.items():
+        for p in paths:
+            log.warning(f'{kind}: {p}')
+    if any(diff.values()):
+        raise click.ClickException(f'{set_dir} differs from its manifest: '
+                                   + ', '.join(f'{len(v)} {k}' for k, v in diff.items() if v))
+    log.info(f'{set_dir} agrees with its manifest')
+
+
 @cli.command('ffactors-experiment', short_help='Run a fiber flat-field factor experiment with given parameters', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='an MJD to reduce')
 @click.option('-l', '--mjd-list', type=IntListType(), help='a list of specific MJDs to reduce')
@@ -659,9 +792,30 @@ def ffactors_experiment(mjd, mjd_list, mjd_range, drpver, channel, b_skyline, r_
 @click.option('--skip-combination', is_flag=True, default=False, help='skip combining calibrations into master frame')
 @click.option('-s', '--skip-done', is_flag=True, default=False, help='flag to skip reduction steps that have already been done')
 @click.option("--dry-run", is_flag=True, default=False, help="Shows useful information about the current setup without actually running reductions")
-@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
-@cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
-def fiberflats(mjd, mjd_list, mjd_range, kind, epochs_file, channels, skip_sequence_selection, skip_combination, skip_done, dry_run):
+@click.option('-e', '--epoch', type=IntListType(), default=None, help='calibration epochs (e.g. 60465,60511): the master twilight flats of each epoch from its twilight nights in the epochs file, with the masters of the calibration directory in use linked into the reduction tree first')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range', 'epoch'])
+@cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range', 'epoch'])
+def fiberflats(mjd, mjd_list, mjd_range, kind, epochs_file, channels, skip_sequence_selection, skip_combination, skip_done, dry_run, epoch):
+
+    if epoch:
+        # stage 1 of whole calibration epochs, with their twilight nights (sdss/lvmdrp#268)
+        from lvmdrp.core.constants import get_masters_dir
+        from lvmdrp.utils.calibset import link_epoch_masters
+        if kind != 'twilight':
+            raise click.UsageError('--epoch is for the twilight flats (-k twilight)')
+        epochs = load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False)
+        unknown = [e for e in epoch if e not in epochs]
+        if unknown:
+            raise click.UsageError(f'not calibration epochs: {unknown}')
+        calib_dir = get_masters_dir()
+        for e in epoch:
+            _, missing = link_epoch_masters(calib_dir, drpver, e, dry_run=dry_run)
+            if missing and not dry_run:
+                raise click.ClickException(f'epoch {e}: {len(missing)} masters missing in {calib_dir}, e.g. {missing[0]}')
+            create_twilight_fiberflats(mjd=e, epochs=epochs, cals_mjd=e, channels=channels,
+                                       skip_sequence_selection=skip_sequence_selection,
+                                       skip_combination=skip_combination, skip_done=skip_done, dry_run=dry_run)
+        return
 
     # parse MJDs
     mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
@@ -1475,6 +1629,9 @@ calibrations.add_command(qa_wavelengths_cli)
 calibrations.add_command(qa_arc_sky_cli)
 calibrations.add_command(fiberflat_corrections)
 calibrations.add_command(ffactors_experiment)
+calibrations.add_command(fit_fiberflat_gradient)
+calibrations.add_command(build_calib_set)
+calibrations.add_command(check_calib_set)
 calibrations.add_command(cluster_calibs)
 calibrations.add_command(build_status)
 calibrations.add_command(create_pixelflats_tag)
