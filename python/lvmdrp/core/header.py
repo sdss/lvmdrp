@@ -2,6 +2,8 @@ from astropy.io import fits as pyfits
 from astropy.table import Table
 import numpy as np
 
+from lvmdrp.utils.convert import dateobs_to_sjd
+
 
 def _first_value(header, keys, default):
     """Returns the value of the first of `keys` that is in the header and not empty
@@ -30,15 +32,43 @@ def _first_value(header, keys, default):
     return default
 
 
+def _frame_sjd(header):
+    """Returns the SJD of a frame: SMJD, else computed from OBSTIME, else MJD, else -1
+
+    The SJD names the night's directory. A frame whose SMJD card is missing or empty
+    gets it from its observation time (OBSTIME), as the metadata do. The header MJD
+    is the last resort: for an exposure taken before 00:00 UT it is one less than
+    the SJD of the night.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header of the frame
+
+    Returns
+    -------
+    int
+        The SJD of the frame, or -1 if it cannot be found
+    """
+    sjd = _first_value(header, ["SMJD"], None)
+    if sjd is not None:
+        return sjd
+    obstime = _first_value(header, ["OBSTIME"], None)
+    if obstime is not None:
+        return int(dateobs_to_sjd(obstime))
+    return _first_value(header, ["MJD"], -1)
+
+
 def individual_frames_table(headers):
     """Returns the FRAMES table listing the individual exposures of a combined product
 
     The table holds the metadata needed to reconstruct the paths of the
     individual frames, one row per exposure. Its MJD column is the SJD of the
     frame (header SMJD), as used in the directory paths, so that exposures taken
-    before the MJD rollover of the night point to the night's directory. The
-    header MJD is used only for frames without SMJD, or whose SMJD card is empty;
-    an empty card of any of the columns counts as missing.
+    before the MJD rollover of the night point to the night's directory. A frame
+    without an SMJD value gets the SJD from its OBSTIME, and only failing that the
+    header MJD (see :func:`_frame_sjd`); an empty card of any of the columns counts
+    as missing.
 
     Parameters
     ----------
@@ -54,7 +84,7 @@ def individual_frames_table(headers):
     for header in headers:
         frames.add_row([
             _first_value(header, ["TILEID"], 11111),
-            _first_value(header, ["SMJD", "MJD"], -1),
+            _frame_sjd(header),
             _first_value(header, ["EXPOSURE"], -1),
             _first_value(header, ["SPEC"], ""),
             _first_value(header, ["CCD"], ""),

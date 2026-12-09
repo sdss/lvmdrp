@@ -112,6 +112,18 @@ def test_frames_table_empty_cards():
     assert individual_frames_table([no_mjd])["MJD"][0] == -1
 
 
+def test_frames_table_sjd_from_obstime():
+    """ without an SMJD value the SJD comes from OBSTIME: an evening exposure (before 00:00 UT) belongs to the
+    next MJD's night, as in bias 13010 of night 60364 (taken after 00:00 UT, so there both agree) """
+    card = fits.Card.fromstring("SMJD    =                      / SJD")
+    evening = fits.Header([card, ("MJD", 60363), ("OBSTIME", "2024-02-23T23:40:00.000"), ("EXPOSURE", 9)])
+    assert individual_frames_table([evening])["MJD"][0] == 60364
+    after = fits.Header([card, ("MJD", 60364), ("OBSTIME", "2024-02-24T00:32:58.745"), ("EXPOSURE", 13010)])
+    assert individual_frames_table([after])["MJD"][0] == 60364
+    given = fits.Header([("SMJD", 60364), ("MJD", 60363), ("OBSTIME", "2024-02-23T23:40:00.000"), ("EXPOSURE", 10)])
+    assert individual_frames_table([given])["MJD"][0] == 60364
+
+
 def test_combine_rss_normalize():
     """ RSS frames at different levels are scaled to a common level before combining """
     data = np.random.default_rng(1).uniform(1, 2, (4, 30)).astype(np.float32)
