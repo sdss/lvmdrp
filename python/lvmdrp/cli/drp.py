@@ -20,7 +20,7 @@ from lvmdrp.core.constants import CAMERAS, CALIBRATION_MAPPINGS, CALIBRATION_TYP
 from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
-from lvmdrp.functions.skyMethod import configureSkyModel_drp
+from lvmdrp.functions.skyMethod import configureSkyModel_drp, SKY_METHODS
 from lvmdrp.utils.metadata import get_frames_metadata, get_master_metadata
 from lvmdrp.utils.cluster import run_cluster, run_cluster_cals
 
@@ -193,12 +193,13 @@ def cli(ctx):
 @click.option('--use-nightly-cals', is_flag=True, default=False, help='Use nightly calibrations from same MJD as science frame(s). This option implies --use-untagged-cals')
 @click.option('--use-untagged-cals', is_flag=True, default=False, help='Use calibrations from the untagged (not sandbox) directory')
 @click.option('--calib-dir', type=str, default=None, help='Calibration directory to use instead of $LVM_MASTER_DIR (same layout); takes precedence over the environment')
+@click.option('--sky-method', type=click.Choice(SKY_METHODS), default=None, help='Sky-subtraction method, instead of the one in lvmdrp.yaml (default farlines_nearcont)')
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 # @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])
 def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range, exp_file, fluxcal_method,
         skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, clean_ancillary, debug_mode, force_run,
-        force_excluded, use_nightly_cals, use_untagged_cals, calib_dir):
+        force_excluded, use_nightly_cals, use_untagged_cals, calib_dir, sky_method):
     """ Run the DRP reduction for a given MJD or range of MJDs
 
     Run the DRP for an MJD or range of MJDs.  Various flags and options are available
@@ -236,7 +237,8 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
             debug_mode=debug_mode,
             force_run=force_run,
             force_excluded=force_excluded,
-            calib_dir=calib_dir)
+            calib_dir=calib_dir,
+            sky_method=sky_method)
 
     requested = parse_expnums(expnum) if expnum else None
     if isinstance(requested, tuple):     # an open range: nothing to check against

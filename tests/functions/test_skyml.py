@@ -1,0 +1,195 @@
+"""The 'skyml' sky method of quick_sky_subtraction (lvmsky, via core/xsky.py).
+
+lvmsky itself is not run: its product is replaced by arrays, so the tests check
+how the SFrame is made from it, the fallback, and the header cards.
+"""
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.table import Table
+
+from lvmdrp.core import xsky
+from lvmdrp.functions import skyMethod
+
+NFIB, NPIX = 4, 6
+TELESCOPES = ['Sci', 'Sci', 'SkyE', 'SkyW']
+
+
+class FakeCFrame:
+    def __init__(self):
+        self._data = np.full((NFIB, NPIX), 10.0)
+        self._error = np.full((NFIB, NPIX), 0.5)
+        self._mask = np.zeros((NFIB, NPIX), dtype=bool)
+        self._mask[0, 0] = True
+        self._header = fits.Header({'SMJD': 60807, 'EXPOSURE': 40650, 'TILE_ID': 1051841})
+        self._slitmap = Table({'fiberid': np.arange(1, NFIB + 1), 'telescope': TELESCOPES})
+        self._wave = np.arange(NPIX, dtype=float)
+        self._lsf = np.ones((NFIB, NPIX))
+        self._fluxcal_std = self._fluxcal_sci = self._fluxcal_mod = None
+
+
+class FakeSkyTable:
+    def writeto(self, *args, **kwargs):
+        pass
+
+
+class Recorder:
+    """Stands in for lvmSFrame: keeps what the SFrame would be made from."""
+    made = None
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self._mask = kwargs['mask'].copy()
+        self._error = kwargs['error']
+        Recorder.made = self
+
+    def writeFitsData(self, filename):
+        pass
+
+
+@pytest.fixture
+def sky_step(monkeypatch, tmp_path):
+    """quick_sky_subtraction with its inputs and outputs replaced."""
+    cframe = FakeCFrame()
+    monkeypatch.setattr(skyMethod.lvmCFrame, 'from_file', lambda *a, **k: cframe)
+    monkeypatch.setattr(skyMethod, 'prep_input_simplesky_mean', lambda *a, **k: FakeSkyTable())
+    monkeypatch.setattr(skyMethod.path, 'full', lambda *a, **k: str(tmp_path / 'lvm-sky.fits'))
+    monkeypatch.setattr(skyMethod, 'lvmSFrame', Recorder)
+    monkeypatch.setattr(skyMethod, 'run_qa', lambda *a, **k: None)
+    calls = []
+
+    def default_sky(hdu, tel, method):
+        calls.append((tel, method))
+        return np.full(NPIX, 3.0), np.full(NPIX, 0.1)
+
+    monkeypatch.setattr(skyMethod, 'create_skysub_spectrum', default_sky)
+    Recorder.made = None
+    return cframe, calls, tmp_path
+
+
+def _fake_lvmsky(monkeypatch, tmp_path):
+    sky = np.arange(NFIB * NPIX, dtype=float).reshape(NFIB, NPIX)
+    sky[:, :] += 1.0
+    ivar = np.full((NFIB, NPIX), 4.0)
+    mask = np.zeros((NFIB, NPIX), dtype=np.uint8)
+    ivar[1, 2], mask[1, 2] = 0.0, 1  # a pixel whose sky lvmsky could not render
+    product = tmp_path / 'lvmSFrame-skyml-00040650.fits'
+    runs = []
+
+    def run(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
+        runs.append((in_cframe, out_product, data_dir, jobs))
+        return product
+
+    monkeypatch.setattr(xsky, 'run_skyml', run)
+    monkeypatch.setattr(xsky, 'read_skyml', lambda p: dict(flux=None, sky=sky, ivar=ivar, mask=mask))
+    return sky, runs
+
+
+def test_default_method_records_method(sky_step):
+    cframe, calls, _ = sky_step
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits')
+    assert {m for _, m in calls} == {'farlines_nearcont'}
+    np.testing.assert_array_equal(Recorder.made.kwargs['data'], cframe._data - 3.0)
+    assert cframe._header['SKYMREQ'] == 'farlines_nearcont'
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert 'SKYFALLB' not in cframe._header
+
+
+def test_skyml_takes_the_sky_of_every_fiber(sky_step, monkeypatch):
+    cframe, calls, tmp_path = sky_step
+    sky, runs = _fake_lvmsky(monkeypatch, tmp_path)
+    data = cframe._data.copy()
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml',
+                                    sky_data_dir=str(tmp_path / 'skydata'), sky_jobs=2)
+    assert calls == []  # the per-telescope sky is not made
+    assert runs[0][1].endswith('lvmSFrame-skyml-00040650.fits') and runs[0][3] == 2
+    made = Recorder.made.kwargs
+    np.testing.assert_array_equal(made['data'], data - sky)
+    np.testing.assert_array_equal(made['sky'], sky)
+    np.testing.assert_array_equal(made['sky_error'], 0.0)
+    assert made['error'][0, 1] == pytest.approx(0.5) and made['error'][1, 2] == 0.0
+    assert made['mask'][0, 0] and made['mask'][1, 2] and made['mask'].sum() == 2
+    assert cframe._header['SKYMETH'] == 'skyml'
+    assert cframe._header['SKYMVER'] == 'skydata'
+    assert cframe._header['SKYMLFIL'] == 'lvmSFrame-skyml-00040650.fits'
+    assert 'LVMSKYCO' in cframe._header and 'SKYFALLB' not in cframe._header
+
+
+def test_skyml_falls_back_without_sky_data(sky_step):
+    cframe, calls, tmp_path = sky_step
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml',
+                                    sky_data_dir=str(tmp_path / 'missing'))
+    assert {m for _, m in calls} == {'farlines_nearcont'}
+    assert cframe._header['SKYMREQ'] == 'skyml'
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert 'no lvmsky data bundle' in cframe._header['SKYFALLB']
+    assert 'LVMSKYCO' not in cframe._header
+
+
+def test_skyml_falls_back_on_wrong_shape(sky_step, monkeypatch):
+    cframe, calls, tmp_path = sky_step
+    _fake_lvmsky(monkeypatch, tmp_path)
+    monkeypatch.setattr(xsky, 'read_skyml', lambda p: dict(sky=np.zeros((2, 2)), ivar=None, mask=None))
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml', sky_data_dir='x')
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert 'shape' in cframe._header['SKYFALLB']
+
+
+def test_unknown_method_is_refused(sky_step):
+    with pytest.raises(ValueError, match='unknown sky method'):
+        skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='mlsky')
+
+
+def test_sky_data_dir(monkeypatch, tmp_path):
+    assert xsky.sky_data_dir(path=str(tmp_path)) == tmp_path.resolve()
+    monkeypatch.setenv('LVM_MASTER_DIR', str(tmp_path))
+    assert xsky.sky_data_dir('drp1.3.2-v2') == tmp_path / 'sky_models' / 'drp1.3.2-v2'
+    with pytest.raises(xsky.XSkyError, match='no sky_model_version'):
+        xsky.sky_data_dir()
+
+
+def test_run_skyml_needs_data_and_model(tmp_path):
+    with pytest.raises(xsky.XSkyError, match='no lvmsky data bundle'):
+        xsky.run_skyml('in.fits', tmp_path / 'out.fits', tmp_path)
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data' / 'bundle_manifest.json').write_text('{}')
+    with pytest.raises(xsky.XSkyError, match='no sky model'):
+        xsky.run_skyml('in.fits', tmp_path / 'out.fits', tmp_path)
+
+
+def test_run_skyml_runs_lvmsky_with_one_thread_per_worker(tmp_path, monkeypatch):
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data' / 'bundle_manifest.json').write_text('{}')
+    (tmp_path / 'model.pt').write_text('')
+    monkeypatch.setattr(xsky.importlib.util, 'find_spec', lambda name: object())
+    monkeypatch.setenv(xsky.SOLAR_ENV, str(tmp_path / 'solar'))
+    out = tmp_path / 'anc' / 'lvmSFrame-skyml-00040650.fits'
+    calls = []
+
+    def fake_run(command, env, cwd, **kwargs):
+        calls.append((command, env, cwd))
+        out.write_text('product')
+        return xsky.subprocess.CompletedProcess(command, 0, stdout='INFO Published\n')
+
+    monkeypatch.setattr(xsky.subprocess, 'run', fake_run)
+    assert xsky.run_skyml('in.fits', out, tmp_path, jobs=3) == out
+    command, env, cwd = calls[0]
+    assert command[1:3] == ['-m', 'skysub.sky_subtraction']
+    assert command[command.index('--jobs') + 1] == '3'
+    assert env['OPENBLAS_NUM_THREADS'] == env['OMP_NUM_THREADS'] == '1'
+    assert env[xsky.DATA_ROOT_ENV] == str(tmp_path / 'data')
+    assert env['PYTHONPATH'].split(xsky.os.pathsep)[0] == str(xsky.LVMSKY_DIR)
+    assert cwd == out.parent
+
+    def failing_run(command, env, cwd, **kwargs):
+        return xsky.subprocess.CompletedProcess(command, 1, stdout='Traceback\nValueError: bad\n')
+
+    monkeypatch.setattr(xsky.subprocess, 'run', failing_run)
+    with pytest.raises(xsky.XSkyError, match='exit 1.*ValueError: bad'):
+        xsky.run_skyml('in.fits', out, tmp_path)
+
+
+def test_lvmsky_source_names_the_copy():
+    source = xsky.lvmsky_source()
+    assert len(source['commit']) == 40
+    assert 'lvmsky' in source['repository']
