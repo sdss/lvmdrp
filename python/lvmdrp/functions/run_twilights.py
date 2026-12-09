@@ -261,16 +261,14 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     -------
     mflat : RSS
         Master fiberflat RSS object.
-    fflats : list[RSS]
-        List of individual fiberflat RSS objects.
-    twilights : list[RSS]
-        List of twilight RSS objects.
-    lvmflats : list[lvmFlat]
-        List of lvmFlat objects created for each twilight exposure.
-    """
 
-    log.info(f"loading {len(in_twilights)} twilights")
-    twilights = [RSS.from_file(in_twilight) for in_twilight in in_twilights]
+    Notes
+    -----
+    To keep the memory low, the twilights are read one at a time, twice (to find the
+    exposed standard fiber, then to make the lvmFlat products), and each lvmFlat is
+    written and released before the next is made. Only the individual fiberflats,
+    which are combined together, are held all at once.
+    """
 
     log.info(f"loading {len(in_fflats)} flat fields")
     fflats = [RSS.from_file(in_fflat) for in_fflat in in_fflats]
@@ -289,7 +287,8 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     select_allstd = fibermap["telescope"] == "Spec"
     # select_nonstd = ~select_allstd
     log.info(f"identifying exposed standard fibers in sequence of {len(fflats)} flat fields:")
-    for twilight, fflat in zip(twilights, fflats):
+    for in_twilight, fflat in zip(in_twilights, fflats):
+        twilight = RSS.from_file(in_twilight)
         expnum = twilight._header["EXPOSURE"]
 
         # get exposed standard fiber ID
@@ -306,6 +305,7 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
         fflat._data[select_nonexposed] = np.nan
         fflat._error[select_nonexposed] = np.nan
         fflat._mask[select_nonexposed] = True
+    del twilight
 
     # TODO: reject outlying flat fields before combining
     log.info(f"combining {len(fflats)} individual flat fields using {comb_method = }")
@@ -346,9 +346,9 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     mflat.writeFitsData(out_mflat, replace_masked=False)
 
     # create lvmFlat objects
-    log.info(f"creating lvmFlat products for {len(twilights)} exposures:")
-    lvmflats = []
-    for i, (fflat, twilight) in enumerate(zip(fflats, twilights)):
+    log.info(f"creating lvmFlat products for {len(in_twilights)} exposures:")
+    for i, (fflat, in_twilight) in enumerate(zip(fflats, in_twilights)):
+        twilight = RSS.from_file(in_twilight)
         # collect parameters for fitting factors in twilights
         cwave, dwave = fflat._header[f"{channel} FIBERFLAT CWAVE"], fflat._header[f"{channel} FIBERFLAT DWAVE"]
         groupby = fflat._header[f"{channel} FIBERFLAT GROUPBY"]
@@ -367,7 +367,6 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
                           superflat=mflat._data, slitmap=twilight._slitmap)
         log.info(f"  writing lvmFlat to {out_lvmflats[i]}")
         lvmflat.writeFitsData(out_lvmflats[i])
-        lvmflats.append(lvmflat)
 
         log.info(f"  resampling exposure {expnum = } to rectified wavelength grid")
         lvmflat_r = lvmflat.rectify_wave(wave_range=SPEC_CHANNELS[channel], wave_disp=0.5)
@@ -386,10 +385,14 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
             ax_twi.set_xlabel("Fiber ID", fontsize="large")
         ax_twi.set_ylabel("Normalized counts")
         ax_twi.set_title(f"{expnum = }", fontsize="large", loc="left")
-        slit(rss=lvmflat_r, cwave=cwave, dwave=dwave, comb_stat=np.nanmean, data=lvmflat_r._data, ax=ax_twi, margins_percent=[0.2,0.5,1.0])
+        # every 20th wavelength column only: the figure keeps each column as a line until it is saved
+        # (all ~4500 columns of all exposures took ~5 GB); alpha raised to keep the cloud's density
+        slit(rss=lvmflat_r, cwave=cwave, dwave=dwave, comb_stat=np.nanmean, data=lvmflat_r._data[:, ::20],
+             data_alpha=0.4, ax=ax_twi, margins_percent=[0.2,0.5,1.0])
+        del twilight, lvmflat, lvmflat_r
     save_fig(fig, out_mflat, to_display=display_plots, figure_path="qa", label="fiberflat_consistency")
 
-    return mflat, fflats, twilights, lvmflats
+    return mflat
 
 def _reference_error(rss, ref_kind, interpolate_invalid=False):
     if isinstance(rss, RSS):
