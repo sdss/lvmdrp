@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing as mp
+import os
 from concurrent.futures import ProcessPoolExecutor
 from functools import cached_property, lru_cache
 from pathlib import Path
@@ -35,7 +36,14 @@ from .rendering import (
 )
 from .settings import Settings
 
-TEMPLATES = Path(__file__).resolve().parents[1] / 'sky_decomp/data'
+# LVMSKY_DATA_ROOT, when set, replaces the data root bundled next to the code
+# (skysub/sky_decomp/data), for a copy of the code without its data, e.g. the copy
+# in lvmdrp, whose data are in the calibration directory.  Read at import.
+TEMPLATES = (
+    Path(os.environ['LVMSKY_DATA_ROOT']).expanduser().resolve()
+    if os.environ.get('LVMSKY_DATA_ROOT')
+    else Path(__file__).resolve().parents[1] / 'sky_decomp/data'
+)
 FIT_KEYS = ('FIT_MODEL', 'FIT_SKY', 'FIT_LINES', 'FIT_SOLAR', 'FIT_CONT', 'FIT_IVAR')
 DIAGNOSTIC_JOBS = 8
 

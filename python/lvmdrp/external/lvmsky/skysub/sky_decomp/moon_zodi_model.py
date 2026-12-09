@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import time
 from typing import Literal
@@ -56,7 +57,14 @@ LCO = EarthLocation.from_geodetic(
     height=2281.0 * u.m,
 )
 
-DEFAULT_DATA_ROOT = Path(__file__).resolve().parent / "data"
+# LVMSKY_DATA_ROOT, when set, replaces the data root bundled next to the code
+# (skysub/sky_decomp/data), for a copy of the code without its data, e.g. the copy
+# in lvmdrp, whose data are in the calibration directory.  Read at import.
+DEFAULT_DATA_ROOT = (
+    Path(os.environ["LVMSKY_DATA_ROOT"]).expanduser().resolve()
+    if os.environ.get("LVMSKY_DATA_ROOT")
+    else Path(__file__).resolve().parent / "data"
+)
 DEFAULT_DATA_DIR = DEFAULT_DATA_ROOT / "moon_zodi"
 MODEL_PARAMETER_NAMES = (
     "moon_rayleigh_intercept",

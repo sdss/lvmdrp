@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from copy import deepcopy
 import re
+import os
 import csv
 import json
 import hashlib
@@ -19,7 +20,14 @@ from .lsf_surface_iterative import LSFSurfaceState, _wave_fingerprint
 from .lsf_spline2d import LSF_SPLINE2D_REPRESENTATION, evaluate_bspline_basis
 from .result_io import STATE_CONFIG_COLUMNS, _text_value
 
-BUNDLED_CALIBRATION = Path(__file__).resolve().parent / "data/lsf"
+# LVMSKY_DATA_ROOT, when set, replaces the data root bundled next to the code
+# (skysub/sky_decomp/data), for a copy of the code without its data, e.g. the copy
+# in lvmdrp, whose data are in the calibration directory.  Read at import.
+BUNDLED_CALIBRATION = (
+    Path(os.environ["LVMSKY_DATA_ROOT"]).expanduser().resolve() / "lsf"
+    if os.environ.get("LVMSKY_DATA_ROOT")
+    else Path(__file__).resolve().parent / "data/lsf"
+)
 
 
 def survey_calibration_manifest(directory=BUNDLED_CALIBRATION):

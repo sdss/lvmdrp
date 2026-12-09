@@ -357,7 +357,9 @@ def _compute_astropy_geometry(meta, meta_upper, kind):
 # ---------------------------------------------------------------------------
 SOLAR_ACTIVITY_FEATURES = {'f107', 'f107_81d', 'kp'}
 SOLAR_ACTIVITY_SOURCE_URL = 'https://kp.gfz.de/app/files/Kp_ap_Ap_SN_F107_since_1932.txt'
-SOLAR_ACTIVITY_CACHE_DIR = Path('solar_activity_cache')
+# LVMSKY_SOLAR_ACTIVITY_DIR, when set, replaces solar_activity_cache/ in the current
+# directory, e.g. for a reduction that may start anywhere.  Read at import.
+SOLAR_ACTIVITY_CACHE_DIR = Path(os.environ.get('LVMSKY_SOLAR_ACTIVITY_DIR') or 'solar_activity_cache')
 SOLAR_ACTIVITY_RAW_PATH = SOLAR_ACTIVITY_CACHE_DIR / 'Kp_ap_Ap_SN_F107_since_1932.txt'
 SOLAR_ACTIVITY_NPZ_PATH = SOLAR_ACTIVITY_CACHE_DIR / 'kp_f107.npz'
 SOLAR_ACTIVITY_MAX_AGE_DAYS = 7
@@ -1857,7 +1859,10 @@ def build_triplet_coef_dataset(
 
 def _infer_base_dir_for_reconstruction():
     _cwd = Path.cwd().resolve()
-    candidates = [Path(__file__).resolve().parents[1] / 'sky_decomp' / 'data',
+    # LVMSKY_DATA_ROOT, when set, is tried first (see sky_decomp.moon_zodi_model)
+    _env_root = os.environ.get('LVMSKY_DATA_ROOT')
+    candidates = [Path(_env_root).expanduser().resolve()] if _env_root else []
+    candidates += [Path(__file__).resolve().parents[1] / 'sky_decomp' / 'data',
                   _cwd / 'skysub' / 'sky_decomp' / 'data',
                   _cwd / 'sky_decomp' / 'data',
                   _cwd.parent / 'skysub' / 'sky_decomp' / 'data',
