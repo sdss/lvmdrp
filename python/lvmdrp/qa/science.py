@@ -251,15 +251,14 @@ class ExposureProducts:
         return lframe, None
 
     def rectified(self, channel):
-        """Sky-interpolated and resampled frame of a channel, as produced by :func:`lvmdrp.main.science_reduction`"""
+        """Frame of a channel with the flux-calibration sky, resampled, as produced by :func:`lvmdrp.main.science_reduction`"""
         def produce():
             frame = self.final(f"Frame-{channel}")
             if frame is None:
                 raise FileNotFoundError(f"no lvmFrame of channel {channel}")
             sframe = self._work(self.anc("s", channel))
             hframe = self._work(self.anc("h", channel))
-            sky_tasks.interpolate_sky(in_frame=frame, out_rss=sframe)
-            sky_tasks.combine_skies(in_rss=sframe, out_rss=sframe, sky_weights=None)
+            sky_tasks.combine_skies(in_rss=frame, out_rss=sframe)
             rss_tasks.resample_wavelength(in_rss=sframe, out_rss=hframe, wave_range=SPEC_CHANNELS[channel], wave_disp=0.5,
                                           convert_to_density=True)
         return self._get("h", channel, produce)

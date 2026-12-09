@@ -41,8 +41,7 @@ Flag                    Steps skipped
 ``-1d``                 fiber extraction
 ``-wc``                 spectrograph stacking, wavelength calibration, fiberflat,
                         thermal shift correction
-``-wr``                 sky fiber interpolation, sky combination, wavelength
-                        resampling
+``-wr``                 flux-calibration sky, wavelength resampling
 ``-fl``                 flux calibration and channel combination
 ``-sk``                 sky subtraction
 ``-da``                 drpall summary update
@@ -144,15 +143,11 @@ performed per spectral channel (b, r, z) before final combination:
 - Refines wavelength calibration using sky emission lines
 - Corrects for thermal drifts since the arc lamp calibration (see :ref:`thermal-shift`)
 
-**Sky Fiber Interpolation** (:func:`~lvmdrp.functions.skyMethod.interpolate_sky`):
+**Flux-Calibration Sky** (:func:`~lvmdrp.functions.skyMethod.combine_skies`):
 
-- Interpolates sky spectra from dedicated sky fibers
-- Prepares sky model for each science fiber
-
-**Sky Combination** (:func:`~lvmdrp.functions.skyMethod.combine_skies`):
-
-- Combines sky measurements from east and west sky telescopes
-- Applies configurable weights to each telescope
+- Computes the sky subtracted from standard and field stars during flux
+  calibration: the median of the science fibers at each wavelength
+- Scales the sky of the standard-star fibers to their own exposure times
 
 **Wavelength Resampling** (:func:`~lvmdrp.functions.rssMethod.resample_wavelength`):
 

@@ -182,7 +182,7 @@ def cli(ctx):
 @click.option('-2d', '--skip-2d', is_flag=True, default=False, help='Skip preprocessing and detrending')
 @click.option('-1d', '--skip-1d', is_flag=True, default=False, help='Skip astrometry, straylight subtraction and extraction')
 @click.option('-wc', '--skip-wavecal', is_flag=True, default=False, help='Skip wavelength calibration and fiber flat fielding')
-@click.option('-wr', '--skip-waveres', is_flag=True, default=False, help='Skip wavelength resampling and sky spline extrapolation')
+@click.option('-wr', '--skip-waveres', is_flag=True, default=False, help='Skip the flux-calibration sky and wavelength resampling')
 @click.option('-fl', '--skip-fluxcal', is_flag=True, default=False, help='Skip flux calibration')
 @click.option('-sk', '--skip-skysub', is_flag=True, default=False, help='Skip sky subtraction')
 @click.option('-da', '--skip-drpall', is_flag=True, default=False, help='Skip create/update drpall summary file')

@@ -6,7 +6,7 @@ from astropy.table import Table
 from astropy.io import fits
 
 from lvmdrp.core.rss import RSS
-from lvmdrp.core.sky import select_sky_fibers, fit_supersky, sky_pars_header
+from lvmdrp.core.sky import select_sky_fibers, sky_pars_header
 
 
 @pytest.fixture
@@ -50,14 +50,6 @@ def test_select_sky_fibers(rss):
     assert sci_wave.shape == (2, 6000)
     assert sci_data.shape == (2, 6000)
 
-
-def test_fit_supersky(rss):
-    sky_wave, sky_data, sky_vars, sky_mask, sci_wave, sci_data = select_sky_fibers(rss, telescope="both")
-    f_data, f_error, f_mask, swave, ssky, svars, smask = fit_supersky(sky_wave, sky_data, sky_vars, sky_mask, sci_wave, sci_data)
-    assert ssky.shape == (2*6000,)
-    assert svars.shape == (2*6000,)
-    assert smask.shape == (2*6000,)
-    assert f_data(swave) == pytest.approx(ssky, rel=1e-5)
 
 def test_sky_pars_header(make_framefits):
 
