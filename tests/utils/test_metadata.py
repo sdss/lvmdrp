@@ -147,3 +147,52 @@ def test_update_summary_file(make_fits, make_framefits):
     row = summary[summary['expnum'] == 9541].iloc[0]
     assert row['ffcorr_z_file'] == 'lvm-mfiberflat_gradient-z.fits' and row['ffcorr_z_modelid'] == '0123456789ab'
     assert (summary[summary['expnum'] != 9541]['ffcorr_z_file'] == 'None').all()
+
+
+def _write_frame(path, ncards=0, gz=True):
+    import numpy as np
+    from astropy.io import fits
+    header = fits.Header()
+    header['IMAGETYP'] = 'bias'
+    header['EXPOSURE'] = 6817
+    for i in range(ncards):
+        header[f'KEY{i}'] = (i, f'card number {i}')
+    fits.PrimaryHDU(data=np.arange(4096, dtype='int16').reshape(64, 64), header=header).writeto(path)
+    return path
+
+
+@pytest.mark.parametrize('ncards', [0, 40, 200])
+def test_read_primary_header_gzip(tmp_path, ncards):
+    """ the header read from the start of a .gz stream equals the one from fits.getheader """
+    from astropy.io import fits
+    from lvmdrp.utils.metadata import read_primary_header
+    path = _write_frame(str(tmp_path / 'sdR-s-b1-00006817.fits.gz'), ncards=ncards)
+    expected = fits.getheader(path, ext=0)
+    header = read_primary_header(path)
+    assert list(header.items()) == list(expected.items())
+    assert header.comments['KEY0' if ncards else 'EXPOSURE'] == expected.comments['KEY0' if ncards else 'EXPOSURE']
+
+
+def test_read_primary_header_uncompressed_and_bad(tmp_path):
+    """ uncompressed files go to fits.getheader; an unreadable .gz raises OSError """
+    from astropy.io import fits
+    from lvmdrp.utils.metadata import read_primary_header
+    path = _write_frame(str(tmp_path / 'sdR-s-b1-00006817.fits'))
+    assert list(read_primary_header(path).items()) == list(fits.getheader(path).items())
+    bad = tmp_path / 'sdR-s-b1-00006818.fits.gz'
+    bad.write_bytes(b'not a gzip file')
+    with pytest.raises(OSError):
+        read_primary_header(str(bad))
+
+
+def test_get_frames_metadata_looks_only_in_the_night(make_fits):
+    """ frames are found in <raw root>/<mjd>/ only, not in a folder of that name deeper down """
+    import os
+    import shutil
+    paths = make_fits(mjd=61299, cameras=['b1'], expnum=6899)
+    deeper = os.path.join(os.getenv('LVM_DATA_S'), 'elsewhere', '61299')
+    os.makedirs(deeper, exist_ok=True)
+    shutil.copy(paths['b1'], os.path.join(deeper, 'sdR-s-b2-00006899.fits.gz'))
+    meta = get_frames_metadata(61299, overwrite=True)
+    assert list(meta['camera']) == ['b1']
+    shutil.rmtree(os.path.join(os.getenv('LVM_DATA_S'), 'elsewhere'))
