@@ -6,6 +6,8 @@ lvmdrp carries an unmodified copy of the parts of the lvmsky repository
 (https://github.com/sdss/lvmsky) that the lvmsky-based sky subtraction needs:
 
     skysub/sky_subtraction/          the sky-subtraction program (without tests/)
+    skysub/sky_subtraction_block/    its variant with the LSF fitted on the sky fibers
+                                     (without tests/)
     skysub/decompose_parallel.py
     skysub/sky_decomp/               (without its data/ and tests/ directories)
     skysub/mlp_predictor/
@@ -41,6 +43,7 @@ import tempfile
 # what is copied, relative to the lvmsky repository root
 MEMBERS = [
     "skysub/sky_subtraction",
+    "skysub/sky_subtraction_block",
     "skysub/decompose_parallel.py",
     "skysub/sky_decomp",
     "skysub/mlp_predictor",
@@ -51,6 +54,7 @@ EXCLUDE_DIRS = {
     "skysub/sky_decomp/data",
     "skysub/sky_decomp/tests",
     "skysub/sky_subtraction/tests",
+    "skysub/sky_subtraction_block/tests",
 }
 EXCLUDE_NAMES = {"__pycache__", ".DS_Store"}
 

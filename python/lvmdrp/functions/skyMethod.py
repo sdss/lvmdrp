@@ -1643,8 +1643,12 @@ def combine_skies(in_rss: str, out_rss, sky_weights: Tuple[float, float] = None)
 #   'farlines_nearcont', 'nearest' -- one sky per telescope from its mean spectrum
 #                                    (``create_skysub_spectrum``)
 #   'skyml'                        -- lvmsky's machine-learning sky subtraction, a sky
-#                                    for every fiber (core/xsky.py)
-SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml')
+#                                    for every fiber (core/xsky.py); the R and Z
+#                                    line-spread function is fitted on each Science fiber
+#   'skyml-block'                  -- the same, with the line-spread function fitted on
+#                                    the sky fibers, per spectrograph
+SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml', 'skyml-block')
+SKYML_METHODS = ('skyml', 'skyml-block')
 FALLBACK_SKY_METHOD = 'farlines_nearcont'
 
 
@@ -1662,21 +1666,22 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
     skymethod : str, optional
         one of ``SKY_METHODS``, by default "farlines_nearcont"
     sky_model_version : str, optional
-        for 'skyml': the sky-data directory ``sky_models/<version>`` in the
+        for 'skyml' and 'skyml-block': the sky-data directory ``sky_models/<version>`` in the
         calibration directory, holding the model and lvmsky's data bundle
     sky_data_dir : str, optional
-        for 'skyml': an explicit sky-data directory, overriding ``sky_model_version``
+        for 'skyml' and 'skyml-block': an explicit sky-data directory, overriding
+        ``sky_model_version``
     sky_jobs : int, optional
-        for 'skyml': number of processes for lvmsky's per-fiber fits, by default 4
+        for 'skyml' and 'skyml-block': number of processes for lvmsky's fits, by default 4
 
-    'skyml' writes lvmsky's own product (``lvmSFrame-skyml-<expnum>.fits``) beside
-    the ancillary sky table and takes the sky of every fiber from it.  If it cannot
-    run (no model or data, no PyTorch, an error in lvmsky), the exposure falls back
-    to "farlines_nearcont"; so does a model whose checksum differs from the one in
-    its directory's ``MANIFEST.yaml``.  The SFrame header records the method requested
-    (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB), and
-    for 'skyml' the lvmsky commit (LVMSKYCO), the sky-data directory (SKYMVER) and the
-    model's checksum (SKYMSHA).
+    'skyml' and 'skyml-block' write lvmsky's own product (``lvmSFrame-skyml-<expnum>.fits``
+    or ``lvmSFrame-skyml-block-<expnum>.fits``) beside the ancillary sky table and take
+    the sky of every fiber from it.  If lvmsky cannot run (no model or data, no PyTorch,
+    an error in lvmsky), the exposure falls back to "farlines_nearcont"; so does a model
+    whose checksum differs from the one in its directory's ``MANIFEST.yaml``.  The SFrame
+    header records the method requested (SKYMREQ), the method used (SKYMETH) and the
+    reason for a fallback (SKYFALLB), and for the lvmsky methods the lvmsky commit
+    (LVMSKYCO), the sky-data directory (SKYMVER) and the model's checksum (SKYMSHA).
     """
     if skymethod not in SKY_METHODS:
         raise ValueError(f"unknown sky method {skymethod!r}; choose from {SKY_METHODS}")
@@ -1697,13 +1702,14 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
     data = cframe._data
     error = cframe._error
     method_used, fallback, cards, skyml = skymethod, None, {}, None
-    if skymethod == 'skyml':
+    if skymethod in SKYML_METHODS:
         from lvmdrp.core import xsky
         try:
             sky_dir = xsky.sky_data_dir(sky_model_version, sky_data_dir)
             model_sha = xsky.model_sha256(sky_dir)
-            product = os.path.join(os.path.dirname(skytable), f'lvmSFrame-skyml-{expnum:08d}.fits')
-            product = xsky.run_skyml(in_cframe, product, sky_dir, jobs=sky_jobs)
+            product = os.path.join(os.path.dirname(skytable),
+                                   xsky.PRODUCT_NAMES[skymethod].format(expnum=expnum))
+            product = xsky.run_skyml(in_cframe, product, sky_dir, jobs=sky_jobs, method=skymethod)
             skyml = xsky.read_skyml(product)
             if skyml['sky'].shape != data.shape:
                 raise xsky.XSkyError(f"lvmsky sky has shape {skyml['sky'].shape}, CFrame {data.shape}")

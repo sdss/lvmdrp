@@ -14,8 +14,9 @@ and the bundle in ``data/``.  lvmsky finds the bundle through
 refreshed weekly) in ``LVMSKY_SOLAR_ACTIVITY_DIR``, by default
 ``~/.cache/lvmsky/solar_activity``.
 
-lvmsky runs as its own command (``python -m skysub.sky_subtraction``) in a
-child process, as lvmsky's command line does it: its fiber-fit workers need
+lvmsky runs as its own command (``python -m skysub.sky_subtraction``, or
+``python -m skysub.sky_subtraction_block`` for the method that fits the line-spread
+function on the sky fibers) in a child process, as lvmsky's command line does it: its fiber-fit workers need
 one native (BLAS/OpenMP) thread each, which can only be set before numpy is
 imported, and numpy is already loaded in the DRP.
 """
@@ -39,6 +40,11 @@ LVMSKY_DIR = pathlib.Path(__file__).resolve().parent.parent / "external" / "lvms
 DATA_ROOT_ENV = "LVMSKY_DATA_ROOT"
 SOLAR_ENV = "LVMSKY_SOLAR_ACTIVITY_DIR"
 DEFAULT_SOLAR_DIR = pathlib.Path.home() / ".cache" / "lvmsky" / "solar_activity"
+
+# lvmsky's sky-subtraction programs, by lvmdrp sky method, and the names of their products
+LVMSKY_MODULES = {"skyml": "skysub.sky_subtraction", "skyml-block": "skysub.sky_subtraction_block"}
+PRODUCT_NAMES = {"skyml": "lvmSFrame-skyml-{expnum:08d}.fits",
+                 "skyml-block": "lvmSFrame-skyml-block-{expnum:08d}.fits"}
 
 
 class XSkyError(Exception):
@@ -123,12 +129,17 @@ def _environment(data_root):
     return env
 
 
-def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
+def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None, method="skyml"):
     """Run lvmsky's sky subtraction on ``in_cframe``, writing its product to ``out_product``.
 
+    ``method`` is "skyml" (lvmsky's ``sky_subtraction``: the R and Z line-spread function
+    fitted on every Science fiber) or "skyml-block" (``sky_subtraction_block``: fitted on
+    the sky fibers, per spectrograph); the product name must be ``PRODUCT_NAMES[method]``.
     An existing ``out_product`` is replaced.  Raises XSkyError when the sky-data
     directory or PyTorch is missing, or when lvmsky fails.
     """
+    if method not in LVMSKY_MODULES:
+        raise ValueError(f"unknown lvmsky method {method!r}; choose from {tuple(LVMSKY_MODULES)}")
     data_dir = pathlib.Path(data_dir)
     data_root, model = data_dir / "data", data_dir / "model.pt"
     if not (data_root / "bundle_manifest.json").is_file():
@@ -141,11 +152,11 @@ def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
     out_product = pathlib.Path(out_product).resolve()
     out_product.parent.mkdir(parents=True, exist_ok=True)
     out_product.unlink(missing_ok=True)  # lvmsky never overwrites
-    command = [sys.executable, "-m", "skysub.sky_subtraction", str(pathlib.Path(in_cframe).resolve()),
+    command = [sys.executable, "-m", LVMSKY_MODULES[method], str(pathlib.Path(in_cframe).resolve()),
                "--ensemble", str(model.resolve()), "--output", str(out_product), "--jobs", str(jobs)]
     if gaia_dir:
         command += ["--gaia-dir", str(gaia_dir)]
-    log.info(f"running lvmsky {lvmsky_source().get('commit', '?')[:8]} sky subtraction "
+    log.info(f"running lvmsky {lvmsky_source().get('commit', '?')[:8]} {LVMSKY_MODULES[method]} "
              f"with {data_dir} on {jobs} processes")
     result = subprocess.run(command, env=_environment(data_root), cwd=out_product.parent,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

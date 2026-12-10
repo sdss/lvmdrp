@@ -76,8 +76,8 @@ def _fake_lvmsky(monkeypatch, tmp_path):
     product = tmp_path / 'lvmSFrame-skyml-00040650.fits'
     runs = []
 
-    def run(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
-        runs.append((in_cframe, out_product, data_dir, jobs))
+    def run(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None, method='skyml'):
+        runs.append((in_cframe, out_product, data_dir, jobs, method))
         return product
 
     monkeypatch.setattr(xsky, 'run_skyml', run)
@@ -115,6 +115,19 @@ def test_skyml_takes_the_sky_of_every_fiber(sky_step, monkeypatch):
     assert cframe._header['SKYMLFIL'] == 'lvmSFrame-skyml-00040650.fits'
     assert cframe._header['SKYMSHA'] == 'ab' * 32
     assert 'LVMSKYCO' in cframe._header and 'SKYFALLB' not in cframe._header
+
+
+def test_skyml_block_runs_lvmsky_block_method(sky_step, monkeypatch):
+    cframe, calls, tmp_path = sky_step
+    sky, runs = _fake_lvmsky(monkeypatch, tmp_path)
+    data = cframe._data.copy()
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml-block',
+                                    sky_data_dir=str(tmp_path / 'skydata'))
+    assert calls == []
+    assert runs[0][1].endswith('lvmSFrame-skyml-block-00040650.fits') and runs[0][4] == 'skyml-block'
+    np.testing.assert_array_equal(Recorder.made.kwargs['data'], data - sky)
+    assert cframe._header['SKYMREQ'] == cframe._header['SKYMETH'] == 'skyml-block'
+    assert 'SKYFALLB' not in cframe._header
 
 
 def test_skyml_falls_back_without_sky_data(sky_step):
@@ -189,6 +202,34 @@ def test_run_skyml_runs_lvmsky_with_one_thread_per_worker(tmp_path, monkeypatch)
     monkeypatch.setattr(xsky.subprocess, 'run', failing_run)
     with pytest.raises(xsky.XSkyError, match='exit 1.*ValueError: bad'):
         xsky.run_skyml('in.fits', out, tmp_path)
+
+
+def test_run_skyml_block_runs_the_block_module(tmp_path, monkeypatch):
+    (tmp_path / 'data').mkdir()
+    (tmp_path / 'data' / 'bundle_manifest.json').write_text('{}')
+    (tmp_path / 'model.pt').write_text('')
+    monkeypatch.setattr(xsky.importlib.util, 'find_spec', lambda name: object())
+    monkeypatch.setenv(xsky.SOLAR_ENV, str(tmp_path / 'solar'))
+    out = tmp_path / xsky.PRODUCT_NAMES['skyml-block'].format(expnum=40650)
+    calls = []
+
+    def fake_run(command, env, cwd, **kwargs):
+        calls.append(command)
+        out.write_text('product')
+        return xsky.subprocess.CompletedProcess(command, 0, stdout='')
+
+    monkeypatch.setattr(xsky.subprocess, 'run', fake_run)
+    assert xsky.run_skyml('in.fits', out, tmp_path, jobs=2, method='skyml-block') == out
+    assert calls[0][1:3] == ['-m', 'skysub.sky_subtraction_block']
+    assert out.name == 'lvmSFrame-skyml-block-00040650.fits'
+    with pytest.raises(ValueError, match='unknown lvmsky method'):
+        xsky.run_skyml('in.fits', out, tmp_path, method='block')
+
+
+def test_lvmsky_copy_has_both_programs():
+    for method, module in xsky.LVMSKY_MODULES.items():
+        assert (xsky.LVMSKY_DIR / module.replace('.', '/') / '__main__.py').is_file(), method
+    assert 'skysub/sky_subtraction_block' in (xsky.LVMSKY_DIR / 'SOURCE').read_text()
 
 
 def test_lvmsky_source_names_the_copy():
