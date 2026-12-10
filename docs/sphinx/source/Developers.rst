@@ -101,3 +101,76 @@ header fixes or epochs-file changes made for them are committed first). lvmcore 
 calibration epochs, exposure excludes and header fixes, which change independently of lvmdrp,
 so the tag names the lvmcore that goes with the release. Use the same name as the lvmdrp tag
 (for example ``1.3.2``).
+
+.. _lvmdrp-yaml:
+
+The Configuration File, lvmdrp.yaml
+-----------------------------------
+
+``python/lvmdrp/etc/lvmdrp.yaml`` is the DRP's configuration file. It is part of the
+repository, so every commit carries its own values: checking out a branch or a tag also
+selects its configuration. It is read once, when ``lvmdrp`` is imported, into
+``lvmdrp.config``.
+
+A personal file can change entries without changing the repository. If
+``$LVMDRP_CONFIG_PATH`` names a file, or ``~/.config/sdss/lvmdrp/lvmdrp.yml`` exists, its
+entries are merged over those of ``lvmdrp.yaml`` (this is how ``sdsstools.get_config``
+works). Use it for settings that belong to one computer, not to the code.
+
+Entries
+^^^^^^^
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 52 30
+
+   * - Entry
+     - Meaning
+     - Read by
+   * - ``calib_dir``
+     - The calibration directory, in place of ``$LVM_MASTER_DIR`` (same layout). A relative
+       path is taken from ``$SAS_BASE_DIR/sdsswork/lvm/``, e.g. ``sandbox/calib_<version>``.
+       Empty (the default): ``$LVM_MASTER_DIR``. See :ref:`calib-dir`.
+     - Every ``drp`` command, when it starts (``--calib-dir`` takes precedence);
+       ``drp get-calibs``, which downloads that directory; ``envcheck``.
+   * - ``drpver``
+     - The version label (``DRPVER``, the directory ``$LVM_SPECTRO_REDUX/<drpver>``), when
+       ``$LVMDRP_VERSION`` is not set. Empty: the code version. See `Versions`_.
+     - ``lvmdrp`` when it is imported, so every use of the DRP.
+   * - ``quick``
+     - Shortens fiber tracing.
+     - ``drp reduce_file``, and the frame-by-frame reduction behind it.
+   * - ``reduction_steps``
+     - Parameters of individual steps (overscan, peak finding, tracing, extraction,
+       wavelength solution, resampling), by step and, where given, by image type.
+     - ``drp reduce_file`` and the frame-by-frame reduction behind it; the science
+       reduction (``drp run``) and the calibration build (``drp calibrations``) set their
+       parameters in the code.
+
+Choosing the calibration directory
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``calib_dir`` is empty by default, so the calibration directory is ``$LVM_MASTER_DIR``
+(``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib`` unless it is set in the shell), and
+``drp get-calibs`` downloads that directory. To work with another calibration set, set
+``$LVM_MASTER_DIR`` in the shell, or give ``--calib-dir`` to each command. Tools that
+use ``sdss_access`` (an ``Access`` or ``Path``) reset ``$LVM_MASTER_DIR`` to
+``sandbox/calib`` for themselves and for every program they start, so a launcher that
+uses ``sdss_access`` should pass ``--calib-dir`` to the ``drp`` commands it runs.
+
+A branch that is tested with one calibration set, by several people or at Utah, can set
+``calib_dir`` (and usually ``drpver``) in a commit of its own, so that checking out the
+branch selects the set, ``drp get-calibs`` downloads it, and the change is easy to see and
+to leave out when the branch is merged. A release can name its set the same way, e.g.
+``calib_dir: sandbox/calib_<version>``, a set that is not changed once its reductions
+start; ``drp calibrations check-calib-set`` compares the set with its ``MANIFEST.csv``.
+Every product records the directory it was reduced with in its ``CALIBDIR`` header card.
+
+Where the calibration directory is applied
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``calib_dir`` is applied by the ``drp`` command line, when a command starts. Python code
+that calls DRP functions directly (a script calling ``run_drp`` or ``science_reduction``)
+reads the calibrations from ``$LVM_MASTER_DIR``; call
+``lvmdrp.core.constants.apply_configured_calib_dir()`` first to use ``calib_dir``, or
+``set_masters_dir(<dir>)`` for another directory.

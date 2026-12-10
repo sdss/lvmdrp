@@ -140,15 +140,31 @@ To download all calibration files for a specific MJD (e.g., 60255):
 
     drp get-calibs -m 60255
 
-This command downloads the files using ``sdss-access`` and places them in ``$LVM_MASTER_DIR``,
-which is defined by the pipeline as ``$LVM_SANDBOX/calib``, mirroring the SAS structure.
-The files will be located at ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``.
+This command downloads the files using ``sdss-access`` into the calibration directory that
+``drp run`` uses: ``--calib-dir`` if given, otherwise ``calib_dir`` in ``lvmdrp.yaml``,
+otherwise ``$LVM_MASTER_DIR`` (see :ref:`calib-dir`). The files come from the same path
+below the SAS root at Utah, so the directory must be inside ``$SAS_BASE_DIR``. By default
+this is ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``. The directory is created if needed.
 
 To download all calibration epochs:
 
 .. code-block:: bash
 
     drp get-calibs
+
+An epoch folder that has been removed at Utah stays in your copy, and the DRP can still
+choose it for later exposures. To compare your copy with Utah without downloading anything:
+
+.. code-block:: bash
+
+    drp get-calibs --check
+
+This lists the epoch folders that are in your copy but no longer at Utah, and those at
+Utah that you do not have yet. ``drp get-calibs --prune`` downloads as usual and then
+removes the epoch folders that are no longer at Utah, after asking for confirmation
+(``--yes`` skips the question). Only epoch folders are removed, never ``pixelmasks/`` or
+``stellar_models/``. ``--check`` and ``--prune`` compare all epochs, so they cannot be
+combined with ``-k``, ``-m`` or ``-c``.
 
 .. note::
 
