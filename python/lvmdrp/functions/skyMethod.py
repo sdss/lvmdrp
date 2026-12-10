@@ -1779,6 +1779,8 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
         cframe._header[key] = value
 
     # write out sky table to ancillary file
+    # the ancillary directory may be missing, e.g. when starting from a cleaned-up reduction
+    os.makedirs(os.path.dirname(skytable), exist_ok=True)
     sky_hdu.writeto(skytable, overwrite=True)
 
     # print("writing lvmSFrame")
