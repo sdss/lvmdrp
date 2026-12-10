@@ -8,9 +8,19 @@ The LVM DRP is based on a collection of routines from `Py3D <https://github.com/
 Prerequisites
 -------------
 
-The DRP is developed and tested on Ubuntu-based systems using **Python 3.10**. We recommend
+.. warning::
+
+   **Upgrading from an earlier version (before 2.0)?** Version 2.0 needs Python 3.12 and
+   NumPy 2. An environment made for an earlier version (Python 3.10) cannot be upgraded in
+   place: create a new environment and install the DRP into it again, following the steps
+   below.
+
+The DRP is developed and tested on Ubuntu-based systems using **Python 3.12**. We recommend
 using a Python environment manager such as Anaconda to maintain a consistent Python version
 and avoid conflicts with the system Python installation.
+
+The installation compiles a small C++ extension (``fast_median``), so a C/C++ compiler is needed:
+the Xcode Command Line Tools on macOS, ``gcc`` (for example from ``build-essential``) on Linux.
 
 We assume you are a member of the `Github SDSS organization <https://github.com/sdss>`_ and
 have an SSH key configured for your Github account. If not, please follow
@@ -63,7 +73,7 @@ Create a new Python environment (optional but strongly recommended):
 
 .. code-block:: bash
 
-    conda create -n lvmdrp python=3.10
+    conda create -n lvmdrp python=3.12
 
 Activate the environment:
 
