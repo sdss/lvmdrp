@@ -20,6 +20,7 @@ one native (BLAS/OpenMP) thread each, which can only be set before numpy is
 imported, and numpy is already loaded in the DRP.
 """
 
+import hashlib
 import importlib.util
 import os
 import pathlib
@@ -27,6 +28,7 @@ import subprocess
 import sys
 
 import numpy as np
+import yaml
 from astropy.io import fits
 
 from lvmdrp import log
@@ -68,6 +70,38 @@ def sky_data_dir(version=None, path=None):
     return pathlib.Path(masters) / "sky_models" / version
 
 
+def model_sha256(data_dir):
+    """Return the SHA-256 of the sky-data directory's ``model.pt``, checked against its
+    ``MANIFEST.yaml``.
+
+    Raises XSkyError if the model is missing or its checksum differs from the one the
+    manifest records (a version directory is never changed); without a manifest the
+    checksum is only logged.
+    """
+    data_dir = pathlib.Path(data_dir)
+    model = data_dir / "model.pt"
+    if not model.is_file():
+        raise XSkyError(f"no sky model {model}")
+    digest = hashlib.sha256()
+    with open(model, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    sha = digest.hexdigest()
+    manifest = data_dir / "MANIFEST.yaml"
+    if not manifest.is_file():
+        log.warning(f"no {manifest}: the model's checksum {sha} cannot be checked")
+        return sha
+    expected = ((yaml.safe_load(manifest.read_text()) or {}).get("model") or {}).get("sha256")
+    # YAML reads a checksum of digits only as a number
+    expected = None if expected is None else str(expected).zfill(64)
+    if expected and expected != sha:
+        raise XSkyError(f"model.pt differs from the checksum MANIFEST.yaml records "
+                        f"({sha[:12]}... vs {expected[:12]}...) in {data_dir}")
+    if not expected:
+        log.warning(f"{manifest} records no model checksum")
+    return sha
+
+
 THREAD_ENV = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",
               "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS")
 
@@ -85,6 +119,7 @@ def _environment(data_root):
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(LVMSKY_DIR), env.get("PYTHONPATH")) if p)
     env.update({name: "1" for name in THREAD_ENV})
     env.setdefault("MPLBACKEND", "Agg")
+    env["NO_COLOR"] = "1"  # plain text in lvmsky's messages and tracebacks
     return env
 
 

@@ -81,6 +81,7 @@ def _fake_lvmsky(monkeypatch, tmp_path):
         return product
 
     monkeypatch.setattr(xsky, 'run_skyml', run)
+    monkeypatch.setattr(xsky, 'model_sha256', lambda data_dir: 'ab' * 32)
     monkeypatch.setattr(xsky, 'read_skyml', lambda p: dict(flux=None, sky=sky, ivar=ivar, mask=mask))
     return sky, runs
 
@@ -112,6 +113,7 @@ def test_skyml_takes_the_sky_of_every_fiber(sky_step, monkeypatch):
     assert cframe._header['SKYMETH'] == 'skyml'
     assert cframe._header['SKYMVER'] == 'skydata'
     assert cframe._header['SKYMLFIL'] == 'lvmSFrame-skyml-00040650.fits'
+    assert cframe._header['SKYMSHA'] == 'ab' * 32
     assert 'LVMSKYCO' in cframe._header and 'SKYFALLB' not in cframe._header
 
 
@@ -122,7 +124,7 @@ def test_skyml_falls_back_without_sky_data(sky_step):
     assert {m for _, m in calls} == {'farlines_nearcont'}
     assert cframe._header['SKYMREQ'] == 'skyml'
     assert cframe._header['SKYMETH'] == 'farlines_nearcont'
-    assert 'no lvmsky data bundle' in cframe._header['SKYFALLB']
+    assert 'no sky model' in cframe._header['SKYFALLB']
     assert 'LVMSKYCO' not in cframe._header
 
 
@@ -193,3 +195,50 @@ def test_lvmsky_source_names_the_copy():
     source = xsky.lvmsky_source()
     assert len(source['commit']) == 40
     assert 'lvmsky' in source['repository']
+
+
+def test_model_sha256_checked_against_manifest(tmp_path):
+    """ the model's checksum is returned, and a model that differs from its manifest is refused """
+    import hashlib
+    with pytest.raises(xsky.XSkyError, match='no sky model'):
+        xsky.model_sha256(tmp_path)
+    (tmp_path / 'model.pt').write_bytes(b'weights')
+    sha = hashlib.sha256(b'weights').hexdigest()
+    assert xsky.model_sha256(tmp_path) == sha  # no manifest: only logged
+    (tmp_path / 'MANIFEST.yaml').write_text(f'version: v1\nmodel:\n  path: model.pt\n  sha256: {sha}\n')
+    assert xsky.model_sha256(tmp_path) == sha
+    (tmp_path / 'model.pt').write_bytes(b'other weights')
+    with pytest.raises(xsky.XSkyError, match='differs from the checksum'):
+        xsky.model_sha256(tmp_path)
+
+
+def test_skyml_falls_back_on_changed_model(sky_step, monkeypatch):
+    """ a model that differs from its manifest makes the exposure fall back, with the reason """
+    cframe, calls, tmp_path = sky_step
+    sky_dir = tmp_path / 'skydata'
+    sky_dir.mkdir()
+    (sky_dir / 'model.pt').write_bytes(b'changed')
+    (sky_dir / 'MANIFEST.yaml').write_text('model:\n  sha256: ' + '0' * 64 + '\n')
+    monkeypatch.setattr(xsky, 'run_skyml', lambda *a, **k: pytest.fail('lvmsky run with a changed model'))
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml', sky_data_dir=str(sky_dir))
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert 'model.pt differs from the checksum' in cframe._header['SKYFALLB']
+
+
+
+def test_skyml_fallback_reason_fits_in_the_header(sky_step, monkeypatch):
+    """ a failure message with colour codes and non-ASCII characters still gives a valid header card """
+    from astropy.io import fits
+    cframe, calls, tmp_path = sky_step
+    monkeypatch.setattr(xsky, 'model_sha256', lambda data_dir: 'ab' * 32)
+
+    def failing(*args, **kwargs):
+        raise xsky.XSkyError('lvmsky failed (exit 1): \x1b[37m   \x1b[39;49;00m^^^^ No such file → lsf')
+
+    monkeypatch.setattr(xsky, 'run_skyml', failing)
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml', sky_data_dir=str(tmp_path))
+    reason = cframe._header['SKYFALLB']
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert reason.startswith('XSkyError: lvmsky failed (exit 1): ^^^^ No such file')
+    assert '\x1b' not in reason
+    fits.Card('SKYFALLB', reason).verify('exception')

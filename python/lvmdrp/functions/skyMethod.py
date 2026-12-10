@@ -1672,8 +1672,11 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
     'skyml' writes lvmsky's own product (``lvmSFrame-skyml-<expnum>.fits``) beside
     the ancillary sky table and takes the sky of every fiber from it.  If it cannot
     run (no model or data, no PyTorch, an error in lvmsky), the exposure falls back
-    to "farlines_nearcont".  The SFrame header records the method requested
-    (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB).
+    to "farlines_nearcont"; so does a model whose checksum differs from the one in
+    its directory's ``MANIFEST.yaml``.  The SFrame header records the method requested
+    (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB), and
+    for 'skyml' the lvmsky commit (LVMSKYCO), the sky-data directory (SKYMVER) and the
+    model's checksum (SKYMSHA).
     """
     if skymethod not in SKY_METHODS:
         raise ValueError(f"unknown sky method {skymethod!r}; choose from {SKY_METHODS}")
@@ -1698,6 +1701,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
         from lvmdrp.core import xsky
         try:
             sky_dir = xsky.sky_data_dir(sky_model_version, sky_data_dir)
+            model_sha = xsky.model_sha256(sky_dir)
             product = os.path.join(os.path.dirname(skytable), f'lvmSFrame-skyml-{expnum:08d}.fits')
             product = xsky.run_skyml(in_cframe, product, sky_dir, jobs=sky_jobs)
             skyml = xsky.read_skyml(product)
@@ -1706,6 +1710,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
             cards = {
                 'LVMSKYCO': (xsky.lvmsky_source().get('commit', '')[:8], 'lvmsky commit used'),
                 'SKYMVER': (sky_dir.name, 'sky-data directory used'),
+                'SKYMSHA': (model_sha, 'SHA-256 of the sky model (model.pt)'),
                 'SKYMLFIL': (os.path.basename(product), 'lvmsky product (ancillary)'),
             }
         except Exception as e:
@@ -1759,7 +1764,11 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
     cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
     cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
     if fallback:
-        cframe._header['SKYFALLB'] = (fallback[:68], 'reason the requested sky method fell back')
+        # a header value holds printable ASCII only (lvmsky's messages carry colour codes)
+        reason = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', fallback)
+        reason = ''.join(c if ' ' <= c <= '~' else ' ' for c in reason)
+        reason = ' '.join(reason.split())
+        cframe._header['SKYFALLB'] = (reason[:68], 'reason the requested sky method fell back')
     for key, value in cards.items():
         cframe._header[key] = value
 
