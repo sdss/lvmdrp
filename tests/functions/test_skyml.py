@@ -86,14 +86,38 @@ def _fake_lvmsky(monkeypatch, tmp_path):
     return sky, runs
 
 
-def test_default_method_records_method(sky_step):
+def test_per_telescope_method_records_method(sky_step):
     cframe, calls, _ = sky_step
-    skyMethod.quick_sky_subtraction('in.fits', 'out.fits')
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='farlines_nearcont')
     assert {m for _, m in calls} == {'farlines_nearcont'}
     np.testing.assert_array_equal(Recorder.made.kwargs['data'], cframe._data - 3.0)
     assert cframe._header['SKYMREQ'] == 'farlines_nearcont'
     assert cframe._header['SKYMETH'] == 'farlines_nearcont'
     assert 'SKYFALLB' not in cframe._header
+
+
+def test_default_method_is_skyml_block(sky_step, monkeypatch):
+    cframe, calls, tmp_path = sky_step
+    sky, runs = _fake_lvmsky(monkeypatch, tmp_path)
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', sky_data_dir=str(tmp_path / 'skydata'))
+    assert calls == [] and runs[0][4] == 'skyml-block'
+    assert cframe._header['SKYMREQ'] == cframe._header['SKYMETH'] == 'skyml-block'
+
+
+def test_default_falls_back_without_a_model_version(sky_step):
+    cframe, calls, _ = sky_step
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits')
+    assert {m for _, m in calls} == {'farlines_nearcont'}
+    assert cframe._header['SKYMREQ'] == 'skyml-block'
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert 'sky_model_version' in cframe._header['SKYFALLB']
+
+
+def test_config_default_matches_the_code():
+    from lvmdrp import config
+    settings = config['reduction_steps']['science_reduction']
+    assert settings['skymethod'] == skyMethod.DEFAULT_SKY_METHOD
+    assert settings['sky_model_version']
 
 
 def test_skyml_takes_the_sky_of_every_fiber(sky_step, monkeypatch):

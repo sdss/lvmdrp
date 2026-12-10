@@ -1539,7 +1539,7 @@ def science_reduction(expnum: int,
                       skip_drpall: bool = False,
                       debug_mode: bool = False,
                       force_run: bool = False,
-                      skymethod: str = 'farlines_nearcont',
+                      skymethod: str = 'skyml-block',
                       sky_model_version: str = None,
                       sky_data_dir: str = None,
                       sky_jobs: int = 4) -> bool:

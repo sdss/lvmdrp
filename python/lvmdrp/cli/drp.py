@@ -193,7 +193,7 @@ def cli(ctx):
 @click.option('--use-nightly-cals', is_flag=True, default=False, help='Use nightly calibrations from same MJD as science frame(s). This option implies --use-untagged-cals')
 @click.option('--use-untagged-cals', is_flag=True, default=False, help='Use calibrations from the untagged (not sandbox) directory')
 @click.option('--calib-dir', type=str, default=None, help='Calibration directory to use instead of $LVM_MASTER_DIR (same layout); takes precedence over the environment')
-@click.option('--sky-method', type=click.Choice(SKY_METHODS), default=None, help='Sky-subtraction method, instead of the one in lvmdrp.yaml (default farlines_nearcont)')
+@click.option('--sky-method', type=click.Choice(SKY_METHODS), default=None, help='Sky-subtraction method, instead of the one in lvmdrp.yaml (skyml-block unless changed there)')
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 # @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])

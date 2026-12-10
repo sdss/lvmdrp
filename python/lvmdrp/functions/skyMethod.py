@@ -1640,6 +1640,7 @@ def combine_skies(in_rss: str, out_rss, sky_weights: Tuple[float, float] = None)
 
 # Sky-subtraction methods selectable with ``skymethod`` (``drp run --sky-method``
 # or ``reduction_steps.science_reduction.skymethod`` in lvmdrp.yaml):
+#   'skyml-block' is the default; an exposure it cannot handle falls back to 'farlines_nearcont'
 #   'farlines_nearcont', 'nearest' -- one sky per telescope from its mean spectrum
 #                                    (``create_skysub_spectrum``)
 #   'skyml'                        -- lvmsky's machine-learning sky subtraction, a sky
@@ -1649,10 +1650,11 @@ def combine_skies(in_rss: str, out_rss, sky_weights: Tuple[float, float] = None)
 #                                    the sky fibers, per spectrograph
 SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml', 'skyml-block')
 SKYML_METHODS = ('skyml', 'skyml-block')
+DEFAULT_SKY_METHOD = 'skyml-block'
 FALLBACK_SKY_METHOD = 'farlines_nearcont'
 
 
-def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_nearcont',
+def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_METHOD,
                           sky_model_version: str = None, sky_data_dir: str = None,
                           sky_jobs: int = 4):
     """ main sky subtraction routine
@@ -1664,7 +1666,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
     out_sframe : str
         output SFrame file
     skymethod : str, optional
-        one of ``SKY_METHODS``, by default "farlines_nearcont"
+        one of ``SKY_METHODS``, by default "skyml-block"
     sky_model_version : str, optional
         for 'skyml' and 'skyml-block': the sky-data directory ``sky_models/<version>`` in the
         calibration directory, holding the model and lvmsky's data bundle

@@ -211,6 +211,7 @@ them, so the choice only changes which one is applied.
 
 - Subtracts the interpolated sky model from science fibers
 - Produces the final sky-subtracted frame (SFrame)
+- The method that builds the sky is chosen for each reduction: see :doc:`SkyMethods`
 
 .. _summary-generation:
 
