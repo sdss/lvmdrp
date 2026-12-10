@@ -32,6 +32,8 @@ from lvmdrp.functions.run_calseq import (
     detrend_calibrations,
     reduce_nightly_sequence,
     reduce_longterm_sequence,
+    longterm_frame_selection,
+    frame_selection_summary,
     fix_raw_pixel_shifts,
     create_calibfib_hdrfix,
     create_imagetyp_hdrfix,
@@ -438,6 +440,91 @@ def longterm(mjd, mjd_list, mjd_range, from_epochs, epochs_file,
             remeasure_arcs=remeasure_arcs,
             keep_ancillary=keep_ancillary,
             dry_run=dry_run)
+
+
+@cli.command('selection-summary', short_help='Summarize the frames the long-term build would choose for each epoch', context_settings=dict(show_default=True))
+@click.option('-m', '--mjd', type=int, help='an epoch MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of epoch MJDs')
+@click.option('-r', '--mjd-range', type=str, help='a range of epoch MJDs')
+@click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file. Defaults to the one in lvmcore")
+@click.option('--with-dome/--skip-dome', default=False, help='include the dome fiberflats')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-selection.txt', help='Summary file; the frames chosen go into a CSV file of the same name')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
+def selection_summary(mjd, mjd_list, mjd_range, epochs_file, with_dome, output):
+    """Summarize the frames the long-term build would choose, epoch by epoch, without reducing anything.
+
+    Each step of the build is run as a dry run, so the selection is exactly that of the build. One line
+    per epoch gives the number of exposures of each calibration type; epochs to look at are listed below:
+    a step that found no frames or failed, fewer than nine cameras, unusually few exposures, or a type
+    with an implausible number of nights in the epochs file (e.g. a mistyped range). Without -m, -l or
+    -r, all the epochs of the epochs file. The metadata of the nights are read as the build reads them
+    (and extracted from the raw frames where missing).
+    """
+    import pandas as pd
+    epochs = load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False) or {}
+    mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
+    if mjds is None:
+        mjds = sorted(epochs)
+    elif not isinstance(mjds, (list, tuple)):
+        mjds = [mjds]
+    only_cals = {"bias", "trace", "wave", "twilight"} | ({"dome"} if with_dome else set())
+    tables, problems = [], []
+    for epoch in mjds:
+        table, found = longterm_frame_selection(epoch, epochs=epochs, only_cals=only_cals)
+        tables.append(table)
+        problems += found
+    tables = [t for t in tables if len(t)]
+    table = pd.concat(tables, ignore_index=True) if tables else pd.DataFrame(columns=["epoch", "calib"])
+    summary = frame_selection_summary(table, problems)
+    with open(output, 'w') as f:
+        f.write(summary)
+    frames_path = os.path.splitext(output)[0] + '.csv'
+    table.to_csv(frames_path, index=False)
+    click.echo(summary)
+    click.echo(f'written to {output}; frames chosen in {frames_path}')
+
+
+@cli.command('build-status', short_help='Which epoch builds finished, failed or are still to run', context_settings=dict(show_default=True))
+@click.option('-m', '--mjd', type=int, help='an epoch MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of epoch MJDs')
+@click.option('-r', '--mjd-range', type=str, help='a range of epoch MJDs')
+@click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file. Defaults to the one in lvmcore")
+@click.option('-d', '--drpver', type=str, default=None, help='version label of the builds; by default the current one')
+@click.option('--ended', is_flag=True, default=False, help='the batch run has ended: builds with no end line were killed and are run again')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-status.txt', help='summary file; the epochs to run again go into <output>-rerun.txt')
+@cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
+def build_status(mjd, mjd_list, mjd_range, epochs_file, drpver, ended, output):
+    """Report, epoch by epoch, how the latest long-term build ended, and list the epochs to run again.
+
+    Read from the files each build leaves: its PROGRESS file (steps started and done, how the run
+    ended), the summary beside its log (whether the frame table is complete, what happened to the
+    ancillary files) and its masters. Outcomes: finished; check (all steps done, frame table not
+    complete); failed (stopped in a step); no end (still running, or killed); not started; unknown
+    (no PROGRESS file). Failed and not-started epochs, and with --ended those with no end line, are
+    written to <output>-rerun.txt, one per line, with the command to run them again. Without -m, -l
+    or -r, all the epochs of the epochs file.
+    """
+    from lvmdrp import __version__
+    from lvmdrp.qa.calibrations import build_status_summary, epoch_build_status
+    drpver = drpver or __version__
+    mjds = parse_mjds(mjd=mjd or mjd_list or mjd_range or None)
+    if mjds is None:
+        mjds = sorted(load_epochs_file(epochs_kind="calibration", epochs_path=epochs_file, verbose=False) or {})
+    elif not isinstance(mjds, (list, tuple)):
+        mjds = [mjds]
+    statuses = [epoch_build_status(epoch, drpver) for epoch in mjds]
+    summary, rerun = build_status_summary(statuses, ended=ended, drpver=drpver)
+    with open(output, 'w') as f:
+        f.write(summary)
+    rerun_path = os.path.splitext(output)[0] + '-rerun.txt'
+    with open(rerun_path, 'w') as f:
+        f.write(''.join(f'{epoch}\n' for epoch in rerun))
+    click.echo(summary)
+    if rerun:
+        click.echo('to run them again (--skip-done keeps the masters already made):\n'
+                   f'   drp calibrations cluster --routine long-term {" ".join(f"-l {e}" for e in rerun)} '
+                   '--drp-options="--skip-done"')
+    click.echo(f'written to {output}; epochs to run again in {rerun_path}')
 
 
 @cli.command('nightly', short_help='Run nightly calibrations', context_settings=dict(show_default=True))
@@ -1447,8 +1534,9 @@ def qaqual_bad_hdrfix(mjd, mjd_list, mjd_range, expnum, expnum_list, expnum_rang
 @click.option('--np', 'nproc', type=int, default=30, help='with --local: the number of jobs running at once')
 @click.option('--log-dir', type=str, default='logs', help='directory for one log per job and summary.txt (one line per job); with Slurm also the job scripts')
 @click.option('--stagger', type=float, default=20.0, help='with --local: seconds between the starts of the first --np jobs')
+@click.option('--skip-metadata', is_flag=True, default=False, help="long-term: don't regenerate the metadata of the epochs' nights before the jobs start")
 def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes, ppn, walltime, mem, alloc, submit, verbose, drp_options,
-                   dry_run, local, nproc, log_dir, stagger):
+                   dry_run, local, nproc, log_dir, stagger, skip_metadata):
     """ Run a calibration routine for several MJDs (or all calibration epochs): through Slurm, or locally with --local
 
     One job per MJD (drp calibrations <routine> -m <mjd>), each with its log in --log-dir. Through
@@ -1457,6 +1545,7 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
     """
 
     mjds = parse_mjds(mjd=mjd_list or mjd_range or None)
+    epochs = {}
     # if no MJD, get fiducial calibration epochs
     if from_epochs or mjds is None:
         epochs = load_epochs_file(
@@ -1466,9 +1555,13 @@ def cluster_calibs(mjd_list, mjd_range, from_epochs, epochs_file, routine, nodes
             verbose=verbose)
         mjds = sorted(list(epochs.keys()))
 
+    # the nights whose metadata are regenerated first: those the jobs read (the epochs file
+    # only with --from-epochs, as the jobs)
     code = run_cluster_cals(mjds, from_epochs=from_epochs, nodes=nodes, ppn=ppn, walltime=walltime, alloc=alloc,
                             submit=submit, routine=routine, drp_options=drp_options, dry_run=dry_run,
-                            local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem)
+                            local=local, np=nproc, log_dir=log_dir, stagger=stagger, mem=mem,
+                            epochs=epochs if from_epochs else {}, metadata=not skip_metadata,
+                            epochs_file=epochs_file)
     sys.exit(code)
 
 
@@ -1484,6 +1577,7 @@ calibrations.add_command(qaqual_bad_hdrfix)
 calibrations.add_command(detect_shifts)
 calibrations.add_command(detrend)
 calibrations.add_command(longterm)
+calibrations.add_command(selection_summary)
 calibrations.add_command(nightly)
 calibrations.add_command(fiberflats)
 calibrations.add_command(pixelflats)
@@ -1539,6 +1633,7 @@ calibrations.add_command(fit_fiberflat_gradient)
 calibrations.add_command(build_calib_set)
 calibrations.add_command(check_calib_set)
 calibrations.add_command(cluster_calibs)
+calibrations.add_command(build_status)
 calibrations.add_command(create_pixelflats_tag)
 calibrations.add_command(create_longterm_tag)
 cli.add_command(calibrations)

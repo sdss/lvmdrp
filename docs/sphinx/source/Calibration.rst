@@ -354,6 +354,12 @@ nights default to the ``-m`` date::
     # Check the epochs file
     drp calibrations validate-epochs
 
+    # Summarize the frames the build would choose for every epoch (one line per epoch)
+    drp calibrations selection-summary
+
+    # After a batch run: which epoch builds finished, failed or are still to run
+    drp calibrations build-status --ended
+
     # List the exposures each master of an epoch will use, then make them
     drp calibrations long-term -m <epoch> --from-epochs --dry-run
     drp calibrations long-term -m <epoch> --from-epochs
@@ -366,6 +372,28 @@ nights default to the ``-m`` date::
 
     # Nightly calibrations
     drp calibrations nightly -m <mjd>
+
+``selection-summary`` runs each step of the build as a dry run for every epoch of the epochs
+file (or those given with ``-m``, ``-l`` or ``-r``), so its selection is exactly the build's,
+and writes one line per epoch with the number of bias, trace, arc and twilight exposures
+(``lvm-calibrations-selection.txt``; the frames themselves go into the CSV file of the same
+name). Below it are listed the epochs to look at before a run: a step that found no frames or
+failed, fewer than nine cameras, fewer than half the usual number of exposures, or a
+calibration type with an implausible number of nights in the epochs file (more than 40, e.g. a
+mistyped range such as ``61277-612780``, which is not selected). It reads the nights'
+metadata as the build does, extracting them from the raw frames where missing, so it needs the
+raw data and is best run where the build runs.
+
+``build-status`` reports how the latest build of each epoch ended, from the files the build
+leaves: its PROGRESS file (beside the log), the summary of the epoch and its masters. Outcomes
+are *finished*; *check* (all steps done, but no summary or the frame table is not complete);
+*failed* (stopped in a step, with the error); *no end* (still running, or killed, e.g. by Slurm
+at its time or memory limit); *not started*; and *unknown* (a log without PROGRESS lines).
+It writes ``lvm-calibrations-status.txt`` and the epochs to run again, one per line, in
+``lvm-calibrations-status-rerun.txt``: failed and not-started epochs, and with ``--ended``
+(the batch has ended) also those with no end line. It also prints the command to run them
+again with ``drp calibrations cluster`` and ``--skip-done``, so that the masters already made are
+kept. ``-d`` gives the version label (by default the current one).
 
 Each step uses the masters before it (bias, traces, wavelength/LSF, twilight
 fiberflats), so redoing one means redoing the ones after it. ``--skip-done``
@@ -417,7 +445,13 @@ current machine with ``--local`` (see :doc:`RunningAtUtah` and Batch Runs in :do
     drp calibrations cluster --routine long-term --from-epochs -r <first>-<last> --local --np 4
 
 Each job has its log in ``--log-dir``, with one line per job in ``summary.txt``; no drpall is
-made. A local run exits with 1 if any job failed.
+made. A local run exits with 1 if any job failed. Before the jobs start, the metadata of every
+night the epochs read (all calibration types, from the epochs file with ``--from-epochs``) are
+regenerated, one night at a time, so that jobs sharing a night do not all build its metadata at
+once; ``--skip-metadata`` leaves this out. ``--epochs-file`` is passed on to every long-term
+job, so the jobs use the same epochs file as the batch (without it, the default one in
+lvmcore). ``drp calibrations build-status`` then tells which epochs finished, failed or are
+still to run (see above).
 
 The calibrations have their own QA commands (``drp calibrations qa-wavelengths``,
 ``qa-arc-sky``, ``qa-twilights``, ``qa-domes``, ``qa-fiberflats``,
