@@ -97,7 +97,7 @@ def science_jobs(mjds: list = None, expnums: Union[int, str, list] = None,
 
 
 def calibration_jobs(mjds: list, routine: str = 'long-term', from_epochs: bool = False,
-                     drp_options: str = '') -> List[Tuple[str, str]]:
+                     drp_options: str = '', epochs_file: str = None) -> List[Tuple[str, str]]:
     """Builds the ``drp calibrations <routine>`` commands of a batch calibration run, one per MJD
 
     Parameters
@@ -110,6 +110,10 @@ def calibration_jobs(mjds: list, routine: str = 'long-term', from_epochs: bool =
         add --from-epochs (only for the routines that take it, see ``FROM_EPOCHS_ROUTINES``)
     drp_options : str, optional
         options passed to every command
+    epochs_file : str, optional
+        epochs file passed to every command (``--epochs-file``, as an absolute path), for the
+        routines that take it (``FROM_EPOCHS_ROUTINES``); otherwise each job reads the default
+        epochs file of lvmcore
 
     Returns
     -------
@@ -120,6 +124,10 @@ def calibration_jobs(mjds: list, routine: str = 'long-term', from_epochs: bool =
     flag = ' --from-epochs' if from_epochs and routine in FROM_EPOCHS_ROUTINES else ''
     if from_epochs and not flag:
         log.warning(f"drp calibrations {routine} has no --from-epochs option; the MJDs are passed with -m")
+    if epochs_file and routine in FROM_EPOCHS_ROUTINES:
+        flag += f' --epochs-file {os.path.abspath(epochs_file)}'
+    elif epochs_file:
+        log.warning(f"drp calibrations {routine} is not given --epochs-file; it reads its own epochs")
     jobs = []
     for mjd in mjds:
         command = f"umask 002 && drp calibrations {routine}{flag} -m {mjd} {drp_options}".strip()
@@ -149,6 +157,27 @@ def regenerate_metadata(mjds: list) -> None:
     for mjd in mjds:
         log.info(f"regenerating the metadata of MJD {mjd}")
         get_frames_metadata(mjd=int(mjd), overwrite=True)
+
+
+def calibration_nights(mjds: list, epochs: dict = None, max_nights: int = None) -> list:
+    """Returns the sorted nights a long-term build of each epoch reads, from the epochs file
+
+    As the build: an epoch not in `epochs` has its own MJD as its only night. A calibration type
+    with more than `max_nights` nights (a mistyped range) is left out, as the build's frame
+    selection does (``run_calseq.MAX_EPOCH_NIGHTS``).
+    """
+    from lvmdrp.functions.run_calseq import MAX_EPOCH_NIGHTS
+    from lvmdrp.qa.calibrations import epoch_nights
+    max_nights = MAX_EPOCH_NIGHTS if max_nights is None else max_nights
+    nights = set()
+    for mjd in mjds:
+        for flavor, flavor_nights in epoch_nights(int(mjd), epochs or {}).items():
+            if len(flavor_nights) > max_nights:
+                log.warning(f"epoch {mjd}: {flavor} has {len(flavor_nights)} nights in the epochs file, "
+                            f"more than {max_nights}; their metadata are not regenerated")
+                continue
+            nights.update(flavor_nights)
+    return sorted(nights)
 
 
 def slurm_available() -> bool:
@@ -498,10 +527,14 @@ def run_cluster(mjds: list = None, expnums: Union[list, str] = None, nodes: int 
 def run_cluster_cals(mjds: list = None, from_epochs: bool = True, nodes: int = 2, ppn: int = 64, walltime: str = '24:00:00',
                      alloc: str = 'sdss-np', submit: bool = True, routine: str = "long-term", drp_options: str = None,
                      dry_run: bool = False, local: bool = False, np: int = 30, log_dir: str = 'logs',
-                     stagger: float = 20.0, mem: str = '16G') -> int:
+                     stagger: float = 20.0, mem: str = '16G', epochs: dict = None, metadata: bool = True,
+                     epochs_file: str = None) -> int:
     """ Batch run of a calibration routine, one job per MJD, through Slurm or locally
 
-    See :func:`run_cluster` for the Slurm and local options; no drpall is made.
+    See :func:`run_cluster` for the Slurm and local options; no drpall is made. For long-term
+    builds, the metadata of every night the epochs read (:func:`calibration_nights`, from `epochs`)
+    are regenerated first, one night at a time, so that jobs reading the same night don't all
+    build its metadata at once (sdss/lvmdrp#235).
 
     Returns
     -------
@@ -509,19 +542,28 @@ def run_cluster_cals(mjds: list = None, from_epochs: bool = True, nodes: int = 2
         0 once submitted, or when every local job ended with exit 0; 1 otherwise
     """
     mjds = _mjd_list(mjds)
-    jobs = calibration_jobs(mjds, routine=routine, from_epochs=from_epochs, drp_options=drp_options)
+    jobs = calibration_jobs(mjds, routine=routine, from_epochs=from_epochs, drp_options=drp_options,
+                            epochs_file=epochs_file)
     if not jobs:
         log.error("no jobs to run")
         return 1
     max_running = nodes * ppn
     mode = (f"locally, {np} at a time" if local
             else f"through Slurm ({alloc}, at most {max_running} at a time, {walltime} and {mem} each)")
+    nights = calibration_nights(mjds, epochs=epochs) if routine == 'long-term' and metadata else []
 
     if dry_run:
         log.info(f"would run {len(jobs)} calibration jobs {mode}:")
         for _, command in jobs:
             log.info(f"   {command}")
+        if nights:
+            log.info(f"after regenerating the metadata of {len(nights)} nights: {nights}")
         return 0
+
+    if not local and not slurm_available():
+        log.error('sbatch not found: Slurm is not available here (use --local to run on this machine)')
+        return 1
+    regenerate_metadata(nights)
 
     if not local:
         return 0 if submit_slurm(jobs, log_dir=log_dir, label='lvm_cals', alloc=alloc, walltime=walltime, mem=mem,

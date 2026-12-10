@@ -830,7 +830,7 @@ def plot_flatfield_validation(fframe, cwaves, dwave=8, coadd_method="average", l
         if coadd_method == "average":
             z, y, y = fframe.coadd_flux(cwave=cwaves[i], dwave=dwave, comb_stat=bn.nanmean, return_xy=True)
         elif coadd_method == "integrate":
-            z, y, y = fframe.coadd_flux(cwave=cwaves[i], dwave=dwave, comb_stat=lambda a, axis: np.trapz(np.nan_to_num(a, nan=0), fframe._wave, axis=axis), return_xy=True)
+            z, y, y = fframe.coadd_flux(cwave=cwaves[i], dwave=dwave, comb_stat=lambda a, axis: np.trapezoid(np.nan_to_num(a, nan=0), fframe._wave, axis=axis), return_xy=True)
         elif coadd_method == "fit":
             z, x, y = fframe.fit_lines_slit(cwaves=cwaves[i], dwave=dwave, return_xy=True)
         else:
@@ -966,7 +966,8 @@ def ifu_view(slitmap=None, z=None, rss=None, cwave=None, dwave=None, comb_stat=N
 
 
 def slit(x=None, y=None, rss=None, data=None, cwave=None, dwave=None, comb_stat=None, telescope=None,
-         norm_stat=np.nanmean, margins_percent=[1,2,5], style="-", color="tab:blue", label=None, ax=None, return_xy=True):
+         norm_stat=np.nanmean, margins_percent=[1,2,5], style="-", color="tab:blue", label=None, ax=None, return_xy=True,
+         data_alpha=0.02):
 
     if rss is None and y is not None:
         pass
@@ -985,7 +986,7 @@ def slit(x=None, y=None, rss=None, data=None, cwave=None, dwave=None, comb_stat=
         _, ax = plt.subplots(figsize=(14,5), layout="constrained")
 
     if data is not None:
-        ax.plot(x, data / bn.nanmean(data, axis=0)[None, :], ",", color="0.2", alpha=0.02)
+        ax.plot(x, data / bn.nanmean(data, axis=0)[None, :], ",", color="0.2", alpha=data_alpha)
     ax.plot(x, y, style, lw=1, color=color, label=label)
 
     mu = np.nanmean(y)
