@@ -164,6 +164,9 @@ def cli(ctx):
     args = ctx.meta.get('drp_args', [])
     if ctx.resilient_parsing or help_requested(ctx.command, ctx, args):
         return
+    if args and args[0] == 'get-calibs':
+        # get-calibs chooses the directory itself, and may be what creates it
+        return
     explicit = calib_dir_in_args(args)
     try:
         configured = apply_configured_calib_dir(explicit=explicit)
@@ -1656,35 +1659,65 @@ def erase(drpver: str):
 @click.option('-k', '--kind', type=str, default='*', help='the kind of files to download, e.g "pixmask".', show_default=True)
 @click.option('-m', '--mjd', type=str, default='*', help='the MJD folder to download', show_default=True)
 @click.option('-c', '--camera', type=str, default='*', help='the camera to download, e.g. "b*" or "b1".', show_default=True)
-def get_calibs(kind, mjd, camera):
+@click.option('--calib-dir', type=str, default=None,
+              help='the calibration directory to download into, from the same path at Utah; '
+                   'default: calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR')
+@click.option('--check', is_flag=True, default=False,
+              help='download nothing: list the epoch folders here that are no longer at Utah, and those at Utah not yet here')
+@click.option('--prune', is_flag=True, default=False,
+              help='after downloading, remove the epoch folders here that are no longer at Utah (asks first)')
+@click.option('--yes', is_flag=True, default=False, help='with --prune, do not ask before removing')
+def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
     """ Download the master calibration frames
 
-    Downloads the master calibration frames from the Utah SAS in LVM_SANDBOX/calib.  This command
-    only downloads files when they do not yet exist on your local system or when the remote files
-    are newer.
+    Downloads the master calibrations from the Utah SAS into the calibration directory in use:
+    --calib-dir, else calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR (the order every drp command
+    uses). The directory must be inside $SAS_BASE_DIR; the files come from the same path below the
+    SAS root at Utah, e.g. sandbox/calib_2.0.0dev. Files are only downloaded when they do not exist
+    here yet or when the remote ones are newer.
 
-    The syntax for the calibration files are $LVM_SANDBOX/calib/[mjd]/lvm-m[kind]-[camera].fits.
-    "mjd" is the MJD directory to download. "kind" is the kind of calib file to download, e.g. bias,
-    fiberflat, without the leading "m".  "camera" is the camera, can be a specific channel, e.g "b1"
-    or all channels with "b*". The pixel masks and flats are stored at $LVM_SANDBOX/calib/pixelmasks
-    and are automatically included in the download.
+    The files are <calib dir>/[mjd]/lvm-m[kind]-[camera].fits. "mjd" is the epoch folder, "kind" the
+    kind of master without the leading "m" (e.g. bias, fiberflat), "camera" a camera (b1) or a
+    pattern (b*). The pixel masks and flats (pixelmasks/) and the stellar models (stellar_models/)
+    are always included.
 
+    An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
+    it. --check lists such folders; --prune removes them after the download, once you confirm.
+    Both compare all epochs, so they cannot be combined with -k, -m or -c.
     """
+    from lvmdrp.utils import calibdownload as cd
+
+    if (check or prune) and (kind, mjd, camera) != ('*', '*', '*'):
+        raise click.UsageError('--check and --prune compare all epochs: do not combine them with -k, -m or -c')
+    try:
+        target = cd.download_dir(calib_dir)
+    except ValueError as err:
+        raise click.ClickException(str(err)) from err
+    log.info(f'calibration directory: {target}')
+
     a = Access()
     a.remote()
-    a.add('lvm_calib', kind="odels_ambre", mjd="stellar_models", camera="all")
-    ###########################################################################
-    # TODO: These files are required for the updated telluric correction workflow.
-    # The file naming and file locations are not finalized yet and should be
-    # properly defined and formally registered.
-    a.add('lvm_calib', kind="odels_AMBRE_for_LVM_3000_11000", mjd="stellar_models", camera="all")
-    a.add('lvm_calib', kind="odel_transmission_Palace_SkyModel_step0.2", mjd="stellar_models", camera="all")
-    a.add('lvm_calib', kind="any_Gaia_stars_5-9_ftype_v4", mjd="stellar_models", camera="all")
-    ###########################################################################
-    a.add('lvm_calib', kind="pix*", mjd="pixelmasks", camera=camera)
-    a.add('lvm_calib', kind=kind, mjd=mjd, camera=camera)
+    cd.add_calib_files(a, target, kind=kind, mjd=mjd, camera=camera)
     a.set_stream()
+
+    only_here = []
+    if check or prune:
+        remote = cd.remote_epochs(task['location'] for task in a.stream.task)
+        only_here, only_remote = cd.compare_epochs(target, remote)
+        click.echo(f'{target}: {len(cd.local_epochs(target))} epoch folders here, {len(remote)} at Utah')
+        click.echo(f'{len(only_here)} here but no longer at Utah' + (': ' + ' '.join(only_here) if only_here else ''))
+        click.echo(f'{len(only_remote)} at Utah not yet here' + (': ' + ' '.join(only_remote) if only_remote else ''))
+        if check:
+            return
+
     a.commit()
+
+    if prune and only_here:
+        if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
+            for path in cd.remove_epochs(target, only_here):
+                log.info(f'removed {path}')
+        else:
+            click.echo('nothing removed')
 
 
 @cli.command('cluster', short_help='Batch run the DRP, through Slurm or locally (--local)', context_settings=dict(show_default=True))

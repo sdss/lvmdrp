@@ -710,7 +710,9 @@ There are three ways to choose it. The first that applies is used:
 A directory named in ``lvmdrp.yaml`` that does not exist stops the command with
 an error, rather than falling back to ``$LVM_MASTER_DIR``, which would reduce the
 data with other calibrations without saying so. ``drp ... --help`` works without
-the directory.
+the directory, and ``drp get-calibs`` creates it: it downloads the calibrations of the
+directory in use from the same path at Utah (``drp get-calibs --calib-dir <dir>`` for
+another one inside ``$SAS_BASE_DIR``).
 
 The version label that names the output directory,
 ``$LVM_SPECTRO_REDUX/<drpver>``, can be set the same way: ``$LVMDRP_VERSION``
