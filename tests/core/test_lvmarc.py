@@ -102,6 +102,28 @@ def test_frames_table_missing_values():
     assert frames["TILEID"][0] == 11111 and frames["MJD"][0] == -1 and np.isnan(frames["EXPTIME"][0])
 
 
+def test_frames_table_empty_cards():
+    """ a card present without a value (as read from a file) counts as missing: SMJD falls back to MJD """
+    card = fits.Card.fromstring("SMJD    =                      / SJD")
+    header = fits.Header([card, ("MJD", 60356), ("EXPOSURE", 7), ("TILEID", None), ("EXPTIME", "")])
+    frames = individual_frames_table([header])
+    assert frames["MJD"][0] == 60356 and frames["TILEID"][0] == 11111 and np.isnan(frames["EXPTIME"][0])
+    no_mjd = fits.Header([("SMJD", None), ("MJD", None), ("EXPOSURE", 8)])
+    assert individual_frames_table([no_mjd])["MJD"][0] == -1
+
+
+def test_frames_table_sjd_from_obstime():
+    """ without an SMJD value the SJD comes from OBSTIME: an evening exposure (before 00:00 UT) belongs to the
+    next MJD's night, as in bias 13010 of night 60364 (taken after 00:00 UT, so there both agree) """
+    card = fits.Card.fromstring("SMJD    =                      / SJD")
+    evening = fits.Header([card, ("MJD", 60363), ("OBSTIME", "2024-02-23T23:40:00.000"), ("EXPOSURE", 9)])
+    assert individual_frames_table([evening])["MJD"][0] == 60364
+    after = fits.Header([card, ("MJD", 60364), ("OBSTIME", "2024-02-24T00:32:58.745"), ("EXPOSURE", 13010)])
+    assert individual_frames_table([after])["MJD"][0] == 60364
+    given = fits.Header([("SMJD", 60364), ("MJD", 60363), ("OBSTIME", "2024-02-23T23:40:00.000"), ("EXPOSURE", 10)])
+    assert individual_frames_table([given])["MJD"][0] == 60364
+
+
 def test_combine_rss_normalize():
     """ RSS frames at different levels are scaled to a common level before combining """
     data = np.random.default_rng(1).uniform(1, 2, (4, 30)).astype(np.float32)

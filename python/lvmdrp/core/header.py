@@ -2,6 +2,62 @@ from astropy.io import fits as pyfits
 from astropy.table import Table
 import numpy as np
 
+from lvmdrp.utils.convert import dateobs_to_sjd
+
+
+def _first_value(header, keys, default):
+    """Returns the value of the first of `keys` that is in the header and not empty
+
+    A card that is present without a value (read back as None, or an empty string)
+    counts as missing, so that the next key, or the default, is used.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header to read
+    keys : list[str]
+        Keywords to try, in order
+    default : object
+        Value returned when none of the keywords has a value
+
+    Returns
+    -------
+    object
+        The first non-empty value, or `default`
+    """
+    for key in keys:
+        value = header.get(key)
+        if value is not None and not (isinstance(value, str) and not value.strip()):
+            return value
+    return default
+
+
+def _frame_sjd(header):
+    """Returns the SJD of a frame: SMJD, else computed from OBSTIME, else MJD, else -1
+
+    The SJD names the night's directory. A frame whose SMJD card is missing or empty
+    gets it from its observation time (OBSTIME), as the metadata do. The header MJD
+    is the last resort: for an exposure taken before 00:00 UT it is one less than
+    the SJD of the night.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header of the frame
+
+    Returns
+    -------
+    int
+        The SJD of the frame, or -1 if it cannot be found
+    """
+    sjd = _first_value(header, ["SMJD"], None)
+    if sjd is not None:
+        return sjd
+    obstime = _first_value(header, ["OBSTIME"], None)
+    if obstime is not None:
+        return int(dateobs_to_sjd(obstime))
+    return _first_value(header, ["MJD"], -1)
+
 
 def individual_frames_table(headers):
     """Returns the FRAMES table listing the individual exposures of a combined product
@@ -9,8 +65,10 @@ def individual_frames_table(headers):
     The table holds the metadata needed to reconstruct the paths of the
     individual frames, one row per exposure. Its MJD column is the SJD of the
     frame (header SMJD), as used in the directory paths, so that exposures taken
-    before the MJD rollover of the night point to the night's directory. The
-    header MJD is used only for frames without SMJD.
+    before the MJD rollover of the night point to the night's directory. A frame
+    without an SMJD value gets the SJD from its OBSTIME, and only failing that the
+    header MJD (see :func:`_frame_sjd`); an empty card of any of the columns counts
+    as missing.
 
     Parameters
     ----------
@@ -25,12 +83,12 @@ def individual_frames_table(headers):
     frames = Table(names=["TILEID", "MJD", "EXPNUM", "SPEC", "CAMERA", "EXPTIME"], dtype=(int, int, int, str, str, float))
     for header in headers:
         frames.add_row([
-            header.get("TILEID", 11111),
-            header.get("SMJD", header.get("MJD", -1)),
-            header.get("EXPOSURE", -1),
-            header.get("SPEC", ""),
-            header.get("CCD", ""),
-            header.get("EXPTIME", np.nan),
+            _first_value(header, ["TILEID"], 11111),
+            _frame_sjd(header),
+            _first_value(header, ["EXPOSURE"], -1),
+            _first_value(header, ["SPEC"], ""),
+            _first_value(header, ["CCD"], ""),
+            _first_value(header, ["EXPTIME"], np.nan),
         ])
     return frames
 
