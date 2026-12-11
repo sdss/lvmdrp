@@ -1056,6 +1056,86 @@ def _log_dry_run(frames, calibs=None, settings=None, caller=None, show_calibrati
             log.info(r)
 
 
+def check_arc_set(frames, nexpected=None):
+    """Reports an incomplete set of arcs in the log and in the PROGRESS file
+
+    A complete set has every arc lamp on in every exposure (neon, HgNe, argon,
+    xenon), all nine cameras in every exposure and, if given, the expected number
+    of exposures (12 for a long-term epoch: one per standard fiber). Each problem
+    is logged as a warning starting with 'INCOMPLETE ARC SET' and noted in the
+    PROGRESS file.
+
+    Parameters
+    ----------
+    frames : pd.DataFrame
+        Metadata of the chosen arc frames, one row per exposure and camera
+    nexpected : int, optional
+        Expected number of arc exposures, by default None (not checked)
+
+    Returns
+    -------
+    list[str]
+        The problems found, empty for a complete set
+    """
+    lamps = [lamp.lower() for lamp in ARC_LAMPS]
+    problems = []
+    exposures = frames.groupby("expnum")
+    if nexpected is not None and exposures.ngroups < nexpected:
+        problems.append(f"{exposures.ngroups} arc exposures, {nexpected} expected")
+    for expnum, arcs in exposures:
+        off = [lamp for lamp in lamps if not arcs[lamp].all()]
+        if off:
+            on = [lamp for lamp in lamps if lamp not in off]
+            problems.append(f"arc {expnum} has lamps {', '.join(on) or 'none'} on, "
+                            f"not {', '.join(off)}")
+        missing = sorted(set(CAMERAS) - set(arcs.camera))
+        if missing:
+            problems.append(f"arc {expnum} has no camera {', '.join(missing)}")
+    for problem in problems:
+        log.warning(f"INCOMPLETE ARC SET: {problem}")
+        progress.note(f"WARNING incomplete arc set: {problem}")
+    return problems
+
+
+def _has_reference_lines(arc, camera, pixwav):
+    """True if the camera has reference lines for the lamps that were on in the arc
+
+    The lines are chosen as in the arc-line measurement: from the given table of the
+    camera (``pixwav``), restricted to the lamps of the arc, or else from the
+    pixel-to-wavelength maps of those lamps. A camera may have no map for a single
+    lamp: on MJD 60177 each arc has one lamp on, and there is no xenon-only map for
+    b1, b2, b3, r2 and r3.
+
+    Parameters
+    ----------
+    arc : dict
+        Metadata of the arc, with one boolean column per arc lamp (lower case)
+    camera : str
+        Camera name (e.g., b1)
+    pixwav : dict
+        Given tables of pixel, wavelength and line selection, by camera
+
+    Returns
+    -------
+    bool
+        Whether there is at least one reference line
+    """
+    lamps = {lamp.lower() for lamp in ARC_LAMPS if arc.get(lamp.lower())}
+    if camera in pixwav:
+        table = pixwav[camera]
+        _, ref_lines, _ = rss_tasks._select_lamps_lines(table[:, 0], table[:, 1], table[:, 2].astype(bool),
+                                                        lamps, camera)
+    else:
+        _, _, ref_lines, _ = rss_tasks._get_reference_lines(lamps, camera)
+    return len(ref_lines) > 0
+
+
+# largest change of the cross-correlation stretch and shift (pixels) of an arc of MJD 60177
+# from those of the summed arcs: the arcs differ only by small thermal shifts
+ARC_60177_MAX_STRETCH = 0.001
+ARC_60177_MAX_SHIFT = 5
+
+
 def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=False):
     """Reduce arc sequence for MJD = 60177"""
     pixwav = {"z1": np.asarray([
@@ -1197,6 +1277,7 @@ def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=Fals
     # extract individual arcs, accounting for fiber thermal shifts in each exposure
     lamps = [lamp.lower() for lamp in ARC_LAMPS]
     frames = frames.loc[frames[lamps].any(axis=1)]
+    check_arc_set(frames)
     xarc_paths = {camera: [] for camera in np.sort(frames.camera.unique())}
     for arc in frames.to_dict("records"):
         camera = arc["camera"]
@@ -1216,15 +1297,48 @@ def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=Fals
         waves = pixwav[camera][:, 1] if camera in pixwav else []
         use_lines = pixwav[camera][:, 2].astype(bool) if camera in pixwav else []
 
-        # measure lines and fit individual wavelength/LSF solutions in each arc
-        larc_paths = []
+        # arcs whose lamps have reference lines in this camera
+        use_arcs = []
         for arc, xarc_path in zip(arcs.to_dict("records"), xarc_paths[camera]):
+            if not _has_reference_lines(arc, camera, pixwav):
+                log.warning(f"INCOMPLETE ARC SET: no reference lines in camera {camera} for the lamps of "
+                            f"arc {arc['expnum']}, skipping it")
+                progress.note(f"WARNING incomplete arc set: arc {arc['expnum']} skipped in camera {camera}")
+                continue
+            use_arcs.append((arc, xarc_path))
+        if not use_arcs:
+            raise ValueError(f"no arc with reference lines in camera {camera}: no wavelength solution")
+
+        # each arc has one lamp on, too few lines to find the stretch and shift of the reference
+        # lines by cross-correlation: find them in the sum of the arcs, which has all the lamps
+        sum_expnum = f"{min(arc['expnum'] for arc, _ in use_arcs):>08}_{max(arc['expnum'] for arc, _ in use_arcs):>08}"
+        xsum_path = path.full("lvm_anc", drpver=drpver, kind="x", imagetype="arc", tileid=11111, mjd=mjd, camera=camera, expnum=sum_expnum)
+        lsum_path = path.full("lvm_anc", drpver=drpver, kind="l", imagetype="arc", tileid=11111, mjd=mjd, camera=camera, expnum=sum_expnum)
+        if skip_done and not remeasure_arcs and os.path.isfile(lsum_path):
+            log.info(f"skipping arc lines measurements {lsum_path}, file already exists")
+        else:
+            # the sum is measured with all the lines of the table: the lines selected for the fit
+            # are too few for the cross-correlation to find the right shift in the z cameras
+            sum_use_lines = np.ones_like(use_lines) if len(use_lines) else use_lines
+            rss_tasks.combine_rsss(in_rsss=[xarc_path for _, xarc_path in use_arcs], out_rss=xsum_path, method="sum")
+            rss_tasks.measure_arc_lines(in_arc=xsum_path, out_arc=lsum_path,
+                                        pixel=pixels, ref_lines=waves, use_line=sum_use_lines,
+                                        flux_range=[800, np.inf], cent_range=[-1.5, 1.5], fwhm_range=[2.0, 4.5])
+        sum_header = fits.getheader(lsum_path)
+        cc_guess = (sum_header[f"{camera} WAVE CC STRETCH"], sum_header[f"{camera} WAVE CC SHIFT"])
+        log.info(f"cross-correlation of the summed arcs in camera {camera}: stretch {cc_guess[0]:.6f}, shift {cc_guess[1]:.2f} pixels")
+
+        # measure lines and fit individual wavelength/LSF solutions in each arc, searching only
+        # small changes of the stretch and shift found in the sum (thermal shifts between arcs)
+        larc_paths = []
+        for arc, xarc_path in use_arcs:
             larc_paths.append(path.full("lvm_frame", drpver=drpver, tileid=arc["tileid"], mjd=arc["mjd"], expnum=arc["expnum"], kind=f"Arc-{camera}"))
             if skip_done and not remeasure_arcs and os.path.isfile(larc_paths[-1]):
                 log.info(f"skipping arc lines measurements {larc_paths[-1]}, file already exists")
                 continue
             rss_tasks.measure_arc_lines(in_arc=xarc_path, out_arc=larc_paths[-1],
                                         pixel=pixels, ref_lines=waves, use_line=use_lines,
+                                        cc_guess=cc_guess, cc_max_stretch=ARC_60177_MAX_STRETCH, cc_max_shift=ARC_60177_MAX_SHIFT,
                                         flux_range=[800, np.inf], cent_range=[-1.5, 1.5], fwhm_range=[2.0, 4.5])
 
         # combine line measurements of all arcs into master wavelength/LSF solutions
@@ -2525,6 +2639,7 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
     if frames.empty:
         log.error("no arc frames found, skipping production of wavelength calibrations")
         return
+    check_arc_set(frames, nexpected=12 if kind == "longterm" else 2)
 
     # define master paths for target frames
     calibs = get_calib_paths(mjd=mjd, version=drpver, flavors=CALIBRATION_NEEDS["wave"], nightly=kind == "nightly", from_sandbox=False)
@@ -2558,11 +2673,18 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
         # measure lines and fit individual wavelength/LSF solutions in each arc
         larc_paths = []
         for arc, xarc_path in zip(arcs.to_dict("records"), xarc_paths):
+            if not _has_reference_lines(arc, camera, pixwav={}):
+                log.warning(f"INCOMPLETE ARC SET: no reference lines in camera {camera} for the lamps of "
+                            f"arc {arc['expnum']}, skipping it")
+                progress.note(f"WARNING incomplete arc set: arc {arc['expnum']} skipped in camera {camera}")
+                continue
             larc_paths.append(path.full("lvm_frame", drpver=drpver, tileid=arc["tileid"], mjd=arc["mjd"], expnum=arc["expnum"], kind=f"Arc-{camera}"))
             if skip_done and not remeasure_arcs and os.path.isfile(larc_paths[-1]):
                 log.info(f"skipping arc lines measurements {larc_paths[-1]}, file already exists")
                 continue
             rss_tasks.measure_arc_lines(in_arc=xarc_path, out_arc=larc_paths[-1])
+        if not larc_paths:
+            raise ValueError(f"no arc with reference lines in camera {camera}: no wavelength solution")
 
         # combine line measurements of all arcs into master wavelength/LSF solutions
         rss_tasks.fit_wavelength_solution(in_arcs=larc_paths, out_wave=mwave_path, out_lsf=mlsf_path)
