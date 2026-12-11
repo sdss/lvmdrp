@@ -64,3 +64,38 @@ results need investigation before selecting required status checks.
 - Define and enable appropriate required status checks.
 - Document regression tests and criteria for stable promotion.
 - Keep this log updated as further decisions are adopted.
+
+## 2026-12-11 — Promote 1.3.2 to `main`
+
+### Decision
+
+Move `main` from tag `1.2.1` to tag `1.3.2`, so that the stable branch
+holds the release used for the current processing. Observations not
+yet processed with 1.3.2 are to be reduced from `main`.
+
+### Change
+
+- Pull request #308 merges tag `1.3.2`, commit
+  `7f2ac0d64f48a487fe8892da0a3243a0aedfd1b2` (2026-09-02), into `main`
+  (previously `bedf1a624c3f862a9bc701916ffca4da234d781e` = tag `1.2.1`
+  plus this log).
+- After the merge, `main` contains exactly the code of tag `1.3.2`
+  plus this file. No pipeline code was changed for the promotion.
+- Tags `1.3.0` and `1.3.1` were yanked (see `CHANGELOG.rst`); `1.3.2`
+  is the first usable 1.3 release.
+
+### CI result
+
+- Lint passes. One test fails, on Python 3.10, 3.11 and 3.12:
+  `tests/core/test_sky.py::test_sky_pars_header`.
+- The extra job marked as allowed to fail does not install: its matrix
+  entry sets `python` instead of `python-version`, so it runs on the
+  runner's default Python (now 3.14), where the pinned `numexpr` 2.8.4
+  does not build. `dev` has since moved to Python 3.12 and NumPy 2.
+- The cause is the test, not the pipeline: CI now installs pytest 9.2,
+  which rejects `approx(..., rel=...)` on string values. The same test
+  passed when `1.3.2` was tagged.
+- The fix (compare strings exactly) is in `dev` as commit `6efb8690`
+  and reaches `main` with the next promotion. It was not added here,
+  so that `main` matches the tag.
+- Required status checks are still not configured on `main`.

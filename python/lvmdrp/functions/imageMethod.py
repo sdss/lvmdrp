@@ -6,10 +6,12 @@ from __future__ import annotations
 import multiprocessing
 import os
 import sys
+import warnings
 from itertools import product
 from copy import deepcopy as copy
 from multiprocessing import Pool
 from matplotlib.gridspec import GridSpec
+from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 
 import numpy
 import bottleneck as bn
@@ -22,10 +24,13 @@ from tqdm import tqdm
 
 from typing import List, Tuple, Dict
 
+from lvmdrp.core import fit_profile as fp
+
 from lvmdrp import log, DRP_COMMIT, __version__ as DRPVER
-from lvmdrp.core.constants import CONFIG_PATH, SPEC_CHANNELS, ARC_LAMPS, LVM_REFERENCE_COLUMN, LVM_NFIBERS, LVM_NBLOCKS
+from lvmdrp.core.constants import CONFIG_PATH, SPEC_CHANNELS, ARC_LAMPS, LVM_REFERENCE_COLUMN, LVM_NFIBERS, LVM_NBLOCKS, LVM_BLOCKSIZE
 from lvmdrp.utils.decorators import skip_on_missing_input_path, drop_missing_input_paths
 from lvmdrp.utils.bitmask import QualityFlag
+from lvmdrp.core.fit_profile import Voigts
 from lvmdrp.core.fiberrows import FiberRows, _read_fiber_ypix
 from lvmdrp.core.image import (
     Image,
@@ -35,8 +40,7 @@ from lvmdrp.core.image import (
     glueImages,
     loadImage,
 )
-from lvmdrp.core import fit_profile as fp
-from lvmdrp.core.plot import plt, create_subplots, create_straylight_axes, plot_detrend, plot_error, plot_strips, plot_fiber_thermal_shift, save_fig
+from lvmdrp.core.plot import plt, create_subplots, create_straylight_axes, plot_detrend, plot_error, plot_strips, save_fig
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.spectrum1d import Spectrum1D, _spec_from_lines, _cross_match, FiberProfileCache
 from lvmdrp.core.tracemask import TraceMask
@@ -335,7 +339,7 @@ def _get_wave_selection(waves, lines_list, window):
 
 def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=None, fiber_model=None,
                               columns=[500, 1000, 1500, 2000, 2500, 3000],
-                              column_width=25, shift_range=[-5,5], axs=None):
+                              column_width=100, shift_range=[-5,5], per_block=False, axs=None):
     """Returns the updated fiber trace centroids after fixing the thermal shifts
 
     Parameters
@@ -353,7 +357,7 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
     columns : list
         list of columns to evaluate the continuum model, defaults to [500, 1000, 1500, 2000, 2500, 3000, 3500]
     column_width : int
-        number of columns to add around the given columns, defaults to 25
+        number of columns to add around the given columns, defaults to 100
     shift_range : list
         range of shifts to consider, defaults to [-5,5]
 
@@ -383,33 +387,141 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
     specid = int(camera[1])
 
     # calculate thermal shifts
-    column_shifts = image.measure_fiber_shifts(fiber_model, trace_cent, columns=columns, column_width=column_width, shift_range=shift_range, axs=axs[:2])
-    # shifts stats
-    median_shift = numpy.nan_to_num(bn.nanmedian(column_shifts, axis=0))
-    std_shift = numpy.nan_to_num(bn.nanstd(column_shifts, axis=0))
-    if numpy.abs(median_shift) > 0.5:
-        log.warning(f"large thermal shift measured: {','.join(map(str, column_shifts))} pixels for {mjd = }, {expnum = }, {camera = }")
-        image.add_header_comment(f"large thermal shift: {','.join(map(str, column_shifts))} pixels {camera = }")
-        log.warning(f"measured shifts median+/-stddev = {median_shift:.4f}+/-{std_shift:.4f} pixels")
-    else:
-        log.info(f"measured shifts median+/-stddev = {median_shift:.4f}+/-{std_shift:.4f} pixels for {mjd = }, {expnum = }, {camera = }")
+    centroid_blocks = [trace_cent.get_block(iblock) for iblock in range(LVM_NBLOCKS)]  if per_block else [trace_cent]
+    log.info(f"measuring fiber shifts for {mjd = } {expnum = }, {camera = }")
+    column_shifts = []
+    lags, cc, cc_model = [], [], []
+    for cent_block in centroid_blocks:
+        shifts, matches = image.measure_fiber_shifts(fiber_model, cent_block, columns=columns, column_width=column_width, shift_range=shift_range)
+
+        column_shifts.append(shifts)
+
+        lags.append(matches.get("lags"))
+        cc.append(matches.get("cc"))
+        cc_model.append(matches.get("model"))
+
+    # calculate per-fiber-block statistics
+    column_shifts = numpy.asarray(column_shifts)
+    mu = numpy.nan_to_num(bn.nanmedian(column_shifts))
+    sg = numpy.nan_to_num(bn.nanstd(column_shifts))
+    mu_blk = numpy.nan_to_num(bn.nanmedian(column_shifts, axis=1))
+    sg_blk = numpy.nan_to_num(bn.nanstd(column_shifts, axis=1))
+    mu_col = numpy.nan_to_num(bn.nanmedian(column_shifts, axis=0))
+    sg_col = numpy.nan_to_num(bn.nanstd(column_shifts, axis=0))
+
+    # threshold large values
+    threshold = 0.5
+    mu_blk_th = numpy.where(numpy.abs(mu_blk) <= threshold, mu_blk, mu)
+    mu_col_th = numpy.where(numpy.abs(mu_col) <= threshold, mu_col, mu)
+
+    # report thresholded shifts
+    for idx in zip(*numpy.where(numpy.abs(column_shifts) > threshold)):
+        if any(idx):
+            b, c = idx[0] + 1, columns[idx[1]]
+            warnings.warn(f"large thermal shift @ (block, column) = {(b, c)}: {column_shifts[idx]:.3f}")
+            image.add_header_comment(f"large thermal shift @ (block, column) = {(b, c)}: {column_shifts[idx]:.3f}")
+
+    # report measured shifts
+    for iblock, (block_shifts, block_median, block_std) in enumerate(zip(column_shifts, mu_blk_th, sg_blk)):
+        log.info(
+            "  %s: median = %.3f+/-%.3f pixels, per column shifts = %s",
+            f"fiber block {iblock+1:2d}" if per_block else "all fibers",
+            block_median,
+            block_std,
+            numpy.round(block_shifts,3).tolist(),
+        )
 
     # apply average shift to the zeroth order trace coefficients
+    per_fiber_shifts = numpy.repeat(mu_blk_th, LVM_BLOCKSIZE if per_block else LVM_NFIBERS)
     trace_cent_fixed = copy(trace_cent)
     if trace_cent_fixed._coeffs is not None:
-        trace_cent_fixed._coeffs[:, 0] += median_shift
+        trace_cent_fixed._coeffs[:, 0] += per_fiber_shifts
         trace_cent_fixed.eval_coeffs()
     else:
-        trace_cent_fixed._data += median_shift
+        trace_cent_fixed._data += per_fiber_shifts[:, None]
     if trace_cent_fixed._slitmap is not None:
-        trace_cent_fixed._slitmap[f"ypix_{camera[0]}"] = trace_cent_fixed._slitmap[f"ypix_{camera[0]}"].astype("float32")
+        trace_cent_fixed._slitmap[f"ypix_{channel}"] = trace_cent_fixed._slitmap[f"ypix_{channel}"].astype("float32")
         select_spec = trace_cent_fixed._slitmap["spectrographid"] == specid
-        trace_cent_fixed._slitmap[f"ypix_{channel}"][select_spec] += numpy.nan_to_num(median_shift)
+        trace_cent_fixed._slitmap[f"ypix_{channel}"][select_spec] += numpy.nan_to_num(per_fiber_shifts)
 
-    # save columns measured for thermal shifts
-    plot_fiber_thermal_shift(columns, column_shifts, median_shift, std_shift, ax=axs[2])
+    # make QA plots for fiber shift measurements
+    if axs is not None:
+        blocks = numpy.arange(column_shifts.shape[0]) + 1
+        flagged = list(zip(*numpy.where(numpy.abs(column_shifts) > threshold)))
+        idx = numpy.argpartition(numpy.abs(numpy.nan_to_num(column_shifts)).ravel(), -5)[-5:][::-1]
+        worse = list(zip(*numpy.unravel_index(idx, column_shifts.shape)))
 
-    return trace_cent_fixed, column_shifts, median_shift, std_shift, fiber_model
+        ax_col = axs.get("column")
+        ax_blk = axs.get("block")
+        ax_flg = axs.get("flagged")
+        ax_ccf = axs.get("ccf")
+
+
+        if ax_col is not None:
+            for shift in column_shifts:
+                ax_col.plot(columns, shift, ".-", lw=0.5, alpha=0.5)
+            ax_col.plot(columns, mu_col, "--", color="0.7")
+            ax_col.plot(columns, mu_col_th, "-", color="0.2")
+            ax_col.fill_between(columns, mu_col_th-sg_col, mu_col_th+sg_col, lw=0, color="0.7", alpha=0.5, zorder=-1)
+            ax_col.set_ylim((mu-3*sg).max(), (mu+3*sg).max())
+            ax_col.set_xticks(columns)
+
+        if ax_blk is not None:
+            for shift in column_shifts.T:
+                ax_blk.plot(blocks, shift, ".-", lw=0.5, alpha=0.5)
+            ax_blk.plot(blocks, mu_blk, "--", color="0.7")
+            ax_blk.plot(blocks, mu_blk_th, "-", color="0.2")
+            ax_blk.fill_between(blocks, mu_blk_th-sg_blk, mu_blk_th+sg_blk, lw=0, color="0.7", alpha=0.5, zorder=-1)
+            ax_blk.set_xlim(0.5, 18.5)
+            ax_blk.set_ylim((mu-3*sg).max(), (mu+3*sg).max())
+            ax_blk.set_xticks(blocks)
+
+        if ax_flg is not None:
+            for b, c in worse:
+                ax_flg.plot(b+1, c+1, "ow", mew=0, ms=15)
+            for b, c in flagged:
+                ax_flg.plot(b+1, c+1, "x", mew=2, color="tab:red", ms=10)
+            im = ax_flg.imshow(column_shifts.T, origin="lower", extent=[0.5, 18.5, 0.5, len(columns)+0.5], interpolation="none", cmap="coolwarm", vmin=-threshold, vmax=threshold, aspect="auto")
+            ax_flg.set_xticks(range(1, len(blocks)+1))
+            ax_flg.set_yticks(range(1, len(columns)+1))
+            ax_flg.set_yticklabels(columns)
+            cax = inset_axes(ax_flg,
+                             width="20%",
+                             height="5%",
+                             loc="upper right",
+                            #  bbox_transform=ax_flg.transAxes,
+                             borderpad=0.3)
+            cb = ax_flg.figure.colorbar(im, cax=cax, orientation="horizontal")
+            cb.ax.xaxis.set_ticks_position("bottom")
+            cb.ax.xaxis.set_label_position("bottom")
+            cax.tick_params(labelsize="small")
+            cb.set_label("Shift", fontsize="small")
+
+        if ax_ccf is not None:
+            for i, (b,c) in enumerate(worse):
+                lag = lags[b][c]
+                mu_col = numpy.nan_to_num(column_shifts[b, c])
+                mask = (mu_col-7 <= lag) & (lag <= mu_col+7)
+                mask_r = (mu_col-2.5 <= lag) & (lag <= mu_col+2.5)
+                ax_ccf[i].axhline(ls="--", color="0.7", lw=1)
+                ax_ccf[i].axvline(ls="--", color="0.7", lw=1)
+                ax_ccf[i].plot(lag[mask], cc[b][c][mask], "-", color="0.2")
+                ax_ccf[i].plot(lag[mask_r], cc_model[b][c](lag[mask_r]), "-", color="tab:red")
+                ax_ccf[i].plot(lag[mask_r], (cc_model[b][c](lag) - cc[b][c])[mask_r], ".", color="tab:red")
+                ax_ccf[i].axvline(column_shifts[b, c], ls="--", color="tab:red", lw=1)
+                ax_ccf[i].axhspan(-0.02, 0.02, color="0.7", alpha=0.5, lw=0)
+                ax_ccf[i].set_title(f"shift = {column_shifts[b, c]:.2f} @ ({blocks[b]},{columns[c]})", fontsize="large")
+                ax_ccf[i].set_ylim(-0.1, 1.1)
+                ax_ccf[i].set_xlabel("Lag (pixel)")
+
+                if (b, c) in flagged:
+                    ax_ccf[i].spines['bottom'].set_color("tab:red")
+                    ax_ccf[i].spines['top'].set_color("tab:red")
+                    ax_ccf[i].spines['right'].set_color("tab:red")
+                    ax_ccf[i].spines['left'].set_color("tab:red")
+                    ax_ccf[i].tick_params(colors="tab:red", which="both")
+
+    return trace_cent_fixed, column_shifts, mu, sg, fiber_model
 
 
 def select_lines_2d(in_images, out_mask, in_cent_traces, in_waves, lines_list=None, y_widths=3, wave_widths=0.6*5, image_shape=(4080, 4120), channels="brz", display_plots=False):
@@ -1557,11 +1669,15 @@ def subtract_straylight(
     in_cent_trace: str,
     out_image: str,
     out_stray: str = None,
-    select_nrows: int = 20,
+    select_nrows: int = 5,
     margin: int = 7,
-    x_bins: int = 70,
-    nsigma: float = 5.0,
-    clip: Tuple[float,float]|None = (0.0, None),
+    nsigma: float = 3.0,
+    n_knots_x: int = 70,
+    n_knots_y: int = 70,
+    lam_x: float = 1000,
+    lam_y: float = 1000,
+    niter: int = 5,
+    use_weights: bool = False,
     median_box: int|None = None,
     display_plots: bool = False,
 ) -> Tuple[Image, Image, Image]:
@@ -1581,8 +1697,6 @@ def subtract_straylight(
         Path to the output FITS file for the stray-light-subtracted image.
     out_stray : str, optional
         Path to the output FITS file for the stray light model (default: None).
-    x_bins : int, optional
-        Number of bins along the X axis for the spline fit (default: 70).
     select_nrows : int or tuple of int, optional
         Number of rows at the top and bottom of the CCD to use for background estimation
         (default: 20).
@@ -1629,12 +1743,22 @@ def subtract_straylight(
         img_median._mask = numpy.zeros(img_median._data.shape, dtype=bool)
     img_median._mask = img_median._mask | numpy.isnan(img_median._data) | numpy.isinf(img_median._data) | (img_median._data == 0)
 
-    log.info(f"binning with parameters: {x_bins = }, {margin = }, {select_nrows = }, {nsigma = }")
-    samples, strips, X, Y = img_median.straylight_binning(trace_mask, x_bins, y_margin=margin, nrows=select_nrows, nsigma=nsigma)
+    log.info(f"binning with parameters: {margin = }, {select_nrows = }")
+    strips, _, _ = img_median.straylight_binning(trace_mask, y_margin=margin, nrows=select_nrows, return_bins=False)
 
-    log.info(f"fitting straylight model with parameters: {clip = }")
+    log.info(
+        f"fitting straylight with parameters: "
+        f"n_knots = {n_knots_x, n_knots_y}, "
+        f"lambdas = {lam_x, lam_y}, "
+        f"{nsigma = }, {niter = }, "
+        f"{use_weights = }"
+        )
     fig, axs = create_straylight_axes(img_median, len(strips))
-    img_stray = img_median.fit_straylight(samples, strips, X, Y, clip=clip, axs=axs)
+    img_stray = img_median.fit_straylight(
+        strips, n_knots_x=n_knots_x, n_knots_y=n_knots_y,
+        lam_x=lam_x, lam_y=lam_y,
+        nsigma=nsigma, niter=niter,
+        use_weights=use_weights, axs=axs)
 
     # subtract smoothed background signal from original image
     log.info("subtracting the smoothed background signal from the original image")
@@ -2164,7 +2288,7 @@ def extract_spectra(
     in_acorr: str = None,
     assume_thermal_shift: float = None,
     columns: List[int] = [500, 750, 1000, 1250, 1500, 1750, 2000, 2250, 2500, 2750, 3000],
-    column_width: int = 50,
+    column_width: int = 100,
     method: str = "optimal",
     aperture: int = 3,
     fwhm: float = 2.5,
@@ -2242,44 +2366,47 @@ def extract_spectra(
     else:
         fiber_model = None
 
-    shift_range = [-3,3]
-    fig = plt.figure(figsize=(15, 4*len(columns)), layout="constrained")
-    fig.suptitle(f"Thermal fiber shifts for {mjd = }, {camera = }, {expnum = }")
-    gs = GridSpec(len(columns)+1, 15, figure=fig)
-    axs_cc, axs_fb = [], []
-    for icol in range(len(columns)):
-        axs_cc.append(fig.add_subplot(gs[icol, :3], sharex=axs_cc[-1] if icol > 0 else None))
-        axs_fb.append(fig.add_subplot(gs[icol, 3:], sharex=axs_fb[-1] if icol > 0 else None, sharey=axs_fb[-1] if icol > 0 else None))
-
-        if icol != len(columns)-1:
-            axs_cc[-1].tick_params(labelbottom=False)
-            axs_fb[-1].tick_params(labelbottom=False)
-    ax_shift = fig.add_subplot(gs[-1:, :])
-    axs_cc[0].set_title("Cross-correlation")
-    axs_cc[-1].set_xlabel("Shift (pixel)")
-    axs_fb[-1].set_xlabel("Y (pixel)")
-    # axs_cc[-1].set_xlim(shift_range)
+    fig = plt.figure(figsize=(15, 4*4), layout="constrained")
+    fig.subplots_adjust(hspace=0.5)
+    fig.suptitle(f"Thermal fiber shifts for {mjd = }, {camera = }, {expnum = }", fontsize="x-large")
+    gs = GridSpec(4, 15, figure=fig)
+    # plot shifts versus colunms
+    ax_col = fig.add_subplot(gs[0, :])
+    ax_col.set_title("Concensus of fiber trace positions vs columns", loc="left")
+    ax_col.axhline(ls="--", lw=1, color="0.7")
+    ax_col.set_xlabel("Columns (pixel)")
+    ax_col.set_ylabel("Shift (pixel)")
+    # plot shifts versus fiber blocks
+    ax_blk = fig.add_subplot(gs[1, :])
+    ax_blk.set_title("Consensus of fiber trace positions vs fiber block", loc="left")
+    ax_blk.axhline(ls="--", lw=1, color="0.7")
+    ax_blk.set_xlabel("Block ID")
+    ax_blk.set_ylabel("Shift (pixel)")
+    # plot shifts map
+    ax_flg = fig.add_subplot(gs[2, :])
+    ax_flg.set_title("Flagged measurements", loc="left")
+    ax_flg.set_xlabel("Block ID")
+    ax_flg.set_ylabel("Column (pixel)")
+    ax_ccs = [fig.add_subplot(gs[3, i*3:(i+1)*3]) for i in range(5)]
+    ax_ccs[0].set_ylabel("Normalized CCF")
 
     # fix centroids for thermal shifts
     if assume_thermal_shift is not None:
         log.info(f"assuming fiber thermal shift {assume_thermal_shift:.4f}")
         median_shift = assume_thermal_shift
-        # std_shift = 0
-        # shifts = numpy.ones_like(columns) * median_shift
         trace_mask._data += median_shift
     else:
         log.info(f"measuring fiber thermal shifts @ columns: {','.join(map(str, columns))}")
         trace_mask._slitmap[f"ypix_{camera[0]}"] = trace_mask._slitmap[f"ypix_{camera[0]}"].astype("float32")
-        for iblock in range(LVM_NBLOCKS):
-            cent_block = trace_mask.get_block(iblock=iblock)
-            width_block = trace_sigma.get_block(iblock=iblock)
-            cent_block, _, median_shift, _, _ = _fix_fiber_thermal_shifts(img, cent_block, width_block,
-                                                                          fiber_model=fiber_model,
-                                                                          trace_amp=10000,
-                                                                          columns=columns,
-                                                                          column_width=column_width,
-                                                                          shift_range=shift_range, axs=[axs_cc, axs_fb, ax_shift])
-            trace_mask.set_block(iblock=iblock, from_instance=cent_block)
+
+        trace_mask, _, median_shift, _, _ = _fix_fiber_thermal_shifts(img, trace_mask, trace_sigma,
+                                                                        fiber_model=fiber_model,
+                                                                        trace_amp=10000,
+                                                                        columns=columns,
+                                                                        column_width=column_width,
+                                                                        shift_range=[-3, 3],
+                                                                        per_block=True,
+                                                                        axs={"column": ax_col, "block": ax_blk, "flagged": ax_flg, "ccf": ax_ccs})
 
         save_fig(fig, product_path=out_rss, to_display=display_plots, figure_path="qa", label="fiber_thermal_shifts")
 
@@ -2359,6 +2486,9 @@ def extract_spectra(
     channel = camera[0]
     slitmap[f"ypix_{channel}"] = slitmap[f"ypix_{channel}"].astype("float32")
     slitmap[f"ypix_{channel}"][select_spec] = trace_mask._slitmap[f"ypix_{channel}"][select_spec]
+    # propagate bad fibers to slitmap
+    slitmap_spec["fibstatus"][mask.all(axis=1)] = 5
+    slitmap["fibstatus"][select_spec] = slitmap_spec["fibstatus"]
 
     if error is not None:
         error[mask] = replace_error
@@ -4085,3 +4215,668 @@ def fit_fibers_params(
             fitted_traces[name].writeFitsData(out_fiber_par)
 
     return fitted_traces, img, model, ratio
+
+
+def trace_Voigt_fibers(
+    in_image: str,
+    out_trace_amp: str,
+    out_trace_cent: str,
+    out_trace_fwhm_G: str,
+    out_trace_fwhm_L: str,
+    out_trace_cent_guess: str = None,
+    correct_ref: bool = False,
+    median_box: tuple = (1, 10),
+    coadd: int = 5,
+    method: str = "voigt",
+    guess_fwhm_G: float = 3.0,
+    guess_fwhm_L: float = 3.0,
+    counts_threshold: float = 0.5,
+    max_diff: int = 1.5,
+    ncolumns: int | Tuple[int] = 18,
+    nblocks: int = 18,
+    iblocks: list = [],
+    fwhm_G_limits: Tuple[float] = (1.0, 3.5),
+    fwhm_L_limits: Tuple[float] = (1.0, 3.5),
+    fit_poly: bool = False,
+    poly_deg: int | Tuple[int] = 6,
+    interpolate_missing: bool = True,
+    display_plots: bool = True
+) -> Tuple[TraceMask, TraceMask, TraceMask]:
+    '''
+    Parameters
+    ----------
+    in_image : str
+        path to input image
+    out_trace_amp : str
+        path to output amplitude trace
+    out_trace_cent : str
+        path to output centroid trace
+    out_trace_fwhm_G : str
+        path to output FWHM gaussian trace
+    out_trace_fwhm_L : str
+        path to output FWHM lorentz trace
+    out_trace_cent_guess : str, optional
+        path to output centroid guess trace, by default None
+    correct_ref : bool, optional
+        whether to correct reference fiber positions, by default False
+    median_box : tuple, optional
+        median box to use for cleaning cosmic rays, by default (1, 10)
+    coadd : int, optional
+        number of pixels to coadd along dispersion axis, by default 5
+    method : str, optional
+        method to use for tracing, by default "voigt"
+    guess_fwhm_G : float, optional
+        guess FWHM gaussian of fiber profiles, by default 3.0
+    guess_fwhm_L : float, optional
+        guess FWHM lorentzian of fiber profiles, by default 3.0
+    counts_threshold : float, optional
+        threshold to use for fiber detection, by default 0.5
+    max_diff : int, optional
+        maximum difference between consecutive fiber positions, by default 1.5
+    ncolumns : int or 2-tuple, optional
+        number of columns to use for tracing, by default 18
+    nblocks : int, optional
+        number of blocks to use for tracing, by default 18
+    iblocks : list, optional
+        list of blocks to trace, by default []
+    fwhm_G_limits: tuple, optional
+        limits to use for FWHM fitting, by default (1.0, 3.5)
+    fwhm_L_limits: tuple, optional
+        limits to use for FWHM fitting, by default (1.0, 3.5)
+    fit_poly : bool, optional
+        whether to fit a polynomial to the dispersion solution, by default False (interpolate in X axis)
+    poly_deg : int or 3-tuple, optional
+        degree of polynomial(s) to use when fitting amplitude, centroid FWHM gaussian and FWHM lorentzian, by default 8
+    intrpolate_missing : bool, optional
+        whether to interpolate bad/missing fibers, by default True
+    display_plots : bool, optional
+        whether to show plots on display or not, by default True
+
+    Returns
+    -------
+    centroids : TraceMask
+        fiber centroids
+    flux : TraceMask
+        fiber flux
+    fwhm_G : TraceMask
+        fiber FWHM gaussian
+    fwhm_L : TraceMask
+        fiber FWHM lorentzian
+
+    Raises
+    ------
+    ValueError
+        invalid polynomial degree
+    ValueError
+        invalid number of columns
+    """
+    '''
+
+    # parse polynomial degrees
+    if isinstance(poly_deg, (list, tuple)) and len(poly_deg) == 4: # si poly_def es una lista o tupla y si tiene len = 3
+            deg_amp, deg_cent, deg_fwhm_G, deg_fwhm_L = poly_deg
+    elif isinstance(poly_deg, int): # si es un entero
+        deg_amp = deg_cent = deg_fwhm_G = deg_fwhm_L= poly_deg
+    else:
+        raise ValueError(f"invalid polynomial degree: {poly_deg}")
+
+    if isinstance(ncolumns, (list, tuple)) and len(ncolumns) == 2:
+        ncolumns_cent, ncolumns_full = ncolumns
+    elif isinstance(ncolumns, int):
+        ncolumns_cent = ncolumns_full = ncolumns
+    else:
+        raise ValueError(f"invalid number of columns: {ncolumns}")
+
+    # load continuum image  from file
+    log.info(f"using flat image {os.path.basename(in_image)} for tracing")
+    img = loadImage(in_image)
+    img.setData(data=numpy.nan_to_num(img._data), error=numpy.nan_to_num(img._error))
+
+    # extract usefull metadata from the image
+    channel = img._header["CCD"][0]
+    unit = img._header["BUNIT"]
+
+    # read slitmap extension
+    slitmap = img.getSlitmap()
+    slitmap = slitmap[slitmap["spectrographid"] == int(img._header["CCD"][1])]
+
+    # perform median filtering along the dispersion axis to clean cosmic rays
+    median_box = tuple(map(lambda x: max(x, 1), median_box))
+    if median_box != (1, 1):
+        log.info(f"performing median filtering with box {median_box} pixels")
+        img = img.replaceMaskMedian(*median_box)
+        img = img.medianImg(median_box)
+
+    # coadd images along the dispersion axis to increase the S/N of the peaks
+    if coadd != 0:
+        log.info(f"coadding {coadd} pixels along the dispersion axis")
+        coadd_kernel = numpy.ones((1, coadd), dtype="uint8")
+        img = img.convolveImg(coadd_kernel)
+        counts_threshold = counts_threshold * coadd
+
+    # extract guess positions from fibermap
+    ref_cent = slitmap[f"ypix_{channel}"].data
+    # correct reference fiber positions
+    profile = img.getSlice(LVM_REFERENCE_COLUMN, axis="y")
+    pixels = profile._pixels
+    if correct_ref:
+        pixels = numpy.arange(pixels.size)
+        guess_heights = numpy.ones_like(ref_cent) * numpy.nanmax(profile._data)
+        ref_profile = _spec_from_lines(ref_cent, sigma=1.2, wavelength=pixels, heights=guess_heights) # independiente del modelo de ajuste
+        log.info(f"correcting guess positions for column {LVM_REFERENCE_COLUMN}")
+        cc, bhat, mhat = _cross_match(
+            ref_spec=ref_profile,
+            obs_spec=profile._data,
+            stretch_factors=numpy.linspace(0.7,1.3,5000),
+            shift_range=[-100, 100])
+        log.info(f"stretch factor: {mhat:.3f}, shift: {bhat:.3f}")
+        ref_cent = ref_cent * mhat + bhat
+    # set mask
+    fibers_status = slitmap["fibstatus"]
+    bad_fibers = (fibers_status == 1) | (profile._data[ref_cent.round().astype(int)] < counts_threshold)
+    good_fibers = numpy.where(numpy.logical_not(bad_fibers))[0]
+
+    # create empty traces mask for the image
+    fibers = ref_cent.size
+    dim = img.getDim()
+    centroids = TraceMask()
+    centroids.createEmpty(data_dim=(fibers, dim[1]), mask_dim=(fibers, dim[1]))
+    centroids.setFibers(fibers)
+    centroids._good_fibers = good_fibers
+    centroids.setHeader(img._header.copy())
+    centroids._header["IMAGETYP"] = "trace_centroid"
+
+    # initialize flux and FWHMs traces
+    trace_cent = copy(centroids)
+    trace_amp = copy(centroids)
+    trace_amp._header["IMAGETYP"] = "trace_amplitude"
+    trace_fwhm_G = copy(centroids)
+    trace_fwhm_G._header["IMAGETYP"] = "trace_fwhm_G"
+    trace_fwhm_L = copy(centroids)
+    trace_fwhm_L._header["IMAGETYP"] = "trace_fwhm_L"
+
+    # set positions of fibers along reference column
+    centroids.setSlice(LVM_REFERENCE_COLUMN, axis="y", data=ref_cent, mask=numpy.zeros_like(ref_cent, dtype="bool"))
+
+    # select columns to measure centroids
+    step = img._dim[1] // ncolumns_cent
+    columns = numpy.concatenate((numpy.arange(LVM_REFERENCE_COLUMN, 0, -step), numpy.arange(LVM_REFERENCE_COLUMN, img._dim[1], step)))
+    log.info(f"tracing centroids in {len(columns)-1} columns: {','.join(map(str, numpy.unique(columns)))}")
+
+    # trace centroids in each column
+    mod_columns, residuals = [], []
+    iterator = tqdm(enumerate(columns), total=len(columns), desc="tracing centroids", unit="column", ascii=True)
+    for i, icolumn in iterator:
+        # extract column profile
+        img_slice = img.getSlice(icolumn, axis="y")
+
+        # get fiber positions along previous column
+        if icolumn == LVM_REFERENCE_COLUMN:
+            # trace reference column first or skip if already traced
+            if i == 0:
+                cent_guess, _, mask_guess = centroids.getSlice(LVM_REFERENCE_COLUMN, axis="y")
+            else:
+                continue
+        else:
+            cent_guess, _, mask_guess = centroids.getSlice(columns[i-1], axis="y")
+
+        # update masked fibers
+        mask_guess |= numpy.isnan(cent_guess)
+
+        # fix masked fibers from last iteration
+        cent_guess[mask_guess] = copy(ref_cent)[mask_guess]
+        # cast fiber positions to integers
+        cent_guess = cent_guess.round().astype("int16")
+
+        # measure fiber positions
+
+        cen_slice, msk_slice = img_slice.measurePeaks(cent_guess, method, init_sigma = guess_fwhm_G / 2.354, threshold=counts_threshold, max_diff=max_diff)
+
+        centroids.setSlice(icolumn, axis="y", data=cen_slice, mask=msk_slice)
+
+    # smooth all trace by a polynomial
+    log.info(f"fitting centroid guess trace with {deg_cent}-deg polynomial")
+    centroids.fit_polynomial(deg_cent, poly_kind="poly")
+    # set bad fibers in trace mask
+    centroids._mask[bad_fibers] = True
+
+    # linearly interpolate coefficients at masked fibers
+    log.info(f"interpolating coefficients at {bad_fibers.sum()} masked fibers")
+    centroids.interpolate_coeffs()
+
+    # select columns to fit for amplitudes, centroids and FWHMs per fiber block
+    step = img._dim[1] // ncolumns_full
+    columns = numpy.concatenate((numpy.arange(LVM_REFERENCE_COLUMN, 0, -step), numpy.arange(LVM_REFERENCE_COLUMN+step, img._dim[1], step)))
+    log.info(f"tracing fibers in {len(columns)} columns: {','.join(map(str, columns))}")
+
+    # fit peaks, centroids and FWHMs in each column
+    for i, icolumn in enumerate(columns):
+        log.info(f"tracing column {icolumn} ({i+1}/{len(columns)})")
+        # get slice of data and trace
+        cen_slice, _, msk_slice = centroids.getSlice(icolumn, axis="y")
+        img_slice = img.getSlice(icolumn, axis="y")
+
+        # define fiber blocks
+        if iblocks and isinstance(iblocks, (list, tuple, numpy.ndarray)):
+            cen_blocks = numpy.split(cen_slice, LVM_NBLOCKS)
+            cen_blocks = numpy.asarray(cen_blocks)[iblocks]
+            msk_blocks = numpy.split(msk_slice, LVM_NBLOCKS)
+            msk_blocks = numpy.asarray(msk_blocks)[iblocks]
+        else:
+            cen_blocks = numpy.split(cen_slice, nblocks)
+            msk_blocks = numpy.split(msk_slice, nblocks)
+
+        # fit each block
+        par_blocks = []
+        for j, (cen_block, msk_block) in enumerate(zip(cen_blocks, msk_blocks)):
+            # apply flux threshold
+            cen_idx = cen_block.round().astype("int16")
+            msk_block |= (img_slice._data[cen_idx] < counts_threshold)
+
+            # mask bad fibers
+            cen_block = cen_block[~msk_block]
+            # initialize parameters with the full block size
+            par_block = numpy.ones(4 * msk_block.size) * numpy.nan
+            par_mask = numpy.tile(msk_block, 4)
+
+            # skip block if all fibers are masked
+            if msk_block.sum() > 0.5 * msk_block.size:
+                log.info(f"skipping fiber block {j+1}/{nblocks} (most fibers masked)")
+            else:
+                # fit voigt models to each fiber profile
+                log.info(f"fitting fiber block {j+1}/{nblocks} ({cen_block.size}/{msk_block.size} good fibers)")
+                _, par_block[~par_mask] = img_slice.fitMultiVoigt(cen_block, init_fwhm_G=guess_fwhm_G, init_fwhm_L = guess_fwhm_L)
+
+            par_blocks.append(par_block)
+
+        # combine all parameters in a single array
+        par_joint = numpy.asarray([numpy.split(par_block, 4) for par_block in par_blocks])
+        par_joint = par_joint.transpose(1, 0, 2).reshape(4, -1)
+        # define joint gaussian model
+        mod_joint = Voigts(par=par_joint.ravel())
+
+        # store joint model
+        mod_columns.append(mod_joint)
+
+        # get parameters of joint model
+        amp_slice = par_joint[0]
+        cent_slice = par_joint[1]
+        fwhm_G_slice = par_joint[2] * 2.354
+        fwhm_L_slice = par_joint[3] * 2.354
+
+        # mask fibers with invalid values
+        amp_off = (amp_slice <= counts_threshold)
+        log.info(f"masking {amp_off.sum()} samples with amplitude < {counts_threshold} {unit}")
+        cent_off = numpy.abs(1 - cent_slice / numpy.concatenate(cen_blocks)) > 0.01
+        log.info(f"masking {cent_off.sum()} samples with centroids refined by > 1 %")
+        fwhm_G_off = (fwhm_G_slice < fwhm_G_limits[0]) | (fwhm_G_slice > fwhm_G_limits[1])
+        log.info(f"masking {fwhm_G_off.sum()} samples with FWHM_G outside {fwhm_G_limits} pixels")
+        fwhm_L_off = (fwhm_L_slice < fwhm_L_limits[0]) | (fwhm_L_slice > fwhm_L_limits[1])
+        log.info(f"masking {fwhm_L_off.sum()} samples with FWHM_L outside {fwhm_L_limits} pixels")
+        amp_mask = numpy.isnan(amp_slice) | amp_off | cent_off | fwhm_G_off | fwhm_L_off
+        cent_mask = numpy.isnan(cent_slice) | amp_off | cent_off | fwhm_G_off | fwhm_L_off
+        fwhm_G_mask = numpy.isnan(fwhm_G_slice) | amp_off | cent_off | fwhm_G_off | fwhm_L_off
+        fwhm_L_mask = numpy.isnan(fwhm_L_slice) | amp_off | cent_off | fwhm_G_off | fwhm_L_off
+
+        if amp_slice.size != trace_amp._data.shape[0]:
+            dummy_amp = numpy.split(numpy.zeros(trace_amp._data.shape[0]), LVM_NBLOCKS)
+            dummy_cent = numpy.split(numpy.zeros(trace_cent._data.shape[0]), LVM_NBLOCKS)
+            dummy_fwhm_G = numpy.split(numpy.zeros(trace_fwhm_G._data.shape[0]), LVM_NBLOCKS)
+            dummy_fwhm_L = numpy.split(numpy.zeros(trace_fwhm_L._data.shape[0]), LVM_NBLOCKS)
+            dummy_amp_mask = numpy.split(numpy.ones(trace_amp._data.shape[0], dtype=bool), LVM_NBLOCKS)
+            dummy_cent_mask = numpy.split(numpy.ones(trace_cent._data.shape[0], dtype=bool), LVM_NBLOCKS)
+            dummy_fwhm_G_mask = numpy.split(numpy.ones(trace_fwhm_G._data.shape[0], dtype=bool), LVM_NBLOCKS)
+            dummy_fwhm_L_mask = numpy.split(numpy.ones(trace_fwhm_L._data.shape[0], dtype=bool), LVM_NBLOCKS)
+
+            amp_split = numpy.split(amp_slice, len(iblocks))
+            cent_split = numpy.split(cent_slice, len(iblocks))
+            fwhm_G_split = numpy.split(fwhm_G_slice, len(iblocks))
+            fwhm_L_split = numpy.split(fwhm_L_slice, len(iblocks))
+            amp_mask_split = numpy.split(amp_mask, len(iblocks))
+            cent_mask_split = numpy.split(cent_mask, len(iblocks))
+            fwhm_G_mask_split = numpy.split(fwhm_G_mask, len(iblocks))
+            fwhm_L_mask_split = numpy.split(fwhm_L_mask, len(iblocks))
+            for j, iblock in enumerate(iblocks):
+                dummy_amp[iblock] = amp_split[j]
+                dummy_cent[iblock] = cent_split[j]
+                dummy_fwhm_G[iblock] = fwhm_G_split[j]
+                dummy_fwhm_L[iblock] = fwhm_L_split[j]
+                dummy_amp_mask[iblock] = amp_mask_split[j]
+                dummy_cent_mask[iblock] = cent_mask_split[j]
+                dummy_fwhm_G_mask[iblock] = fwhm_G_mask_split[j]
+                dummy_fwhm_L_mask[iblock] = fwhm_L_mask_split[j]
+
+            # update traces
+            trace_amp.setSlice(icolumn, axis="y", data=numpy.concatenate(dummy_amp), mask=numpy.concatenate(dummy_amp_mask))
+            trace_cent.setSlice(icolumn, axis="y", data=numpy.concatenate(dummy_cent), mask=numpy.concatenate(dummy_cent_mask))
+            trace_fwhm_G.setSlice(icolumn, axis="y", data=numpy.concatenate(dummy_fwhm_G), mask=numpy.concatenate(dummy_fwhm_G_mask))
+            trace_fwhm_L.setSlice(icolumn, axis="y", data=numpy.concatenate(dummy_fwhm_L), mask=numpy.concatenate(dummy_fwhm_L_mask))
+            trace_amp._good_fibers = numpy.arange(trace_amp._fibers)[~numpy.all(trace_amp._mask, axis=1)]
+            trace_cent._good_fibers = numpy.arange(trace_cent._fibers)[~numpy.all(trace_cent._mask, axis=1)]
+            trace_fwhm_G._good_fibers = numpy.arange(trace_fwhm_G._fibers)[~numpy.all(trace_fwhm_G._mask, axis=1)]
+            trace_fwhm_L._good_fibers = numpy.arange(trace_fwhm_L._fibers)[~numpy.all(trace_fwhm_L._mask, axis=1)]
+        else:
+            # update traces
+            trace_amp.setSlice(icolumn, axis="y", data=amp_slice, mask=amp_mask)
+            trace_cent.setSlice(icolumn, axis="y", data=cent_slice, mask=cent_mask)
+            trace_fwhm_G.setSlice(icolumn, axis="y", data=fwhm_G_slice, mask=fwhm_G_mask)
+            trace_fwhm_L.setSlice(icolumn, axis="y", data=fwhm_L_slice, mask=fwhm_L_mask)
+
+        # compute residuals
+        integral_mod = numpy.trapz(mod_joint(img_slice._pixels), img_slice._pixels) or numpy.nan
+        integral_dat = numpy.trapz(img_slice._data, img_slice._pixels)
+        residuals.append((integral_dat - integral_mod) / integral_dat * 100)
+
+        # compute fitted model stats
+        chisq_red = bn.nansum((mod_joint(img_slice._pixels) - img_slice._data)[~img_slice._mask]**2 / img_slice._error[~img_slice._mask]**2) / (img._dim[0] - 1 - 3)
+        log.info(f"joint model {chisq_red = :.2f}")
+        if amp_mask.all() or cent_mask.all() or fwhm_G_mask.all() or fwhm_L_mask.all():
+            continue
+        min_amp, max_amp, median_amp = bn.nanmin(amp_slice[~amp_mask]), bn.nanmax(amp_slice[~amp_mask]), bn.nanmedian(amp_slice[~amp_mask])
+        min_cent, max_cent, median_cent = bn.nanmin(cent_slice[~cent_mask]), bn.nanmax(cent_slice[~cent_mask]), bn.nanmedian(cent_slice[~cent_mask])
+        min_fwhm_G, max_fwhm_G, median_fwhm_G = bn.nanmin(fwhm_G_slice[~fwhm_G_mask]), bn.nanmax(fwhm_G_slice[~fwhm_G_mask]), bn.nanmedian(fwhm_G_slice[~fwhm_G_mask])
+        min_fwhm_L, max_fwhm_L, median_fwhm_L = bn.nanmin(fwhm_L_slice[~fwhm_L_mask]), bn.nanmax(fwhm_L_slice[~fwhm_L_mask]), bn.nanmedian(fwhm_L_slice[~fwhm_L_mask])
+        log.info(f"joint model amplitudes: {min_amp = :.2f}, {max_amp = :.2f}, {median_amp = :.2f}")
+        log.info(f"joint model centroids: {min_cent = :.2f}, {max_cent = :.2f}, {median_cent = :.2f}")
+        log.info(f"joint model FWHM_Gs: {min_fwhm_G = :.2f}, {max_fwhm_G = :.2f}, {median_fwhm_G = :.2f}")
+        log.info(f"joint model FWHM_Ls: {min_fwhm_L = :.2f}, {max_fwhm_L = :.2f}, {median_fwhm_L = :.2f}")
+
+    # smooth all trace by a polynomial
+    if fit_poly:
+        log.info(f"fitting peak trace with {deg_amp}-deg polynomial")
+        trace_amp.fit_polynomial(deg_amp, poly_kind="poly")
+        log.info(f"fitting centroid trace with {deg_cent}-deg polynomial")
+        trace_cent.fit_polynomial(deg_cent, poly_kind="poly")
+        log.info(f"fitting FWHM_G trace with {deg_fwhm_G}-deg polynomial")
+        trace_fwhm_G.fit_polynomial(deg_fwhm_G, poly_kind="poly")
+        log.info(f"fitting FWHM_L trace with {deg_fwhm_L}-deg polynomial")
+        trace_fwhm_L.fit_polynomial(deg_fwhm_L, poly_kind="poly")
+        # set bad fibers in trace mask
+        trace_amp._mask[bad_fibers] = True
+        trace_cent._mask[bad_fibers] = True
+        trace_fwhm_G._mask[bad_fibers] = True
+        trace_fwhm_L._mask[bad_fibers] = True
+
+        # linearly interpolate coefficients at masked fibers
+        if interpolate_missing:
+            log.info(f"interpolating coefficients at {bad_fibers.sum()} masked fibers")
+            trace_amp.interpolate_coeffs()
+            trace_cent.interpolate_coeffs()
+            trace_fwhm_G.interpolate_coeffs()
+            trace_fwhm_L.interpolate_coeffs()
+    else:
+        # interpolate traces along X axis to fill in missing data
+        log.info("interpolating traces along X axis to fill in missing data")
+        trace_amp.interpolate_data(axis="X")
+        trace_cent.interpolate_data(axis="X")
+        trace_fwhm_G.interpolate_data(axis="X")
+        trace_fwhm_L.interpolate_data(axis="X")
+        # set bad fibers in trace mask
+        trace_amp._mask[bad_fibers] = True
+        trace_cent._mask[bad_fibers] = True
+        trace_fwhm_G._mask[bad_fibers] = True
+        trace_fwhm_L._mask[bad_fibers] = True
+
+        if interpolate_missing:
+            log.info("interpolating bad fibers")
+            trace_amp.interpolate_data(axis="Y")
+            trace_cent.interpolate_data(axis="Y")
+            trace_fwhm_G.interpolate_data(axis="Y")
+            trace_fwhm_L.interpolate_data(axis="Y")
+
+    # write output traces
+    log.info(f"writing amplitude trace to '{os.path.basename(out_trace_amp)}'")
+    trace_amp.writeFitsData(out_trace_amp)
+    log.info(f"writing centroid trace to '{os.path.basename(out_trace_cent)}'")
+    trace_cent.writeFitsData(out_trace_cent)
+    log.info(f"writing FWHM_G trace to '{os.path.basename(out_trace_fwhm_G)}'")
+    trace_fwhm_G.writeFitsData(out_trace_fwhm_G)
+    log.info(f"writing FWHM_L trace to '{os.path.basename(out_trace_fwhm_L)}'")
+    trace_fwhm_L.writeFitsData(out_trace_fwhm_L)
+    if out_trace_cent_guess is not None:
+        log.info(f"writing guess centroids trace to '{os.path.basename(out_trace_cent_guess)}'")
+        centroids.writeFitsData(out_trace_cent_guess)
+
+    # plot results
+    log.info("plotting results")
+    camera = img._header["CCD"]
+    # residuals
+    fig, ax = create_subplots(to_display=display_plots, nrows=1, ncols=1, figsize=(15,7))
+    fig.suptitle(f"Residuals of joint model for {camera = }")
+    ax.plot(columns, residuals, "o", color="tab:red", ms=10)
+    ax.axhline(0, color="0.2", ls="--", lw=1)
+    ax.grid(ls="--", color="0.9", lw=0.5, zorder=0)
+    ax.set_xlabel("X (pixel)")
+    ax.set_ylabel("residuals (%)")
+    save_fig(
+        fig,
+        product_path=out_trace_amp,
+        to_display=display_plots,
+        figure_path="qa",
+        label="residuals_int_columns"
+    )
+
+    # profile models vs data
+    fig, ax = create_subplots(to_display=display_plots, figsize=(15,7))
+    fig.suptitle(f"Profile fitting residuals for {camera = }")
+    fig.supylabel("residuals (%)")
+    fig.supxlabel("Y (pixel)")
+
+    colors = plt.cm.coolwarm(numpy.linspace(0, 1, len(columns)))
+    idx = numpy.argsort(columns)
+    for i in idx:
+        icolumn = columns[i]
+
+        joint_mod = mod_columns[i](img_slice._pixels)
+
+        img_slice = img.getSlice(icolumn, axis="y")
+        img_slice._data[(img_slice._mask)|(joint_mod<=0)] = numpy.nan
+
+        weights = img_slice._data / bn.nansum(img_slice._data) * 500
+        residuals = (joint_mod - img_slice._data) / img_slice._data * 100
+        ax.scatter(img_slice._pixels, residuals, s=weights, lw=0, color=colors[i])
+        ax.set_ylim(-50, 50)
+    save_fig(
+        fig,
+        product_path=out_trace_amp,
+        to_display=display_plots,
+        figure_path="qa",
+        label="residuals_columns"
+    )
+    return centroids, trace_cent, trace_amp, trace_fwhm_G, trace_fwhm_L
+
+
+def image_gauss(image_path, amp_path, cent_path, fwhm_G_path, out_model, out_ratio):
+    '''
+    This function make a model and a ratio image from parameters already calculate
+
+    Parameters
+    ----------
+    image_path : str
+        path to input image
+    amp_path : str
+        path to amplitud trace
+    cent_path :  str
+        path to centroid trace
+    fwhm_G_path : str
+        path to fwhm gaussian trace
+    out_model : str
+        path for the model image
+    out_ratio : str
+        path for the ratio image
+
+    Returns
+    ----------
+    model_image : lvmdrp.core.image.Image
+        A recreation of the observational image
+    ratio_image : lvmdrp.core.image.Image
+        A reason between the observational and the model image
+    '''
+
+    if os.path.isfile(out_model) and os.path.isfile(out_ratio):
+        model_image = Image() # imagen vacio
+        model_image.loadFitsData(out_model)
+
+        model_ratio = Image() # imagen vacio
+        model_ratio.loadFitsData(out_ratio)
+
+        return model_ratio, model_image
+
+    median_box = (1, 10)
+    coadd = 20
+
+    img = Image() # imagen vacio
+    img.loadFitsData(image_path)
+
+    img.setData(data=numpy.nan_to_num(img._data), error=numpy.nan_to_num(img._error))
+
+    # perform median filtering along the dispersion axis to clean cosmic rays
+    median_box = tuple(map(lambda x: max(x, 1), median_box))
+
+    if median_box != (1, 1):
+        img = img.replaceMaskMedian(*median_box) # Replace bad pixels with the median value of pixel in a rectangular filter window
+        img = img.medianImg(median_box) #  return median filtered image with the given kernel size
+
+    # coadd images along the dispersion axis to increase the S/N of the peaks
+    if coadd != 0:
+        coadd_kernel = numpy.ones((1, coadd), dtype="uint8") #se especifica el axis
+        img = img.convolveImg(coadd_kernel) # Return a collapsed cut as a spectrum object along one axis
+
+
+    amp = TraceMask()
+    centroid = TraceMask()
+    fwhm_G = TraceMask()
+    # guarda en el objeto centroid el contenido del archivo
+    amp.loadFitsData(amp_path)
+    centroid.loadFitsData(cent_path)
+    fwhm_G.loadFitsData(fwhm_G_path)
+
+    ncolumns = centroid._data.shape[1]
+    y_pixels = numpy.arange(img._data.shape[0])
+
+    gauss_list = []
+
+    for column in range(ncolumns):
+        c = centroid._data[:, column]
+        a = amp._data[:, column]
+        f_g = fwhm_G._data[:, column]
+        param = numpy.concatenate([a, c, f_g/2.354])
+        gauss = fp.Gaussians(param)
+
+        # evaluar Modelo
+        ev = gauss(y_pixels)
+        gauss_list.append(ev)
+
+    gauss_array = numpy.array(gauss_list).T
+
+    model_image = copy(img)
+    model_image._data = gauss_array # instancia de image
+
+    model_ratio = model_image / img
+
+    model_image.writeFitsData(out_model)
+
+    model_ratio.writeFitsData(out_ratio)
+
+    return model_ratio, model_image
+
+
+def image_fitting_voigt(img_path, amp_path, cent_path, fwhm_G_path, fwhm_L_path, out_model, out_ratio):
+    '''
+    This function make a model and a ratio image from parameters already calculate
+
+    Parameters
+    ----------
+    image_path : str
+        path to input image
+    amp_path : str
+        path to amplitud trace
+    cent_path :  str
+        path to centroid trace
+    fwhm_G_path : str
+        path to fwhm gaussian trace
+    fwhm_L_path : str
+        path to fwhm lorentzian trace
+    out_model : str
+        path for the model image
+    out_ratio : str
+        path for the ratio image
+
+    Returns
+    ----------
+    model_image : lvmdrp.core.image.Image
+        A recreation of the observational image
+    ratio_image : lvmdrp.core.image.Image
+        A reason between the observational and the model image
+    '''
+
+    if os.path.isfile(out_model) and os.path.isfile(out_ratio):
+        model_image = Image() # imagen vacio
+        model_image.loadFitsData(out_model)
+
+        model_ratio = Image() # imagen vacio
+        model_ratio.loadFitsData(out_ratio)
+
+        return model_ratio, model_image
+
+    median_box = (1, 10)
+    coadd = 20
+
+    img = Image() # imagen vacio
+    img.loadFitsData(img_path)
+
+    img.setData(data=numpy.nan_to_num(img._data), error=numpy.nan_to_num(img._error))
+
+    # perform median filtering along the dispersion axis to clean cosmic rays
+    median_box = tuple(map(lambda x: max(x, 1), median_box))
+
+    if median_box != (1, 1):
+        img = img.replaceMaskMedian(*median_box) # Replace bad pixels with the median value of pixel in a rectangular filter window
+        img = img.medianImg(median_box) #  return median filtered image with the given kernel size
+
+    # coadd images along the dispersion axis to increase the S/N of the peaks
+    if coadd != 0:
+        coadd_kernel = numpy.ones((1, coadd), dtype="uint8") #se especifica el axis
+        img = img.convolveImg(coadd_kernel) # Return a collapsed cut as a spectrum object along one axis.
+
+    amp = TraceMask()
+    centroid = TraceMask()
+    fwhm_G = TraceMask()
+    fwhm_L = TraceMask()
+
+    #guarda en el objeto centroid el contenido del archivo
+
+    amp.loadFitsData(amp_path)
+    centroid.loadFitsData(cent_path)
+    fwhm_G.loadFitsData(fwhm_G_path)
+    fwhm_L.loadFitsData(fwhm_L_path)
+
+    ncolumns = centroid._data.shape[1]
+    y_pixels = numpy.arange(img._data.shape[0])
+
+    voigt_list = []
+
+    for column in range(ncolumns):
+        c = centroid._data[:, column]
+        a = amp._data[:, column]
+        f_g = fwhm_G._data[:, column]
+        f_l = fwhm_L._data[:, column]
+        param = numpy.concatenate([a, c, f_g/2.354, f_l/2.354])
+        voigts = fp.Voigts(param)
+
+        # Evaluar Modelo
+        ev = voigts(y_pixels)
+        voigt_list.append(ev)
+
+    voigt_array = numpy.array(voigt_list).T
+
+    model_image = copy(img)
+    model_image._data = voigt_array # instancia de image
+
+    model_ratio = model_image / img
+
+    model_image.writeFitsData(out_model)
+
+    model_ratio.writeFitsData(out_ratio)
+
+    return model_ratio, model_image
