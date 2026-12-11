@@ -126,7 +126,7 @@ a frame already corrected is left as it is. ``--skip-flatgrad`` leaves the corre
 channel, including the sky and standard-star fibers, is divided by the spectrograph factors, and
 the science fibers also by the plane, with the model of the exposure's calibration epoch
 (:func:`~lvmdrp.functions.flatgradient.correct_frames`). The steps after the lvmFrames are then run
-again: sky interpolation, resampling, flux calibration, joining and sky subtraction. The
+again: flux-calibration sky, resampling, flux calibration, joining and sky subtraction. The
 correction is recorded as ``HIERARCH FFCORR ...`` cards in each lvmFrame, so that a rerun replaces
 it rather than adding to it.
 

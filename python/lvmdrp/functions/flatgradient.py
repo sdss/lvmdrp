@@ -1407,7 +1407,7 @@ def correct_frames(frame_paths: Dict[str, str], cframe_path: str, mjd: int, drpv
     lvmCFrame and the model files of its epoch, if they exist (see
     :func:`frame_coefficients`), and applied to every fiber of each channel's
     lvmFrame (see :func:`apply_frame_correction`), replacing any earlier correction.
-    The steps after the lvmFrames (sky interpolation, resampling, flux calibration,
+    The steps after the lvmFrames (flux-calibration sky, resampling, flux calibration,
     joining, sky subtraction) have to be run again afterwards.
 
     Args:

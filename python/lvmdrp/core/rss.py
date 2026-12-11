@@ -122,9 +122,6 @@ class RSS(FiberRows):
         wave, lsf = None, None
         cent_trace, width_trace = None, None
         sky, sky_error = None, None
-        sky_east, sky_east_error = None, None
-        sky_west, sky_west_error = None, None
-        supersky, supersky_error = None, None
         fluxcal_std, fluxcal_sci, fluxcal_mod = None, None, None
         slitmap = None
         with pyfits.open(in_rss, uint=True, do_not_scale_image_data=True, memmap=False) as hdus:
@@ -152,18 +149,6 @@ class RSS(FiberRows):
                     sky = hdu.data.astype("float32")
                 if hdu.name == "SKY_ERROR":
                     sky_error = hdu.data.astype("float32")
-                if hdu.name == "SKY_EAST":
-                    sky_east = hdu.data.astype("float32")
-                if hdu.name == "SKY_EAST_ERROR":
-                    sky_east_error = hdu.data.astype("float32")
-                if hdu.name == "SKY_WEST":
-                    sky_west = hdu.data.astype("float32")
-                if hdu.name == "SKY_WEST_ERROR":
-                    sky_west_error = hdu.data.astype("float32")
-                if hdu.name == "SUPERSKY":
-                    supersky = hdu
-                if hdu.name == "SUPERSKY_ERROR":
-                    supersky_error = hdu
                 if hdu.name == "FLUXCAL_STD":
                     fluxcal_std = hdu
                 if hdu.name == "FLUXCAL_SCI":
@@ -185,12 +170,6 @@ class RSS(FiberRows):
                 width_trace=width_trace,
                 sky=sky,
                 sky_error=sky_error,
-                sky_east=sky_east,
-                sky_east_error=sky_east_error,
-                sky_west=sky_west,
-                sky_west_error=sky_west_error,
-                supersky=supersky,
-                supersky_error=supersky_error,
                 header=header,
                 slitmap=slitmap,
                 fluxcal_std=fluxcal_std,
@@ -241,10 +220,6 @@ class RSS(FiberRows):
                     sky_out = rss._sky
                 if rss._sky_error is not None:
                     sky_error_out = rss._sky_error
-                if rss._supersky is not None:
-                    supersky_out = rss._supersky
-                if rss._supersky_error is not None:
-                    supersky_error_out = rss._supersky_error
                 if rss._header is not None:
                     hdrs.append(Header(rss.getHeader()))
                 if rss._fluxcal_std is not None:
@@ -288,14 +263,6 @@ class RSS(FiberRows):
                     sky_error_out = numpy.concatenate((sky_error_out, rss._sky_error), axis=0)
                 else:
                     sky_error_out = None
-                if rss._supersky is not None:
-                    supersky_out = rss.stack_supersky((supersky_out, rss._supersky))
-                else:
-                    supersky_out = None
-                if rss._supersky_error is not None:
-                    supersky_error_out = rss.stack_supersky((supersky_error_out, rss._supersky_error))
-                else:
-                    supersky_error_out = None
                 if rss._header is not None:
                     hdrs.append(Header(rss.getHeader()))
                 if rss._fluxcal_std is not None:
@@ -343,8 +310,6 @@ class RSS(FiberRows):
             lsf_trace=lsf_trace_out,
             sky=sky_out,
             sky_error=sky_error_out,
-            supersky=supersky_out,
-            supersky_error=supersky_error_out,
             header=hdr_out,
             slitmap=slitmap_out,
             fluxcal_std=fluxcal_std_out,
@@ -384,7 +349,6 @@ class RSS(FiberRows):
 
         # optionally interpolate if the merged wavelengths are not monotonic
         fluxes, errors, masks, lsfs, skies, sky_errors = [], [], [], [], [], []
-        skies_e, skies_w, sky_e_errors, sky_w_errors = [], [], [], []
         fluxcals_sci, fluxcals_std, fluxcals_mod = [], [], []
         if numpy.all(numpy.isclose(sampling, sampling[0], atol=1e-2)):
             log.info(f"current wavelength sampling: min = {sampling.min():.2f}, max = {sampling.max():.2f}")
@@ -397,10 +361,6 @@ class RSS(FiberRows):
                 lsfs.append(rss._lsf)
                 skies.append(rss._sky)
                 sky_errors.append(rss._sky_error)
-                skies_e.append(rss._sky_east)
-                sky_e_errors.append(rss._sky_east_error)
-                skies_w.append(rss._sky_west)
-                sky_w_errors.append(rss._sky_west_error)
                 fluxcals_std.append(rss._fluxcal_std.to_pandas().values.T if rss._fluxcal_std is not None else None)
                 fluxcals_sci.append(rss._fluxcal_sci.to_pandas().values.T if rss._fluxcal_sci is not None else None)
                 fluxcals_mod.append(rss._fluxcal_mod.to_pandas().values.T if rss._fluxcal_mod is not None else None)
@@ -410,10 +370,6 @@ class RSS(FiberRows):
             lsfs = numpy.asarray(lsfs)
             skies = numpy.asarray(skies)
             sky_errors = numpy.asarray(sky_errors)
-            skies_e = numpy.asarray(skies_e)
-            sky_e_errors = numpy.asarray(sky_e_errors)
-            skies_w = numpy.asarray(skies_w)
-            sky_w_errors = numpy.asarray(sky_w_errors)
             fluxcals_std = numpy.asarray(fluxcals_std)
             fluxcals_sci = numpy.asarray(fluxcals_sci)
             fluxcals_mod = numpy.asarray(fluxcals_mod)
@@ -465,22 +421,6 @@ class RSS(FiberRows):
                 new_sky_error = numpy.sqrt(bn.nansum(sky_errors ** 2 * weights ** 2, axis=0))
             else:
                 new_sky_error = None
-            if rss._sky_east is not None:
-                new_skye = bn.nansum(skies_e * weights, axis=0)
-            else:
-                new_skye = None
-            if rss._sky_east_error is not None:
-                new_skye_error = numpy.sqrt(bn.nansum(sky_e_errors ** 2 * weights ** 2, axis=0))
-            else:
-                new_skye_error = None
-            if rss._sky_west is not None:
-                new_skyw = bn.nansum(skies_w * weights, axis=0)
-            else:
-                new_skyw = None
-            if rss._sky_west_error is not None:
-                new_skyw_error = numpy.sqrt(bn.nansum(sky_w_errors ** 2 * weights ** 2, axis=0))
-            else:
-                new_skyw_error = None
             if rss._fluxcal_std is not None:
                 df = rss._fluxcal_std.to_pandas().drop(columns={"mean", "rms"})
                 col_selection = df.notna().any()
@@ -530,22 +470,6 @@ class RSS(FiberRows):
                 new_sky_error = numpy.sqrt(bn.nanmean(sky_errors ** 2, axis=0))
             else:
                 new_sky_error = None
-            if skies_e.size != 0:
-                new_skye = bn.nanmean(skies_e, axis=0)
-            else:
-                new_skye = None
-            if sky_e_errors.size != 0:
-                new_skye_error = numpy.sqrt(bn.nanmean(sky_e_errors ** 2, axis=0))
-            else:
-                new_skye_error = None
-            if skies_w.size != 0:
-                new_skyw = bn.nanmean(skies_w, axis=0)
-            else:
-                new_skyw = None
-            if sky_w_errors.size != 0:
-                new_skyw_error = numpy.sqrt(bn.nanmean(sky_w_errors ** 2, axis=0))
-            else:
-                new_skyw_error = None
             if rss._fluxcal_std is not None:
                 new_fluxcal_std = Table(bn.nanmean(fluxcals_std, axis=0).T, columns=rss._fluxcal_std.colnames)
             else:
@@ -578,10 +502,6 @@ class RSS(FiberRows):
             lsf=new_lsf,
             sky=new_sky,
             sky_error=new_sky_error,
-            sky_east=new_skye,
-            sky_east_error=new_skye_error,
-            sky_west=new_skyw,
-            sky_west_error=new_skyw_error,
             fluxcal_std=new_fluxcal_std,
             fluxcal_sci=new_fluxcal_sci,
             fluxcal_mod=new_fluxcal_mod,
@@ -667,12 +587,6 @@ class RSS(FiberRows):
         mask=None,
         sky=None,
         sky_error=None,
-        supersky=None,
-        supersky_error=None,
-        sky_east=None,
-        sky_east_error=None,
-        sky_west=None,
-        sky_west_error=None,
         shape=None,
         size=None,
         cent_trace=None,
@@ -704,11 +618,7 @@ class RSS(FiberRows):
             good_fibers,
             fiber_type,
         )
-        self._supersky = None
-        self._supersky_error = None
-        self.set_sky(sky_master=sky, sky_master_error=sky_error,
-                     sky_east=sky_east, sky_east_error=sky_east_error,
-                     sky_west=sky_west, sky_west_error=sky_west_error)
+        self.set_sky(sky_master=sky, sky_master_error=sky_error)
 
         # set fiber traces information if available
         self.set_cent_trace(cent_trace)
@@ -720,12 +630,6 @@ class RSS(FiberRows):
 
         self.set_lsf_trace(lsf_trace)
         self.set_lsf_array(lsf)
-
-        # set supersky information if available
-        if supersky is not None:
-            self.set_supersky(supersky)
-        if supersky_error is not None:
-            self.set_supersky_error(supersky_error)
 
         self.set_fluxcal(fluxcal_std, source="std")
         self.set_fluxcal(fluxcal_sci, source="sci")
@@ -1059,11 +963,7 @@ class RSS(FiberRows):
 
         return wave, res_elements, wave_start, wave_disp
 
-    def set_sky(self, sky_master=None, sky_master_error=None, sky_east=None, sky_east_error=None, sky_west=None, sky_west_error=None):
-        self._sky_east = sky_east
-        self._sky_east_error = sky_east_error
-        self._sky_west = sky_west
-        self._sky_west_error = sky_west_error
+    def set_sky(self, sky_master=None, sky_master_error=None):
         self._sky = sky_master
         self._sky_error = sky_master_error
 
@@ -1074,94 +974,11 @@ class RSS(FiberRows):
             header["OBJECT"] = "sky"
         return RSS(data=self._sky, error=self._sky_error, mask=self._mask, wave=self._wave, lsf=self._lsf, header=header)
 
-    def set_supersky(self, supersky):
-        if isinstance(supersky, pyfits.BinTableHDU):
-            self._supersky = Table(supersky.data)
-        elif isinstance(supersky, Table):
-            self._supersky = supersky
-        elif isinstance(supersky, tuple):
-            wave, knots, coeffs, degree, telescope = supersky
-            self._supersky = self.tck_to_table(wave, knots, coeffs, degree, telescope)
-        else:
-            raise TypeError(f"Invalid {supersky} value. Valid types are 'astropy.io.fits.BinTableHDU', 'astropy.table.Table' and 'tuple'")
-
-    def set_supersky_error(self, supersky_error):
-        if isinstance(supersky_error, pyfits.BinTableHDU):
-            self._supersky_error = Table(supersky_error.data)
-        elif isinstance(supersky_error, Table):
-            self._supersky_error = supersky_error
-        elif isinstance(supersky_error, tuple):
-            wave, knots, coeffs, degree, telescope = supersky_error
-            self._supersky_error = self.tck_to_table(wave, knots, coeffs, degree, telescope)
-        else:
-            raise TypeError(f"Invalid {supersky_error} value. Valid types are 'astropy.io.fits.BinTableHDU', 'astropy.table.Table' and 'tuple'")
-
-    def get_supersky(self):
-        return self._supersky
-
-    def get_supersky_error(self):
-        return self._supersky_error
-
-    def eval_supersky(self, supersky=None, supersky_error=None):
-
-        # get supersky spline parameters
-        supersky = self._supersky if supersky is None else supersky
-        supersky_error = self._supersky_error if supersky_error is None else supersky_error
-        if supersky is None:
-            raise ValueError("Cannot evaluate super sky, spline parameters are None")
-        if supersky_error is None:
-            raise ValueError("Cannot evaluate super sky error, spline parameters are None")
-
-        telescopes = sorted(set(supersky["telescope"]))
-
-        # separate east and west
-        waves = dict(east=[], west=[])
-        supersky_spline = dict(east=[], west=[])
-        supersky_error_spline = dict(east=[], west=[])
-        for telescope in telescopes:
-            # separate by telescope
-            select_telescope = supersky["telescope"] == telescope
-            tcks, = tuple(zip(
-                supersky["wave"][select_telescope],
-                supersky["knots"][select_telescope],
-                supersky["coeffs"][select_telescope],
-                supersky["degree"][select_telescope]))
-
-            tcks_error, = tuple(zip(
-                supersky_error["wave"][select_telescope],
-                supersky_error["knots"][select_telescope],
-                supersky_error["coeffs"][select_telescope],
-                supersky_error["degree"][select_telescope]))
-
-            # separate wavelenths from spline parameters
-            wave = tcks[0]
-            wave = wave.reshape((-1, 4086))
-            tck = tcks[1:]
-            tck_error = tcks_error[1:]
-
-            # evaluate supersky
-            dlambda = numpy.ones(wave.shape) if self._header["BUNIT"].endswith("/Angstrom") else numpy.gradient(wave, axis=1)
-            sky = numpy.zeros(wave.shape)
-            error = numpy.zeros(wave.shape)
-            for i in range(self._fibers):
-                sky[i] = interpolate.splev(wave[i], tck) * dlambda[i]
-                error[i] = numpy.sqrt(interpolate.splev(wave[i], tck_error)) * dlambda[i]
-
-            # store supersky in dictionary
-            waves[telescope] = wave
-            supersky_spline[telescope] = sky
-            supersky_error_spline[telescope] = error
-
-        return waves, supersky_spline, supersky_error_spline
-
     def eval_master_sky(self, sky=None, sky_error=None):
         """Returns the flux-calibration sky as an RSS object
 
-        This is the sky computed independently by `combine_skies` for flux
-        calibration (`self._sky`/`self._sky_error`, e.g. the SCIMED Sci-fiber
-        median) -- distinct from `self._sky_east`/`self._sky_west`, which hold the
-        genuine per-telescope sky model written to the lvmCFrame's SKY_EAST/
-        SKY_WEST extensions.
+        This is the sky computed by `combine_skies` for flux calibration
+        (`self._sky`/`self._sky_error`, the SCIMED Sci-fiber median).
         """
         sky = sky if sky is not None else self._sky
         sky_error = sky_error if sky_error is not None else self._sky_error
@@ -1169,56 +986,6 @@ class RSS(FiberRows):
             return None
 
         return RSS(data=sky, error=sky_error, wave=self._wave)
-
-    def tck_to_table(self, wave, knots, coeffs, degree, telescope):
-        # pack arguments for validation
-        args = (wave, knots, coeffs, degree, telescope)
-        types = (numpy.ndarray, numpy.ndarray, numpy.ndarray, int, str)
-
-        tck_dict = dict(wave=[], knots=[], coeffs=[], degree=[], telescope=[])
-        if isinstance(wave, list):
-            # validate arguments list
-            assert all(isinstance(arg, list) for arg in args), "All objects must be instances of list"
-            # validate lists length
-            length_set = {len(arg) for arg in args}
-            assert len(length_set) == 1, "All lists must have the same length"
-
-            for knots, coeffs, degree, telescope in zip(args):
-                tck_dict["wave"].append(wave.ravel())
-                tck_dict["knots"].append(knots)
-                tck_dict["coeffs"].append(coeffs)
-                tck_dict["degree"].append(degree)
-                tck_dict["telescope"].append(telescope)
-        else:
-            # validate argument types
-            assert all(isinstance(arg, type_) for arg, type_ in zip(args, types)), "Invalid argument type"
-            tck_dict["wave"].append(wave.ravel())
-            tck_dict["knots"].append(knots)
-            tck_dict["coeffs"].append(coeffs)
-            tck_dict["degree"].append(degree)
-            tck_dict["telescope"].append(telescope)
-
-        return Table(tck_dict)
-
-    def stack_supersky(self, superskies):
-        if isinstance(superskies, list):
-            iterator = superskies
-        elif isinstance(superskies, Table):
-            iterator = []
-            for supersky in superskies:
-                iterator.extend(list(supersky.iterrows()))
-        else:
-            raise TypeError("superskies must be a list of tuples or an astropy.table.Table")
-
-        tck_dict = dict(wave=[], knots=[], coeffs=[], degree=[], telescope=[])
-        for wave, knots, coeffs, degree, telescope in iterator:
-            tck_dict["wave"].append(wave)
-            tck_dict["knots"].append(knots)
-            tck_dict["coeffs"].append(coeffs)
-            tck_dict["degree"].append(degree)
-            tck_dict["telescope"].append(telescope)
-
-        return Table(tck_dict)
 
     def getSpec(self, fiber):
         data = self._data[fiber, :]
@@ -1319,26 +1086,6 @@ class RSS(FiberRows):
             new_mask[:, ipix:fpix+1] = self._mask
         else:
             new_mask = None
-        if self._sky_east is not None:
-            new_sky_east = numpy.full((self._sky_east.shape[0], new_wave.size), numpy.nan, dtype=numpy.float32)
-            new_sky_east[:, ipix:fpix+1] = self._sky_east
-        else:
-            new_sky_east = None
-        if self._sky_east_error is not None:
-            new_sky_east_error = numpy.full((self._sky_east_error.shape[0], new_wave.size), numpy.nan, dtype=numpy.float32)
-            new_sky_east_error[:, ipix:fpix+1] = self._sky_east_error
-        else:
-            new_sky_east_error = None
-        if self._sky_west is not None:
-            new_sky_west = numpy.full((self._sky_west.shape[0], new_wave.size), numpy.nan, dtype=numpy.float32)
-            new_sky_west[:, ipix:fpix+1] = self._sky_west
-        else:
-            new_sky_west = None
-        if self._sky_west_error is not None:
-            new_sky_west_error = numpy.full((self._sky_west_error.shape[0], new_wave.size), numpy.nan, dtype=numpy.float32)
-            new_sky_west_error[:, ipix:fpix+1] = self._sky_west_error
-        else:
-            new_sky_west_error = None
         if self._sky is not None:
             new_sky = numpy.full((self._sky.shape[0], new_wave.size), numpy.nan, dtype=numpy.float32)
             new_sky[:, ipix:fpix+1] = self._sky
@@ -1380,10 +1127,6 @@ class RSS(FiberRows):
         self._data = new_data
         self._error = new_error
         self._mask = new_mask
-        self._sky_east = new_sky_east
-        self._sky_east_error = new_sky_east_error
-        self._sky_west = new_sky_west
-        self._sky_west_error = new_sky_west_error
         self._sky = new_sky
         self._sky_error = new_sky_error
         self._lsf = new_lsf
@@ -1713,14 +1456,6 @@ class RSS(FiberRows):
                 rss._sky /= dlambda
             if rss._sky_error is not None:
                 rss._sky_error /= dlambda
-            if rss._sky_east is not None:
-                rss._sky_east /= dlambda
-            if rss._sky_east_error is not None:
-                rss._sky_east_error /= dlambda
-            if rss._sky_west is not None:
-                rss._sky_west /= dlambda
-            if rss._sky_west_error is not None:
-                rss._sky_west_error /= dlambda
             unit = unit + "/Angstrom"
 
         rss._header["BUNIT"] = unit
@@ -1733,10 +1468,6 @@ class RSS(FiberRows):
             mask=numpy.zeros((rss._fibers, wave.size), dtype="bool"),
             sky=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky is not None else None,
             sky_error=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_error is not None else None,
-            sky_east=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_east is not None else None,
-            sky_east_error=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_east_error is not None else None,
-            sky_west=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_west is not None else None,
-            sky_west_error=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_west_error is not None else None,
             wave=wave,
             lsf=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._lsf is not None else None,
             cent_trace=rss._cent_trace,
@@ -1787,18 +1518,6 @@ class RSS(FiberRows):
             if rss._sky_error is not None:
                 f = _interp1d_finite(rss._wave[ifiber], rss._sky_error[ifiber], sel, method, numpy.nan)
                 new_rss._sky_error[ifiber] = f(wave).astype("float32")
-            if rss._sky_east is not None:
-                f = _interp1d_finite(rss._wave[ifiber], rss._sky_east[ifiber], sel, method, numpy.nan)
-                new_rss._sky_east[ifiber] = f(wave).astype("float32")
-            if rss._sky_east_error is not None:
-                f = _interp1d_finite(rss._wave[ifiber], rss._sky_east_error[ifiber], sel, method, numpy.nan)
-                new_rss._sky_east_error[ifiber] = f(wave).astype("float32")
-            if rss._sky_west is not None:
-                f = _interp1d_finite(rss._wave[ifiber], rss._sky_west[ifiber], sel, method, numpy.nan)
-                new_rss._sky_west[ifiber] = f(wave).astype("float32")
-            if rss._sky_west_error is not None:
-                f = _interp1d_finite(rss._wave[ifiber], rss._sky_west_error[ifiber], sel, method, numpy.nan)
-                new_rss._sky_west_error[ifiber] = f(wave).astype("float32")
 
         if not return_density:
             dlambda = numpy.gradient(wave)
@@ -1808,14 +1527,6 @@ class RSS(FiberRows):
                 new_rss._sky *= dlambda
             if new_rss._sky_error is not None:
                 new_rss._sky_error *= dlambda
-            if new_rss._sky_east is not None:
-                new_rss._sky_east *= dlambda
-            if new_rss._sky_east_error is not None:
-                new_rss._sky_east_error *= dlambda
-            if new_rss._sky_west is not None:
-                new_rss._sky_west *= dlambda
-            if new_rss._sky_west_error is not None:
-                new_rss._sky_west_error *= dlambda
             new_rss._header["BUNIT"] = unit.replace("/Angstrom", "")
 
         new_rss.setData(mask=True, select=(~numpy.isfinite(new_rss._data))|(new_rss._data==0)|(~numpy.isfinite(new_rss._error))|(new_rss._error==0))
@@ -1898,10 +1609,6 @@ class RSS(FiberRows):
             mask=numpy.zeros((rss._fibers, wave.size), dtype="bool"),
             sky=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky is not None else None,
             sky_error=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_error is not None else None,
-            sky_east=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_east is not None else None,
-            sky_east_error=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_east_error is not None else None,
-            sky_west=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_west is not None else None,
-            sky_west_error=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._sky_west_error is not None else None,
             wave=wave,
             lsf=numpy.zeros((rss._fibers, wave.size), dtype="float32") if rss._lsf is not None else None,
             cent_trace=rss._cent_trace,
@@ -1930,18 +1637,6 @@ class RSS(FiberRows):
                 f, ivar = resample_flux_density(wave, rss._wave[ifiber], rss._sky[ifiber], ivar=error_to_ivar(rss._sky_error[ifiber]))
                 new_rss._sky[ifiber] = f.astype("float32")
                 new_rss._sky_error[ifiber] = ivar_to_error(ivar).astype("float32")
-            if rss._sky_east is not None:
-                f, ivar = resample_flux_density(wave, rss._wave[ifiber], rss._sky_east[ifiber], ivar=error_to_ivar(rss._sky_east_error[ifiber]))
-                new_rss._sky_east[ifiber] = f.astype("float32")
-                new_rss._sky_east_error[ifiber] = ivar_to_error(ivar).astype("float32")
-            if rss._sky_west is not None:
-                f, ivar = resample_flux_density(wave, rss._wave[ifiber], rss._sky_west[ifiber], ivar=error_to_ivar(rss._sky_west_error[ifiber]))
-                new_rss._sky_west[ifiber] = f.astype("float32")
-                new_rss._sky_west_error[ifiber] = ivar_to_error(ivar).astype("float32")
-        # add supersky information if available
-        if rss._supersky is not None:
-            new_rss.set_supersky(rss._supersky)
-            new_rss.set_supersky_error(rss._supersky_error)
 
         # new_rss.setData(data=numpy.nan, error=numpy.nan, select=new_rss._data==0)
 
@@ -3182,14 +2877,6 @@ class RSS(FiberRows):
                 self._sky[self._mask] = numpy.nan
             if self._sky_error is not None:
                 self._sky_error[self._mask] = numpy.nan
-            if self._sky_east is not None:
-                self._sky_east[self._mask] = numpy.nan
-            if self._sky_east_error is not None:
-                self._sky_east_error[self._mask] = numpy.nan
-            if self._sky_west is not None:
-                self._sky_west[self._mask] = numpy.nan
-            if self._sky_west_error is not None:
-                self._sky_west_error[self._mask] = numpy.nan
 
         return self
 
@@ -3557,9 +3244,7 @@ class RSS(FiberRows):
         return x, y, z, coeffs, factor, science_g
 
     # airmass keyword of the spectra calibrated together, as in apply_fluxcal
-    _FLUXCAL_GROUPS = {"SCIAM": ("_data", "_error", "_sky", "_sky_error"),
-                       "SKYEAM": ("_sky_east", "_sky_east_error"),
-                       "SKYWAM": ("_sky_west", "_sky_west_error")}
+    _FLUXCAL_GROUPS = {"SCIAM": ("_data", "_error", "_sky", "_sky_error")}
 
     def telluric_transmissions(self, lsf=None, telluric_corrector=None, airmass_keys=("SCIAM", "SKYEAM", "SKYWAM")):
         """Telluric transmissions divided into the 'MOD' sensitivity by the flux calibration
@@ -3735,18 +3420,6 @@ class RSS(FiberRows):
             hdus.append(pyfits.ImageHDU(self._sky.astype("float32"), name="SKY"))
         if self._sky_error is not None:
             hdus.append(pyfits.ImageHDU(self._sky_error.astype("float32"), name="SKY_ERROR"))
-        if self._sky_east is not None:
-            hdus.append(pyfits.ImageHDU(self._sky_east.astype("float32"), name="SKY_EAST"))
-        if self._sky_east_error is not None:
-            hdus.append(pyfits.ImageHDU(self._sky_east_error.astype("float32"), name="SKY_EAST_ERROR"))
-        if self._sky_west is not None:
-            hdus.append(pyfits.ImageHDU(self._sky_west.astype("float32"), name="SKY_WEST"))
-        if self._sky_west_error is not None:
-            hdus.append(pyfits.ImageHDU(self._sky_west_error.astype("float32"), name="SKY_WEST_ERROR"))
-        if self._supersky is not None:
-            hdus.append(pyfits.BinTableHDU(self._supersky, name="SUPERSKY"))
-        if self._supersky_error is not None:
-            hdus.append(pyfits.BinTableHDU(self._supersky_error, name="SUPERSKY_ERROR"))
         if self._fluxcal_std is not None:
             hdus.append(pyfits.BinTableHDU(self._fluxcal_std, name="FLUXCAL_STD"))
         if self._fluxcal_sci is not None:
@@ -4047,30 +3720,18 @@ class lvmFFrame(lvmBaseProduct):
         mask = hdulist["MASK"].data.astype("bool")
         wave = hdulist["WAVE"].data
         lsf = hdulist["LSF"].data
-        sky_east = hdulist["SKY_EAST"].data
-        sky_east_error = numpy.divide(1, hdulist["SKY_EAST_IVAR"].data, where=hdulist["SKY_EAST_IVAR"].data != 0, out=numpy.zeros_like(hdulist["SKY_EAST_IVAR"].data))
-        sky_east_error = numpy.sqrt(sky_east_error)
-        sky_west = hdulist["SKY_WEST"].data
-        sky_west_error = numpy.divide(1, hdulist["SKY_WEST_IVAR"].data, where=hdulist["SKY_WEST_IVAR"].data != 0, out=numpy.zeros_like(hdulist["SKY_WEST_IVAR"].data))
-        sky_west_error = numpy.sqrt(sky_west_error)
         fluxcal_std = Table.read(hdulist["FLUXCAL_STD"])
         fluxcal_sci = Table.read(hdulist["FLUXCAL_SCI"])
         fluxcal_mod = Table.read(hdulist["FLUXCAL_MOD"])
         slitmap = Table.read(hdulist["SLITMAP"])
         return cls(data=data, error=error, mask=mask, header=header,
                    wave=wave, lsf=lsf,
-                   sky_east=sky_east, sky_east_error=sky_east_error,
-                   sky_west=sky_west, sky_west_error=sky_west_error,
                    fluxcal_std=fluxcal_std, fluxcal_sci=fluxcal_sci, fluxcal_mod=fluxcal_mod, slitmap=slitmap)
 
     def __init__(self, data=None, error=None, mask=None, header=None, wave=None, lsf=None,
-                 sky_east=None, sky_east_error=None,
-                 sky_west=None, sky_west_error=None,
                  fluxcal_std=None, fluxcal_sci=None, fluxcal_mod=None, slitmap=None, **kwargs):
         lvmBaseProduct.__init__(self, data=data, error=error, mask=mask, header=header,
                      wave=wave, lsf=lsf,
-                     sky_east=sky_east, sky_east_error=sky_east_error,
-                     sky_west=sky_west, sky_west_error=sky_west_error,
                      fluxcal_std=fluxcal_std, fluxcal_sci=fluxcal_sci, fluxcal_mod=fluxcal_mod, slitmap=slitmap)
 
         self._blueprint = dp.load_blueprint(name="lvmFFrame")
@@ -4088,10 +3749,6 @@ class lvmFFrame(lvmBaseProduct):
         self._template["IVAR"].header["BUNIT"] = (1 / u.Unit(flux_units)**2).unit.to_string()
         self._template["WAVE"].header["BUNIT"] = "Angstrom"
         self._template["LSF"].header["BUNIT"] = "Angstrom"
-        self._template["SKY_EAST"].header["BUNIT"] = flux_units
-        self._template["SKY_EAST_IVAR"].header["BUNIT"] = flux_units
-        self._template["SKY_WEST"].header["BUNIT"] = flux_units
-        self._template["SKY_WEST_IVAR"].header["BUNIT"] = flux_units
 
     def loadFitsData(self, in_file):
         self = lvmFFrame.from_file(in_file)
@@ -4111,10 +3768,6 @@ class lvmFFrame(lvmBaseProduct):
         self._template["MASK"].data = self._mask.astype("uint8")
         self._template["WAVE"].data = self._wave
         self._template["LSF"].data = self._lsf
-        self._template["SKY_EAST"].data = self._sky_east
-        self._template["SKY_EAST_IVAR"].data = numpy.divide(1, self._sky_east_error**2, where=self._sky_east_error != 0, out=numpy.zeros_like(self._sky_east_error))
-        self._template["SKY_WEST"].data = self._sky_west
-        self._template["SKY_WEST_IVAR"].data = numpy.divide(1, self._sky_west_error**2, where=self._sky_west_error != 0, out=numpy.zeros_like(self._sky_west_error))
         self._template["FLUXCAL_STD"] = pyfits.BinTableHDU(data=self._fluxcal_std, name="FLUXCAL_STD")
         self._template["FLUXCAL_SCI"] = pyfits.BinTableHDU(data=self._fluxcal_sci, name="FLUXCAL_SCI")
         self._template["FLUXCAL_MOD"] = pyfits.BinTableHDU(data=self._fluxcal_mod, name="FLUXCAL_MOD")
@@ -4142,30 +3795,18 @@ class lvmCFrame(lvmBaseProduct):
         mask = hdulist["MASK"].data.astype("bool")
         wave = hdulist["WAVE"].data
         lsf = hdulist["LSF"].data
-        sky_east = hdulist["SKY_EAST"].data
-        sky_east_error = numpy.divide(1, hdulist["SKY_EAST_IVAR"].data, where=hdulist["SKY_EAST_IVAR"].data != 0, out=numpy.zeros_like(hdulist["SKY_EAST_IVAR"].data))
-        sky_east_error = numpy.sqrt(sky_east_error)
-        sky_west = hdulist["SKY_WEST"].data
-        sky_west_error = numpy.divide(1, hdulist["SKY_WEST_IVAR"].data, where=hdulist["SKY_WEST_IVAR"].data != 0, out=numpy.zeros_like(hdulist["SKY_WEST_IVAR"].data))
-        sky_west_error = numpy.sqrt(sky_west_error)
         fluxcal_std = Table.read(hdulist["FLUXCAL_STD"])
         fluxcal_sci = Table.read(hdulist["FLUXCAL_SCI"])
         fluxcal_mod = Table.read(hdulist["FLUXCAL_MOD"])
         slitmap = Table.read(hdulist["SLITMAP"])
         return cls(data=data, error=error, mask=mask, header=header,
                    wave=wave, lsf=lsf,
-                   sky_east=sky_east, sky_east_error=sky_east_error,
-                   sky_west=sky_west, sky_west_error=sky_west_error,
                    fluxcal_std=fluxcal_std, fluxcal_sci=fluxcal_sci, fluxcal_mod=fluxcal_mod, slitmap=slitmap)
 
     def __init__(self, data=None, error=None, mask=None, header=None, slitmap=None, wave=None, lsf=None,
-                 sky_east=None, sky_east_error=None,
-                 sky_west=None, sky_west_error=None,
                  fluxcal_std=None, fluxcal_sci=None, fluxcal_mod=None, **kwargs):
         lvmBaseProduct.__init__(self, data=data, error=error, mask=mask, header=header,
                      wave=wave, lsf=lsf,
-                     sky_east=sky_east, sky_east_error=sky_east_error,
-                     sky_west=sky_west, sky_west_error=sky_west_error,
                      fluxcal_std=fluxcal_std, fluxcal_sci=fluxcal_sci, fluxcal_mod=fluxcal_mod, slitmap=slitmap)
 
         self._blueprint = dp.load_blueprint(name="lvmCFrame")
@@ -4183,10 +3824,6 @@ class lvmCFrame(lvmBaseProduct):
         self._template["IVAR"].header["BUNIT"] = (1 / u.Unit(flux_units)**2).unit.to_string()
         self._template["WAVE"].header["BUNIT"] = "Angstrom"
         self._template["LSF"].header["BUNIT"] = "Angstrom"
-        self._template["SKY_EAST"].header["BUNIT"] = flux_units
-        self._template["SKY_EAST_IVAR"].header["BUNIT"] = (1 / u.Unit(flux_units)**2).unit.to_string()
-        self._template["SKY_WEST"].header["BUNIT"] = flux_units
-        self._template["SKY_WEST_IVAR"].header["BUNIT"] = (1 / u.Unit(flux_units)**2).unit.to_string()
 
     def loadFitsData(self, in_file):
         self = lvmCFrame.from_file(in_file)
@@ -4206,10 +3843,6 @@ class lvmCFrame(lvmBaseProduct):
         self._template["MASK"].data = self._mask.astype("uint8")
         self._template["WAVE"].data = self._wave
         self._template["LSF"].data = self._lsf
-        self._template["SKY_EAST"].data = self._sky_east
-        self._template["SKY_EAST_IVAR"].data = numpy.divide(1, self._sky_east_error**2, where=self._sky_east_error != 0, out=numpy.zeros_like(self._sky_east_error))
-        self._template["SKY_WEST"].data = self._sky_west
-        self._template["SKY_WEST_IVAR"].data = numpy.divide(1, self._sky_west_error**2, where=self._sky_west_error != 0, out=numpy.zeros_like(self._sky_west_error))
         self._template["FLUXCAL_STD"] = pyfits.BinTableHDU(data=self._fluxcal_std, name="FLUXCAL_STD")
         self._template["FLUXCAL_SCI"] = pyfits.BinTableHDU(data=self._fluxcal_sci, name="FLUXCAL_SCI")
         self._template["FLUXCAL_MOD"] = pyfits.BinTableHDU(data=self._fluxcal_mod, name="FLUXCAL_MOD")

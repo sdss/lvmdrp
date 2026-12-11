@@ -10,7 +10,6 @@ import pandas as pd
 from typing import Union, List
 from collections.abc import Iterator
 from functools import lru_cache
-from itertools import groupby
 from pprint import pformat
 
 from typing import Tuple
@@ -21,9 +20,8 @@ import astropy.units as u
 from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
-from astropy.wcs import WCS
 from lvmdrp.core.constants import (CAMERAS, SPEC_CHANNELS, get_masters_dir, set_masters_dir, get_lvmcore_version,
-                                    get_lvmdrp_version, add_provenance)
+                                    get_lvmdrp_version)
 from lvmdrp.core.rss import RSS, lvmCFrame
 from lvmdrp.functions.astrometryMethod import add_astrometry
 from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame,
@@ -34,13 +32,13 @@ from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame
 
 from lvmdrp.functions.rssMethod import (determine_wavelength_solution, create_pixel_table, apply_fiberflat,
                                         resample_wavelength, shift_wave_skylines, join_spec_channels, stack_spectrographs)
-from lvmdrp.functions.skyMethod import interpolate_sky, combine_skies, quick_sky_subtraction
+from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames
 from lvmdrp.core import fluxcal
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
-                                   update_summary_file, convert_h5_to_fits)
+                                   update_summary_file, convert_h5_to_fits, drpall_path)
 from lvmdrp.utils.excludes import load_excludes, remove_excluded_frames
 from lvmdrp.utils.convert import tileid_grp
 from lvmdrp.utils.paths import get_master_mjd, mjd_from_expnum, get_calib_paths, group_calib_paths
@@ -811,176 +809,6 @@ def find_best_mdark(tileid: int, mjd: int, camera: str) -> str:
     return darks[0]
 
 
-def _parse_expnum_cam(name: str) -> tuple:
-    """ Parse the filename
-
-    Parse the camera and exposure number from the
-    filename.
-
-    Parameters
-    ----------
-    name : str
-        the name of the file
-
-    Returns
-    -------
-    tuple
-        the camera and exposure number
-    """
-    pp = pathlib.Path(name).stem
-    ss = pp.split('-')
-    return int(ss[-1]), ss[-2]
-
-
-def build_supersky(tileid: int, mjd: int, expnum: int, imagetype: str) -> fits.BinTableHDU:
-    """return super sky FITS table for a given exposure
-
-    Parameters
-    ----------
-    tileid : int
-        the sky tileid
-    mjd : int
-        the MJD of observation
-    expnum : int
-        the exposure number
-    imagetype : str
-        the image type
-
-    Returns
-    -------
-    fits.BinTableHDU
-        the super sky table
-    """
-    # select files for sky fibers
-    fsci_paths = sorted(path.expand("lvm_anc", mjd=mjd, tileid=tileid, drpver=drpver,
-                                kind="f", camera="*", imagetype=imagetype, expnum=expnum))
-
-    fsci_paths_cam = groupby(fsci_paths, lambda x: x.split("-")[-2])
-    sky_wave = []
-    sky = []
-    sky_error = []
-    fiberidx = []
-    spec = []
-    telescope = []
-    for cam, paths in fsci_paths_cam:
-        specid = int(cam[-1])
-        paths = sorted(list(paths))
-
-        for sci_path in paths:
-
-            # load flafielded camera frame
-            fsci = RSS()
-            fsci.loadFitsData(sci_path)
-
-            # convert to density units if necessary
-            if fsci._header["BUNIT"] == "electron":
-                dlambda = np.diff(fsci._wave, axis=1, append=2*(fsci._wave[:, -1] - fsci._wave[:, -2])[:, None])
-                fsci._data /= dlambda
-                fsci._error /= dlambda
-                fsci._header["BUNIT"] = "electron / Angstrom"
-
-            # sky fiber selection
-            slitmap = fsci._slitmap[fsci._slitmap["spectrographid"] == specid]
-            select_skye = slitmap["telescope"] == "SkyE"
-            select_skyw = slitmap["telescope"] == "SkyW"
-            fiberidx_e = np.repeat(np.where(select_skye)[0][:, None], fsci._pixels.size, axis=1)
-            fiberidx_w = np.repeat(np.where(select_skyw)[0][:, None], fsci._pixels.size, axis=1)
-
-            # create super sky table
-            nsam_e = np.sum(select_skye) * fsci._pixels.size
-            nsam_w = np.sum(select_skyw) * fsci._pixels.size
-            sky_wave.extend(fsci._wave[select_skye].ravel().tolist() + fsci._wave[select_skyw].ravel().tolist())
-            sky.extend(fsci._data[select_skye].ravel().tolist() + fsci._data[select_skyw].ravel().tolist())
-            sky_error.extend(fsci._error[select_skye].ravel().tolist() + fsci._error[select_skyw].ravel().tolist())
-            fiberidx.extend(fiberidx_e.ravel().tolist() + fiberidx_w.ravel().tolist())
-            spec.extend([specid] * (nsam_e + nsam_w))
-            telescope.extend(["east"] * nsam_e + ["west"] * nsam_w)
-    sort_idx = np.argsort(sky_wave)
-    wave_c = fits.Column(name="wave", array=np.array(sky_wave)[sort_idx], unit="Angstrom", format="E")
-    sky_c = fits.Column(name="sky", array=np.array(sky)[sort_idx], unit=fsci._header["BUNIT"], format="E")
-    sky_error_c = fits.Column(name="sky_error", array=np.array(sky_error)[sort_idx], unit=fsci._header["BUNIT"], format="E")
-    fiberidx_c = fits.Column(name="fiberidx", array=np.array(fiberidx)[sort_idx], format="J")
-    spec_c = fits.Column(name="spectrographid", array=np.array(spec)[sort_idx], format="J")
-    telescope_c = fits.Column(name="telescope", array=np.array(telescope)[sort_idx], format="4A")
-    supersky = fits.BinTableHDU.from_columns([wave_c, sky_c, sky_error_c, fiberidx_c, spec_c, telescope_c], name="SUPERSKY")
-
-    return supersky
-
-
-def combine_channels(tileid: int, mjd: int, expnum: int, imagetype: str):
-    """ Combine the spectrograph channels together
-
-    For a given exposure, combines the three spectograph channels together
-    into a single output lvm-CFrame file.  The input files are the
-    ancillary spectrograph-combined lvm-object-[channel]-[expnum] files.
-
-    Parameters
-    ----------
-    tileid : int
-        the sky tileid
-    mjd : int
-        the MJD of observation
-    expnum : int
-        the exposure number
-    imagetype : str
-        the image type
-    """
-
-    # find all the h object files
-    files = path.expand('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
-                         imagetype=imagetype, expnum=expnum, kind='', camera='*')
-    # filter out old lvm-object-sp?-*.fits files
-    files = sorted([f for f in files if not os.path.basename(f).startswith(f"lvm-{imagetype}-sp")], key=_parse_expnum_cam)
-
-    cframe_path = path.full("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind='CFrame')
-
-    log.info(f'combining channels for {expnum = }')
-    kwargs = get_config_options('reduction_steps.combine_channels')
-    log.info(f'custom configuration parameters for combine cameras: {repr(kwargs)}')
-
-    # combine the b, r, z channels together
-    rss_comb = join_spec_channels(in_rsss=files, out_rss=None, use_weights=True, **kwargs)
-
-    # build the wavelength axis
-    hdr = rss_comb._header
-    wcs = WCS(hdr)
-    n_wave = hdr['NAXIS1']
-    wl = wcs.spectral.all_pix2world(np.arange(n_wave), 0)[0].astype("float32")
-    wave = fits.ImageHDU((wl * u.m).to(u.angstrom).value, name='WAVE')
-
-    # update the primary header
-    hdr['SPEC'] = ', '.join([f"sp{specid+1}" for specid in range(3)])
-    hdr['FILENAME'] = pathlib.Path(cframe_path).name
-    hdr['DRPVER'] = drpver
-    add_provenance(hdr)
-
-    # remove the wcs from the primary header; add it to flux header
-    [hdr.pop(i, None) for i in wcs.to_header().keys()]
-
-    # create new hdr for flux extension
-    newhdr = {'BUNIT': hdr.pop("BUNIT", None)}
-    newhdr['BSCALE'] = hdr.pop("BSCALE", None)
-    newhdr['BZERO'] = hdr.pop("BZERO", None)
-    newhdr.update(wcs.to_header())
-
-    # create the new FITS file
-    prim = fits.PrimaryHDU(header=hdr)
-    flux = fits.ImageHDU(rss_comb._data, name='FLUX', header=fits.Header(newhdr))
-    err = fits.ImageHDU(rss_comb._error, name='ERROR')
-    mask = fits.ImageHDU(rss_comb._mask.astype("uint8"), name='MASK')
-    fwhm = fits.ImageHDU(rss_comb._lsf, name='FWHM')
-    sky = fits.ImageHDU(rss_comb._sky, name="SKY")
-    sky_error = fits.ImageHDU(rss_comb._sky_error, name="SKY_ERROR")
-
-    # build super sky
-    supersky = build_supersky(tileid, mjd, expnum, imagetype)
-
-    # write out new file
-    log.info(f'writing output file in {os.path.basename(cframe_path)}')
-    hdulist = fits.HDUList([prim, flux, err, mask, wave, fwhm, sky, sky_error, supersky, fibermap])
-    hdulist.writeto(cframe_path, overwrite=True)
-
-
 def combine_spectrographs(tileid: int, mjd: int, channel: str, expnum: int, imagetype: str) -> RSS:
     """ Combine the spectrographs together for a given exposure
 
@@ -1534,7 +1362,6 @@ def _flatgrad_name(filename: str) -> str:
 
 def science_reduction(expnum: int,
                       use_longterm_cals: bool = True, from_sandbox: bool = True,
-                      sky_weights: Tuple[float, float] = None,
                       fluxcal_method: str = 'MOD',
                       ncpus: int = None,
                       aperture_extraction: bool = False,
@@ -1569,7 +1396,7 @@ def science_reduction(expnum: int,
     (``flatgrad_direct`` uses the exposure's own measurements; see
     :func:`lvmdrp.functions.flatgradient.correct_frames`). A correction already in the
     lvmFrames is replaced, not added to. The steps after the lvmFrames are then run
-    again (sky interpolation, resampling, flux calibration, joining, sky subtraction,
+    again (flux-calibration sky, resampling, flux calibration, joining, sky subtraction,
     drpall), and the lvmCFrame correction is not applied.
 
     Returns:
@@ -1602,18 +1429,6 @@ def science_reduction(expnum: int,
         reject_cr = False
     else:
         reject_cr = True
-
-    # validate parameters
-    if sky_weights is not None:
-        if len(sky_weights) != 2:
-            log.error("sky weights must be a tuple of two floats")
-            return
-        elif any([w < 0.0 for w in sky_weights]):
-            log.error("sky weights must be positive")
-            return
-        elif sum(sky_weights) == 0.0:
-            log.error("sum of sky weights must be non-zero")
-            return
 
     # define extraction method
     parallel_run = 1 if ncpus is None else ncpus
@@ -1754,7 +1569,7 @@ def science_reduction(expnum: int,
             return
 
     if skip_waveres:
-            log.info("skipping wavelength resampling and spline sky extrapolation")
+            log.info("skipping flux-calibration sky and wavelength resampling")
     else:
         for channel in "brz":
             frame_path = path.full('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver, expnum=sci_expnum, kind=f'Frame-{channel}')
@@ -1763,13 +1578,9 @@ def science_reduction(expnum: int,
             hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
                                 kind='h', camera=channel, imagetype=sci_imagetyp, expnum=expnum)
 
-            # interpolate sky fibers
-            with Timer(name='Interpolate Sky '+ssci_path, logger=log.info):
-                interpolate_sky(in_frame=frame_path, out_rss=ssci_path)
-
-            # combine sky telescopes
+            # sky for the flux calibration
             with Timer(name='Combine Sky '+ssci_path, logger=log.info):
-                combine_skies(in_rss=ssci_path, out_rss=ssci_path, sky_weights=sky_weights)
+                combine_skies(in_rss=frame_path, out_rss=ssci_path)
 
             # resample wavelength into uniform grid along fiber IDs for science and sky fibers
             with Timer(name='Resample '+hsci_path, logger=log.info):
@@ -1854,10 +1665,11 @@ def science_reduction(expnum: int,
     if skip_drpall:
         log.info("skipping create/update drpall summary file")
     else:
-        # update the drpall summary file
-        with Timer(name='DRPAll '+sframe_path, logger=log.info):
-            log.info('Updating the drpall summary file')
-            update_summary_file(sframe_path, tileid=sci_tileid, mjd=sci_mjd, expnum=sci_expnum, master_mjd=cals_mjd)
+        # update the drpall summary file; without sky subtraction the summary of the lvmCFrames
+        drpall_source = cframe_path if skip_skysub else sframe_path
+        with Timer(name='DRPAll '+drpall_source, logger=log.info):
+            log.info(f'Updating the drpall summary file from {os.path.basename(drpall_source)}')
+            update_summary_file(drpall_source, tileid=sci_tileid, mjd=sci_mjd, expnum=sci_expnum, master_mjd=cals_mjd)
 
     # clean ancillary folder
     if clean_ancillary:
@@ -2246,7 +2058,8 @@ def run_outcomes(outcomes: dict, requested: list = None) -> Tuple[dict, int]:
     return groups, code
 
 
-def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: str = None) -> None:
+def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: str = None,
+                  cframe: bool = False) -> None:
     """Create drpall summary file for a given DRP version
 
     Parameters
@@ -2260,13 +2073,16 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
         SAS redux location, by default None (use the standard location). Useful
         when the caller does not have write access to the redux tree, e.g. for
         rebuilding/testing a drpall summary from lvmSFrames already on disk.
+    cframe : bool, optional
+        Summarize the lvmCFrames instead of the lvmSFrames, e.g. for exposures reduced
+        without sky subtraction, into ``drpall-cframe-<drpver>``; by default False
     """
     drp_version = drp_version or drpver
+    kind = "CFrame" if cframe else "SFrame"
 
-    drpall = path.full('lvm_drpall', drpver=drp_version)
+    drpall = drpall_path(drp_version, cframe=cframe, output_dir=output_dir)
     if output_dir is not None:
         os.makedirs(output_dir, exist_ok=True)
-        drpall = os.path.join(output_dir, os.path.basename(drpall))
     drpall_h5 = drpall.replace('.fits', '.h5')
     if overwrite:
         if os.path.isfile(drpall_h5):
@@ -2280,10 +2096,10 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
         else:
             log.info(f"no drpall file found for {drp_version = }")
 
-    # define lvmSFrame paths
-    sframe_paths = sorted(path.expand("lvm_frame", kind="SFrame", drpver=drp_version, tileid="*", mjd="*", expnum=8*"?"))
+    # define lvmSFrame (or lvmCFrame) paths
+    sframe_paths = sorted(path.expand("lvm_frame", kind=kind, drpver=drp_version, tileid="*", mjd="*", expnum=8*"?"))
     nframes = len(sframe_paths)
-    log.info(f"found {nframes} lvmSFrames under {drp_version = }")
+    log.info(f"found {nframes} lvm{kind}s under {drp_version = }")
     # iterate over each file and create/update the drpall file
     nfailed = 0
     failed = []
@@ -2303,7 +2119,7 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
             failed.append(sframe_path)
             continue
 
-    log.info(f"finished summarizing {nframes-nfailed} lvmSFrames in {drpall_h5}")
+    log.info(f"finished summarizing {nframes-nfailed} lvm{kind}s in {drpall_h5}")
     if nfailed == nframes:
         log.error("all attempted frames failed:")
         log.error(f"{failed = }")

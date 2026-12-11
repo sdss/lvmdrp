@@ -188,7 +188,7 @@ def cli(ctx):
 @click.option('-2d', '--skip-2d', is_flag=True, default=False, help='Skip preprocessing and detrending')
 @click.option('-1d', '--skip-1d', is_flag=True, default=False, help='Skip astrometry, straylight subtraction and extraction')
 @click.option('-wc', '--skip-wavecal', is_flag=True, default=False, help='Skip wavelength calibration and fiber flat fielding')
-@click.option('-wr', '--skip-waveres', is_flag=True, default=False, help='Skip wavelength resampling and sky spline extrapolation')
+@click.option('-wr', '--skip-waveres', is_flag=True, default=False, help='Skip the flux-calibration sky and wavelength resampling')
 @click.option('-fl', '--skip-fluxcal', is_flag=True, default=False, help='Skip flux calibration')
 @click.option('-sk', '--skip-skysub', is_flag=True, default=False, help='Skip sky subtraction')
 @click.option('-da', '--skip-drpall', is_flag=True, default=False, help='Skip create/update drpall summary file')
@@ -1738,10 +1738,12 @@ def cluster(mjd_list, mjd_range, expnum, exp_list, exp_range, exp_file, nodes, p
 @click.option('-o', '--overwrite', is_flag=True, default=False, help='Overwrites any existing drpall file before creating a new one')
 @click.option('--output-dir', type=str, default=None, help='Write the drpall summary file to this directory instead of the '
                                                              'standard SAS redux location, e.g. when you lack write access there')
-def summary(drp_version, overwrite, output_dir):
+@click.option('--cframe', is_flag=True, default=False, help='Summarize the lvmCFrames (e.g. reduced without sky subtraction) '
+                                                           'into drpall-cframe-<version> instead of the lvmSFrames')
+def summary(drp_version, overwrite, output_dir, cframe):
     """ Creates the DRP summary file for a given version of the DRP """
 
-    create_drpall(drp_version=drp_version, overwrite=overwrite, output_dir=output_dir)
+    create_drpall(drp_version=drp_version, overwrite=overwrite, output_dir=output_dir, cframe=cframe)
 
 
 @cli.command(short_help='Caches Gaia XP spectra for flux calibration based on standard stars')

@@ -311,3 +311,19 @@ The formal blueprint for this product,
 only documents the ``TILEID`` column and a placeholder description. The
 authoritative column list is the one produced by the code and documented
 above; the blueprint has not been kept in sync with it.
+
+Optional: a summary of lvmCFrames without sky subtraction
+---------------------------------------------------------
+
+The drpall normally summarizes the ``lvmSFrame`` files, as described above.
+Only when exposures are reduced without sky subtraction (``drp run -sk``)
+is there no ``lvmSFrame``; their rows then go into a separate file,
+``drpall-cframe-<drpver>.fits``, so that they never mix with the normal
+summary:
+
+- ``drp run -sk`` adds the exposure's row to that file (unless ``-da`` is given).
+- ``drp summary --cframe`` builds it from all the ``lvmCFrame`` files of the
+  version; after a batch run with ``--drp-options="-sk"``, run it by hand.
+
+The columns are the same, since the ``lvmSFrame`` header is the ``lvmCFrame``
+header; ``filename`` and ``location`` name the ``lvmCFrame``.

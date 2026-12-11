@@ -164,14 +164,15 @@ The `drp run` will reduce your target exposure. Here is a list of reduction step
   - **Spectrograph combination**: row-stacking of spectrograph fibers
   - **Wavelength calibration**: pixel-to-wavelength mapping and LSF function per fiber
   - **Fiberflat**: flatfielding (fiber level) using twilight fiberflats
-  - **Wavelength refinement**: refines the wavelength solution by matching the sky line positions, takes into account fiber thermal shifts in the wavelength direction, only used to subtract sky from standard fibers
-  - **Sky fibers interpolation**: sky fibers interpolation along fiber ID by fitting the supersampled sky spectrum, per sky telescope
+  - **Wavelength refinement**: refines the wavelength solution by matching the sky line positions, takes into account fiber thermal shifts in the wavelength direction
+- Flux-calibration sky and wavelength resampling steps (`-wr` flag):
+  - **Flux-calibration sky**: the median of the science fibers at each wavelength, subtracted from the standard and field stars when their sensitivities are measured; it is not subtracted from, or stored in, the frames
   - **Wavelength resampling**: wavelength resampling to a common grid (~0.5 Angstrom)
 - Flux calibration steps (`-fl` flag):
   - **Flux calibration**: calculates sensitivity curves for each standard star exposed and flux-calibrate the science fibers using the average sensitivity
   - **Channel combination**: stitching together spectrographs' channels
 - Sky subtraction steps (`-sk` flag):
-  - **Sky subtraction**: final sky subtraction separating sky lines and continuum and combining into master sky in a predefined way
+  - **Sky subtraction**: the sky is taken from the SkyE and SkyW fibers of the lvmCFrame: each telescope's mean spectrum is split into continuum and lines, and the sky for the science fibers is the continuum of the sky telescope nearer the science field plus the lines of the other, scaled to the science fibers; written as the lvmSFrame. The lvmCFrame itself contains no sky model
 - `drpall` summary generation steps (`-da` flag):
   - **Generate/update summary**: adds a new record to the summary file (see description below)
 
