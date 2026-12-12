@@ -120,3 +120,26 @@ def test_fit_wavelength_solution(measured_arcs, make_arc, tmp_path):
     rm.determine_wavelength_solution(in_arcs=xarcs, out_wave=sum_wave, out_lsf=sum_lsf, arcs_combination="pixels", **kws)
     broadening = np.median(TraceMask.from_file(sum_lsf)._data[sci]) / np.median(lsf._data[sci]) - 1
     assert broadening > 0.03
+
+
+def test_measure_arc_lines_cc_guess(make_arc, tmp_path):
+    """ the cross-correlation searches around the given stretch and shift only """
+    xarc, larc = str(tmp_path / "lvm-xarc-b1-00000003.fits"), str(tmp_path / "lvmArc-b1-00000003.fits")
+    make_arc(expnum=3, shift=12.0).writeFitsData(xarc)
+    rm.measure_arc_lines(in_arc=xarc, out_arc=larc, pixel=make_arc.pixels, ref_lines=make_arc.waves,
+                         use_line=np.ones(make_arc.pixels.size, bool), ref_fiber=30, poly_disp=3, poly_fwhm=2,
+                         cc_guess=(1.0, 11.0), cc_max_shift=2, cc_max_stretch=0.001)
+
+    header = fits.getheader(larc)
+    assert abs(header["b1 WAVE CC STRETCH"] - 1.0) <= 0.001
+    assert 9.0 <= header["b1 WAVE CC SHIFT"] <= 13.0
+    _, cent, _, _, mask = lvmArc.from_file(larc).get_lines()
+    sci = [fiber for fiber in range(make_arc.nfibers) if fiber not in make_arc.std]
+    assert not mask[sci].any()
+    np.testing.assert_allclose(np.median(cent[sci], axis=0), make_arc.pixels + 12.0, atol=0.05)
+
+
+def test_get_reference_lines_no_duplicates():
+    """ lines in the maps of two lamps are kept once when the maps are joined """
+    _, pixel, ref_lines, use_line = rm._get_reference_lines({"neon", "hgne", "argon"}, "r2")
+    assert np.unique(np.round(ref_lines, 3)).size == ref_lines.size == pixel.size == use_line.size

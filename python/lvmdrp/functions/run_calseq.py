@@ -51,6 +51,7 @@ from lvmdrp.utils import hdrfix, parse_list
 from lvmdrp.utils.convert import tileid_grp
 from lvmdrp.utils.paths import get_calib_paths, group_calib_paths, get_master_mjd
 from lvmdrp.utils import pixshifts
+from lvmdrp.utils import progress
 from lvmdrp.core.plot import save_fig, slit
 from lvmdrp.core.constants import (
     LVM_NFIBERS,
@@ -70,7 +71,8 @@ from lvmdrp.core.constants import (
     get_masters_dir,
     PIXELSHIFTS_PATH)
 from lvmdrp.core.tracemask import TraceMask
-from lvmdrp.core.image import loadImage
+from lvmdrp.core.header import metadata_frames_table, write_frames_extension
+from lvmdrp.core.image import loadImage, ImageSum
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.fit_profile import gaussians, IFUGradient
 
@@ -87,6 +89,8 @@ SLITMAP = read_fibermap(as_table=True)
 MASTER_CON_LAMPS = {"b": "ldls", "r": "ldls", "z": "quartz"}
 # calibrations produced by the nightly sequence, to track the instrument and the long-term calibrations
 NIGHTLY_CALIBRATION_TYPES = {"bias", "trace", "wave", "dome"}
+# the order in which reduce_longterm_sequence runs the calibration steps
+LONGTERM_STEPS = ("bias", "trace", "wave", "dome", "twilight")
 MASK_BANDS = {
     "b": [(3910, 4000), (4260, 4330)],
     "r": [(6840,6960)],
@@ -1052,6 +1056,86 @@ def _log_dry_run(frames, calibs=None, settings=None, caller=None, show_calibrati
             log.info(r)
 
 
+def check_arc_set(frames, nexpected=None):
+    """Reports an incomplete set of arcs in the log and in the PROGRESS file
+
+    A complete set has every arc lamp on in every exposure (neon, HgNe, argon,
+    xenon), all nine cameras in every exposure and, if given, the expected number
+    of exposures (12 for a long-term epoch: one per standard fiber). Each problem
+    is logged as a warning starting with 'INCOMPLETE ARC SET' and noted in the
+    PROGRESS file.
+
+    Parameters
+    ----------
+    frames : pd.DataFrame
+        Metadata of the chosen arc frames, one row per exposure and camera
+    nexpected : int, optional
+        Expected number of arc exposures, by default None (not checked)
+
+    Returns
+    -------
+    list[str]
+        The problems found, empty for a complete set
+    """
+    lamps = [lamp.lower() for lamp in ARC_LAMPS]
+    problems = []
+    exposures = frames.groupby("expnum")
+    if nexpected is not None and exposures.ngroups < nexpected:
+        problems.append(f"{exposures.ngroups} arc exposures, {nexpected} expected")
+    for expnum, arcs in exposures:
+        off = [lamp for lamp in lamps if not arcs[lamp].all()]
+        if off:
+            on = [lamp for lamp in lamps if lamp not in off]
+            problems.append(f"arc {expnum} has lamps {', '.join(on) or 'none'} on, "
+                            f"not {', '.join(off)}")
+        missing = sorted(set(CAMERAS) - set(arcs.camera))
+        if missing:
+            problems.append(f"arc {expnum} has no camera {', '.join(missing)}")
+    for problem in problems:
+        log.warning(f"INCOMPLETE ARC SET: {problem}")
+        progress.note(f"WARNING incomplete arc set: {problem}")
+    return problems
+
+
+def _has_reference_lines(arc, camera, pixwav):
+    """True if the camera has reference lines for the lamps that were on in the arc
+
+    The lines are chosen as in the arc-line measurement: from the given table of the
+    camera (``pixwav``), restricted to the lamps of the arc, or else from the
+    pixel-to-wavelength maps of those lamps. A camera may have no map for a single
+    lamp: on MJD 60177 each arc has one lamp on, and there is no xenon-only map for
+    b1, b2, b3, r2 and r3.
+
+    Parameters
+    ----------
+    arc : dict
+        Metadata of the arc, with one boolean column per arc lamp (lower case)
+    camera : str
+        Camera name (e.g., b1)
+    pixwav : dict
+        Given tables of pixel, wavelength and line selection, by camera
+
+    Returns
+    -------
+    bool
+        Whether there is at least one reference line
+    """
+    lamps = {lamp.lower() for lamp in ARC_LAMPS if arc.get(lamp.lower())}
+    if camera in pixwav:
+        table = pixwav[camera]
+        _, ref_lines, _ = rss_tasks._select_lamps_lines(table[:, 0], table[:, 1], table[:, 2].astype(bool),
+                                                        lamps, camera)
+    else:
+        _, _, ref_lines, _ = rss_tasks._get_reference_lines(lamps, camera)
+    return len(ref_lines) > 0
+
+
+# largest change of the cross-correlation stretch and shift (pixels) of an arc of MJD 60177
+# from those of the summed arcs: the arcs differ only by small thermal shifts
+ARC_60177_MAX_STRETCH = 0.001
+ARC_60177_MAX_SHIFT = 5
+
+
 def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=False):
     """Reduce arc sequence for MJD = 60177"""
     pixwav = {"z1": np.asarray([
@@ -1193,6 +1277,7 @@ def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=Fals
     # extract individual arcs, accounting for fiber thermal shifts in each exposure
     lamps = [lamp.lower() for lamp in ARC_LAMPS]
     frames = frames.loc[frames[lamps].any(axis=1)]
+    check_arc_set(frames)
     xarc_paths = {camera: [] for camera in np.sort(frames.camera.unique())}
     for arc in frames.to_dict("records"):
         camera = arc["camera"]
@@ -1212,15 +1297,48 @@ def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=Fals
         waves = pixwav[camera][:, 1] if camera in pixwav else []
         use_lines = pixwav[camera][:, 2].astype(bool) if camera in pixwav else []
 
-        # measure lines and fit individual wavelength/LSF solutions in each arc
-        larc_paths = []
+        # arcs whose lamps have reference lines in this camera
+        use_arcs = []
         for arc, xarc_path in zip(arcs.to_dict("records"), xarc_paths[camera]):
+            if not _has_reference_lines(arc, camera, pixwav):
+                log.warning(f"INCOMPLETE ARC SET: no reference lines in camera {camera} for the lamps of "
+                            f"arc {arc['expnum']}, skipping it")
+                progress.note(f"WARNING incomplete arc set: arc {arc['expnum']} skipped in camera {camera}")
+                continue
+            use_arcs.append((arc, xarc_path))
+        if not use_arcs:
+            raise ValueError(f"no arc with reference lines in camera {camera}: no wavelength solution")
+
+        # each arc has one lamp on, too few lines to find the stretch and shift of the reference
+        # lines by cross-correlation: find them in the sum of the arcs, which has all the lamps
+        sum_expnum = f"{min(arc['expnum'] for arc, _ in use_arcs):>08}_{max(arc['expnum'] for arc, _ in use_arcs):>08}"
+        xsum_path = path.full("lvm_anc", drpver=drpver, kind="x", imagetype="arc", tileid=11111, mjd=mjd, camera=camera, expnum=sum_expnum)
+        lsum_path = path.full("lvm_anc", drpver=drpver, kind="l", imagetype="arc", tileid=11111, mjd=mjd, camera=camera, expnum=sum_expnum)
+        if skip_done and not remeasure_arcs and os.path.isfile(lsum_path):
+            log.info(f"skipping arc lines measurements {lsum_path}, file already exists")
+        else:
+            # the sum is measured with all the lines of the table: the lines selected for the fit
+            # are too few for the cross-correlation to find the right shift in the z cameras
+            sum_use_lines = np.ones_like(use_lines) if len(use_lines) else use_lines
+            rss_tasks.combine_rsss(in_rsss=[xarc_path for _, xarc_path in use_arcs], out_rss=xsum_path, method="sum")
+            rss_tasks.measure_arc_lines(in_arc=xsum_path, out_arc=lsum_path,
+                                        pixel=pixels, ref_lines=waves, use_line=sum_use_lines,
+                                        flux_range=[800, np.inf], cent_range=[-1.5, 1.5], fwhm_range=[2.0, 4.5])
+        sum_header = fits.getheader(lsum_path)
+        cc_guess = (sum_header[f"{camera} WAVE CC STRETCH"], sum_header[f"{camera} WAVE CC SHIFT"])
+        log.info(f"cross-correlation of the summed arcs in camera {camera}: stretch {cc_guess[0]:.6f}, shift {cc_guess[1]:.2f} pixels")
+
+        # measure lines and fit individual wavelength/LSF solutions in each arc, searching only
+        # small changes of the stretch and shift found in the sum (thermal shifts between arcs)
+        larc_paths = []
+        for arc, xarc_path in use_arcs:
             larc_paths.append(path.full("lvm_frame", drpver=drpver, tileid=arc["tileid"], mjd=arc["mjd"], expnum=arc["expnum"], kind=f"Arc-{camera}"))
             if skip_done and not remeasure_arcs and os.path.isfile(larc_paths[-1]):
                 log.info(f"skipping arc lines measurements {larc_paths[-1]}, file already exists")
                 continue
             rss_tasks.measure_arc_lines(in_arc=xarc_path, out_arc=larc_paths[-1],
                                         pixel=pixels, ref_lines=waves, use_line=use_lines,
+                                        cc_guess=cc_guess, cc_max_stretch=ARC_60177_MAX_STRETCH, cc_max_shift=ARC_60177_MAX_SHIFT,
                                         flux_range=[800, np.inf], cent_range=[-1.5, 1.5], fwhm_range=[2.0, 4.5])
 
         # combine line measurements of all arcs into master wavelength/LSF solutions
@@ -1601,16 +1719,18 @@ def create_bias(mjd, epochs=None, skip_done=True, dry_run=False):
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_bias.__name__)
-        return
+        return frames
 
     # preprocess and detrend frames
+    progress.note(f"preprocessing {frames.expnum.nunique()} exposures")
     reduce_2d(mjds=mjds, calibrations=calibs, expnums=frames.expnum.unique(), assume_imagetyp="bias", reject_cr=False, add_astro=False, sub_straylight=False, skip_done=skip_done)
 
     # reduce each image type
     frames_analog = frames.groupby(["camera"])
 
-    for camera in frames_analog.groups:
+    for icam, camera in enumerate(frames_analog.groups, start=1):
         analogs = frames_analog.get_group((camera,))
+        progress.note(f"combining camera {camera} ({icam}/{len(frames_analog.groups)})")
 
         # combine into master frame
         kwargs = get_config_options('reduction_steps.create_master_frame', "bias")
@@ -1620,6 +1740,7 @@ def create_bias(mjd, epochs=None, skip_done=True, dry_run=False):
         os.makedirs(os.path.dirname(mframe_path), exist_ok=True)
         pframe_paths = [path.full("lvm_anc", drpver=drpver, kind="p", imagetype="bias", **frame) for frame in analogs.to_dict("records")]
         image_tasks.create_master_frame(in_images=pframe_paths, out_image=mframe_path, batch_size=200, master_mjd=mjd, **kwargs)
+    return frames
 
 
 def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=140, trace_full_ncolumns=40, skip_done=True):
@@ -1660,7 +1781,7 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
         "sigmas": TraceMask.create_empty(data_dim=(LVM_NFIBERS, LVM_NCOLS), slitmap=SLITMAP, samples_columns=columns)
     }
 
-    models = []
+    model_sum, traced_headers = ImageSum(), []
     exposed_stds, unexposed_stds = get_sequence_iterator(frames, camera)
     for expnum, (std_fiberid, block_idxs) in exposed_stds.items():
         frame = frames.query("expnum == @expnum").squeeze()
@@ -1710,8 +1831,10 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
             for iblock in block_idxs:
                 fibers_param.set_block(iblock=iblock, from_instance=fitted_param.get_block(iblock))
 
-        # store blocks models
-        models.append(model)
+        # add the blocks model to the running sum
+        model_sum.add(model)
+        traced_headers.append(img._header.copy())
+        del model
 
     for name, fibers_param in fibers_params.items():
         fibers_param.setHeader(img._header)
@@ -1723,11 +1846,13 @@ def _fit_fiber_model(frames, camera, mjd, kind="longterm", cent_guess_ncolumns=1
         fibers_param._mask[untraced_fibers] = True
         # interpolate master traces in missing fibers
         fibers_param.interpolate_data(axis="Y", reset_mask=True)
+        # list the traced exposures in the FRAMES extension
+        fibers_param.setIndividualFrames(traced_headers)
 
         fibers_param.writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}{name}"))
 
     # store final model and ratio
-    model = image_tasks.combineImages(images=models, method="sum", normalize=False, background_subtract=False, replace_with_nan=False)
+    model = model_sum.result()
     model.writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}model"))
     (model / img).writeFitsData(path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=camera, kind=f"{prefix}ratio"))
 
@@ -1840,17 +1965,20 @@ def create_traces(mjd, epochs=None, cameras=CAMERAS, ring="primary",
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_traces.__name__)
-        return
+        return frames
 
     # run 2D reduction on flats: preprocessing, detrending
+    progress.note(f"detrending {len(expnums)} exposures")
     reduce_2d(mjds, calibrations=calibs, expnums=expnums, cameras=cameras, reject_cr=False,
               add_astro=False, sub_straylight=False, skip_done=skip_done)
 
     # fit the fiber model of each camera with the exposures that have its standard fibers exposed
-    for camera in cameras:
+    for icam, camera in enumerate(cameras, start=1):
+        progress.note(f"fitting the fibers of camera {camera} ({icam}/{len(cameras)})")
         _fit_fiber_model(camera_frames[camera], camera=camera, mjd=mjd, kind="longterm",
                          cent_guess_ncolumns=cent_guess_ncolumns, trace_full_ncolumns=trace_full_ncolumns,
                          skip_done=skip_done)
+    return frames
 
 
 def _fit_exposure_fiberflats(frames: pd.DataFrame, channel: str, mjd: int, calibs: dict, product: str,
@@ -1968,14 +2096,20 @@ def _fit_exposure_fiberflats(frames: pd.DataFrame, channel: str, mjd: int, calib
 
 
 def _combine_fiberflat_sequence(channel: str, calibs: dict, xflat_paths: List[str], fflat_paths: List[str],
-                                lvmflat_paths: List[str], mflat_path: str) -> None:
-    """Combine the per-exposure fiber flats of a channel into a master fiber flat and write the lvmFlat products"""
+                                lvmflat_paths: List[str], mflat_path: str, frames: pd.DataFrame = None) -> None:
+    """Combine the per-exposure fiber flats of a channel into a master fiber flat and write the lvmFlat products
+
+    With `frames` (the metadata of the camera frames of the sequence), the frames of the
+    channel are listed in the FRAMES extension of the master flat.
+    """
     calibs_grp = {flavor: group_calib_paths(calibs[flavor]) for flavor in ("centroids", "sigmas", "wave", "lsf")}
     combine_twilight_sequence(
         in_twilights=xflat_paths,
         in_fflats=fflat_paths, out_mflat=mflat_path, out_lvmflats=lvmflat_paths,
         in_cents=calibs_grp["centroids"][channel], in_widths=calibs_grp["sigmas"][channel],
         in_waves=calibs_grp["wave"][channel], in_lsfs=calibs_grp["lsf"][channel])
+    if frames is not None:
+        write_frames_extension(mflat_path, metadata_frames_table(frames.loc[frames.camera.str.startswith(channel)]))
 
 
 def choose_dome_sequence(frames: pd.DataFrame, channels: str = "brz", kind: str = "longterm", ring: str = "primary") -> pd.DataFrame:
@@ -2108,7 +2242,7 @@ def create_dome_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: i
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_dome_fiberflats.__name__)
-        return
+        return frames
 
     for channel, sequence in frames.groupby(frames.camera.str[0]):
         # 2D reduction of the dome flats of this channel only
@@ -2130,7 +2264,8 @@ def create_dome_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: i
         # combine individual fiberflats into master fiberflat
         mflat_path = path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd,
                                kind="mfiberflat_dome" if kind == "longterm" else "nfiberflat_dome", camera=channel)
-        _combine_fiberflat_sequence(channel, calibs, xflat_paths, fflat_paths, lvmflat_paths, mflat_path)
+        _combine_fiberflat_sequence(channel, calibs, xflat_paths, fflat_paths, lvmflat_paths, mflat_path, frames=sequence)
+    return frames
 
 
 def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mjd: int = None, channels: str = "brz",
@@ -2199,17 +2334,20 @@ def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mj
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_twilight_fiberflats.__name__)
-        return
+        return frames
 
     # 2D reduction of twilight sequence
+    progress.note(f"detrending {len(expnums)} exposures")
     reduce_2d(mjds=mjds, calibrations=calibs, expnums=expnums,
               reject_cr=True, add_astro=False, sub_straylight=True,
               skip_done=skip_done, **{"lam_x": 0.1, "lam_y": 100})
 
-    for channel in sorted(_channels):
+    for ichan, channel in enumerate(sorted(_channels), start=1):
         if not frames.camera.str.startswith(channel).any():
             log.error(f"no twilight frames found for {channel = }, skipping")
+            progress.note(f"no twilight frames for channel {channel}")
             continue
+        progress.note(f"extracting and fitting the flats of channel {channel} ({ichan}/{len(_channels)})")
 
         # extract, rectify and fit the fiber flat of each exposure
         xtwi_paths, fflat_paths, lvmflat_paths = _fit_exposure_fiberflats(
@@ -2225,7 +2363,8 @@ def create_twilight_fiberflats(mjd: int, epochs: dict[int, dict] = None, cals_mj
 
         # combine individual fiberflats into master fiberflat
         mflat_path = path.full("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, kind="mfiberflat_twilight", camera=channel)
-        _combine_fiberflat_sequence(channel, calibs, xtwi_paths, fflat_paths, lvmflat_paths, mflat_path)
+        _combine_fiberflat_sequence(channel, calibs, xtwi_paths, fflat_paths, lvmflat_paths, mflat_path, frames=frames)
+    return frames
 
 
 def create_fiberflats_corrections(
@@ -2500,20 +2639,23 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
     if frames.empty:
         log.error("no arc frames found, skipping production of wavelength calibrations")
         return
+    check_arc_set(frames, nexpected=12 if kind == "longterm" else 2)
 
     # define master paths for target frames
     calibs = get_calib_paths(mjd=mjd, version=drpver, flavors=CALIBRATION_NEEDS["wave"], nightly=kind == "nightly", from_sandbox=False)
 
     if dry_run:
         _log_dry_run(frames, calibs=calibs, settings=None, caller=create_wavelengths.__name__)
-        return
+        return frames
 
+    progress.note(f"detrending {len(expnums)} exposures")
     reduce_2d(mjds, calibrations=calibs, expnums=expnums, assume_imagetyp="arc", reject_cr=False,
               add_astro=False, sub_straylight=False, skip_done=skip_done)
 
     arc_analogs = frames.groupby(["camera",])
-    for camera in arc_analogs.groups:
+    for icam, camera in enumerate(arc_analogs.groups, start=1):
         arcs = arc_analogs.get_group((camera,))
+        progress.note(f"extracting, measuring and fitting the arcs of camera {camera} ({icam}/{len(arc_analogs.groups)})")
 
         # define product paths
         if kind == "longterm":
@@ -2531,16 +2673,24 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
         # measure lines and fit individual wavelength/LSF solutions in each arc
         larc_paths = []
         for arc, xarc_path in zip(arcs.to_dict("records"), xarc_paths):
+            if not _has_reference_lines(arc, camera, pixwav={}):
+                log.warning(f"INCOMPLETE ARC SET: no reference lines in camera {camera} for the lamps of "
+                            f"arc {arc['expnum']}, skipping it")
+                progress.note(f"WARNING incomplete arc set: arc {arc['expnum']} skipped in camera {camera}")
+                continue
             larc_paths.append(path.full("lvm_frame", drpver=drpver, tileid=arc["tileid"], mjd=arc["mjd"], expnum=arc["expnum"], kind=f"Arc-{camera}"))
             if skip_done and not remeasure_arcs and os.path.isfile(larc_paths[-1]):
                 log.info(f"skipping arc lines measurements {larc_paths[-1]}, file already exists")
                 continue
             rss_tasks.measure_arc_lines(in_arc=xarc_path, out_arc=larc_paths[-1])
+        if not larc_paths:
+            raise ValueError(f"no arc with reference lines in camera {camera}: no wavelength solution")
 
         # combine line measurements of all arcs into master wavelength/LSF solutions
         rss_tasks.fit_wavelength_solution(in_arcs=larc_paths, out_wave=mwave_path, out_lsf=mlsf_path)
 
     for channel in "brz":
+        progress.note(f"rectifying the arcs of channel {channel}")
         if kind == "longterm":
             mwave_paths = sorted(path.expand("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=f"{channel}?", kind="mwave"))
             mlsf_paths = sorted(path.expand("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, camera=f"{channel}?", kind="mlsf"))
@@ -2563,6 +2713,7 @@ def create_wavelengths(mjd, epochs=None, kind="longterm", skip_done=True, remeas
             # apply wavelength solution to arcs and rectify
             rss_tasks.create_pixel_table(in_rss=xarc_path, out_rss=harc_path, in_waves=mwave_paths, in_lsfs=mlsf_paths)
             rss_tasks.resample_wavelength(in_rss=harc_path, out_rss=harc_path, method="linear", wave_range=SPEC_CHANNELS[channel], wave_disp=0.5)
+    return frames
 
 
 def detrend_calibrations(mjd, calibration, dry_run=False, skip_done=True):
@@ -2651,13 +2802,134 @@ def reduce_nightly_sequence(mjd, only_cals=NIGHTLY_CALIBRATION_TYPES, cent_guess
         create_dome_fiberflats(mjd=mjd, kind="nightly", skip_done=skip_done, dry_run=dry_run)
 
 
+# more nights than this for one calibration type of an epoch is taken as an error of the epochs file
+MAX_EPOCH_NIGHTS = 40
+
+
+def longterm_frame_selection(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"dome"},
+                             max_nights=MAX_EPOCH_NIGHTS):
+    """Frames the long-term build of an epoch would choose, without reducing anything.
+
+    Each step of the build is run as a dry run (``dry_run=True``), so the selection is exactly
+    that of the build. A calibration type whose nights in the epochs file exceed `max_nights`
+    (e.g. a range mistyped as ``61277-612780``) is not selected, and is reported instead.
+
+    Parameters
+    ----------
+    mjd : int
+        MJD of the calibration epoch
+    epochs : dict, optional
+        epoch definitions; an epoch not in them has its own MJD as the night of every type
+    only_cals : set, optional
+        calibration types, by default those of the build ({'bias', 'trace', 'wave', 'twilight'})
+    max_nights : int, optional
+        largest number of nights accepted for one calibration type
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, list[dict]]
+        the frames chosen, one row per exposure and camera, with ``epoch``, ``calib`` and the
+        metadata columns; and the problems found, one dict per calibration type
+        (``epoch``, ``calib``, ``problem``)
+    """
+    epochs = epochs or {}
+    nights = get_epoch(mjd=mjd, epochs=epochs, epochs_kind="calibration", error_on_missing_mjd=False)
+    steps = {
+        "bias": lambda: create_bias(mjd=mjd, epochs=epochs, dry_run=True),
+        "trace": lambda: create_traces(mjd=mjd, epochs=epochs, dry_run=True),
+        "wave": lambda: create_wavelengths(mjd=mjd, epochs=epochs, dry_run=True),
+        "dome": lambda: create_dome_fiberflats(mjd=mjd, epochs=epochs, cals_mjd=mjd, kind="longterm", dry_run=True),
+        "twilight": lambda: create_twilight_fiberflats(mjd=mjd, epochs=epochs, cals_mjd=mjd, dry_run=True),
+    }
+    chosen, problems = [], []
+    for calib in [c for c in LONGTERM_STEPS if c in only_cals]:
+        calib_nights = nights.get(calib, [])
+        if len(calib_nights) > max_nights:
+            spec = epochs.get(mjd, {}).get("flavors", {}).get(calib, "")
+            problems.append({"epoch": mjd, "calib": calib,
+                             "problem": f"{len(calib_nights)} nights in the epochs file ('{spec}'), not selected"})
+            continue
+        try:
+            frames = steps[calib]()
+        except Exception as e:
+            problems.append({"epoch": mjd, "calib": calib, "problem": f"selection failed: {e}"})
+            continue
+        if frames is None or len(frames) == 0:
+            what = "frames not listed by the step" if calib == "wave" and mjd == 60177 else "no frames found"
+            problems.append({"epoch": mjd, "calib": calib, "problem": what})
+            continue
+        frames = frames.copy()
+        frames.insert(0, "calib", calib)
+        frames.insert(0, "epoch", mjd)
+        chosen.append(frames)
+    table = pd.concat(chosen, ignore_index=True) if chosen else pd.DataFrame(columns=["epoch", "calib"])
+    return table, problems
+
+
+def frame_selection_summary(table, problems, low_fraction=0.5):
+    """Text summary of the frames chosen per epoch (:func:`longterm_frame_selection`).
+
+    One line per epoch: for each calibration type, the number of exposures (and, if not all nine,
+    the number of cameras); then the epochs to look at: a problem of the selection, fewer than
+    nine cameras, or fewer exposures than `low_fraction` times the median of that type over the
+    epochs.
+
+    Parameters
+    ----------
+    table : pandas.DataFrame
+        frames chosen, with ``epoch``, ``calib``, ``expnum``, ``camera`` and ``mjd``
+    problems : list[dict]
+        problems of the selection
+    low_fraction : float, optional
+        an epoch with fewer exposures than this fraction of the median is flagged
+
+    Returns
+    -------
+    str
+        the summary
+    """
+    calibs = [c for c in LONGTERM_STEPS if (len(table) and c in set(table.calib)) or any(p["calib"] == c for p in problems)]
+    epochs = sorted(({int(e) for e in table.epoch} if len(table) else set()) | {p["epoch"] for p in problems})
+    counts = {}
+    for (epoch, calib), group in (table.groupby(["epoch", "calib"]) if len(table) else []):
+        counts[(int(epoch), calib)] = (group.expnum.nunique(), group.camera.nunique(), group.mjd.nunique())
+    medians = {c: np.median([counts[k][0] for k in counts if k[1] == c]) for c in calibs
+               if any(k[1] == c for k in counts)}
+    flags = {}
+    for p in problems:
+        flags.setdefault(p["epoch"], []).append(f"{p['calib']}: {p['problem']}")
+    for (epoch, calib), (nexp, ncam, _) in sorted(counts.items()):
+        if ncam < len(CAMERAS):
+            flags.setdefault(epoch, []).append(f"{calib}: {ncam} cameras of {len(CAMERAS)}")
+        if calib in medians and nexp < low_fraction * medians[calib]:
+            flags.setdefault(epoch, []).append(f"{calib}: {nexp} exposures, median of the epochs {medians[calib]:g}")
+
+    title = f"Frames chosen by the long-term build, {len(epochs)} epochs (dry run)"
+    lines = [title, "=" * len(title), "",
+             "exposures per calibration type (cameras in brackets when not all nine); * = see below", "",
+             "epoch   " + "".join(f"{c:>12s}" for c in calibs)]
+    for epoch in epochs:
+        cells = []
+        for calib in calibs:
+            if (epoch, calib) in counts:
+                nexp, ncam, _ = counts[(epoch, calib)]
+                cells.append(f"{nexp}" + (f" ({ncam})" if ncam < len(CAMERAS) else ""))
+            else:
+                cells.append("-")
+        lines.append(f"{epoch:<8d}" + "".join(f"{c:>12s}" for c in cells) + ("  *" if epoch in flags else ""))
+    lines += ["", f"epochs to look at: {len(flags)}"]
+    for epoch in sorted(flags):
+        lines.append(f"  {epoch}: " + "; ".join(flags[epoch]))
+    return "\n".join(lines) + "\n"
+
+
 def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"dome"},
                              cent_guess_ncolumns=140, trace_full_ncolumns=40,
                              skip_sequence_selection=False,
                              skip_combination=False,
                              skip_done=True,
                              link_pixelmasks=True, remeasure_arcs=False,
-                             dry_run=False):
+                             keep_ancillary=False, dry_run=False):
     """Reduces the long-term calibration sequence:
 
     The long-term calibration sequence consists of the following exposures:
@@ -2693,15 +2965,30 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         with `skip_done`; the detrended and extracted arcs are still reused, by default False
     link_pixelmasks : bool, optional
         Create a symbolic link of current version of pixel mask and pixel flats to current version, by default True
+    keep_ancillary : bool, optional
+        Keep all the ancillary files of the build, by default False: they are deleted once the frame
+        table is complete, except the per-exposure fiber flats and the extracted arcs
     dry_run : bool, optional
         Logs useful information abaut the current setup without actually reducing, by default False
+
+    At the end of the build, the quality values of every calibration frame are collected into the
+    frame table of the epoch, the frames and masters are checked, and a summary is written beside
+    the log (:func:`lvmdrp.qa.calibrations.epoch_qa`). The table records whether it holds every frame
+    the build chose (``COMPLETE``). Only then are the ancillary files of the chosen frames deleted
+    (:func:`lvmdrp.qa.calibrations.delete_ancillary_files`), unless `keep_ancillary`; if the table is
+    incomplete or could not be written, nothing is deleted.
+
+    Returns
+    -------
+    dict or None
+        result of :func:`lvmdrp.qa.calibrations.epoch_qa`, or None for a dry run or if it failed
     """
     if mjd is None:
         log.error(f"nothing to reduce, MJD = {mjd}")
         return
 
     # start logging to file
-    start_logging(mjd, tileid=11111, for_calibrations=True)
+    logpath = start_logging(mjd, tileid=11111, for_calibrations=True)
 
     # create symbolic link to pixel flats and masks
     if link_pixelmasks:
@@ -2711,41 +2998,85 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
         raise ValueError(f"some chosen image types in 'only_cals' are not valid: {only_cals.difference(CALIBRATION_TYPES)}")
     log.info(f"going to produce long-term calibrations: {only_cals}")
 
-    if "bias" in only_cals:
-        create_bias(mjd=mjd, epochs=epochs, skip_done=skip_done, dry_run=dry_run)
+    # PROGRESS lines in the log and in a small file next to it: the step, its stages, the end
+    steps = [name for name in LONGTERM_STEPS if name in only_cals]
+    progress_path = logpath.with_name(logpath.stem + "-progress.txt")
+    # frames chosen by each step, to check that the frame table holds them all
+    chosen = {}
+    with progress.Progress("long-term", mjd, steps, path=progress_path, dry_run=dry_run) as run:
+        if "bias" in only_cals:
+            with run.step("bias"):
+                chosen["bias"] = create_bias(mjd=mjd, epochs=epochs, skip_done=skip_done, dry_run=dry_run)
 
-    if "trace" in only_cals:
-        create_traces(
-            mjd=mjd,
-            epochs=epochs,
-            cent_guess_ncolumns=cent_guess_ncolumns,
-            trace_full_ncolumns=trace_full_ncolumns,
-            skip_done=skip_done,
-            dry_run=dry_run)
+        if "trace" in only_cals:
+            with run.step("trace"):
+                chosen["trace"] = create_traces(
+                    mjd=mjd,
+                    epochs=epochs,
+                    cent_guess_ncolumns=cent_guess_ncolumns,
+                    trace_full_ncolumns=trace_full_ncolumns,
+                    skip_done=skip_done,
+                    dry_run=dry_run)
 
-    if "wave" in only_cals:
-        create_wavelengths(mjd=mjd, epochs=epochs, skip_done=skip_done,
-                           remeasure_arcs=remeasure_arcs, dry_run=dry_run)
+        if "wave" in only_cals:
+            with run.step("wave"):
+                chosen["wave"] = create_wavelengths(mjd=mjd, epochs=epochs, skip_done=skip_done,
+                                                    remeasure_arcs=remeasure_arcs, dry_run=dry_run)
 
-    if "dome" in only_cals:
-        create_dome_fiberflats(
-            mjd=mjd,
-            epochs=epochs,
-            cals_mjd=mjd,
-            kind="longterm",
-            skip_sequence_selection=skip_sequence_selection,
-            skip_combination=skip_combination,
-            skip_done=skip_done,
-            dry_run=dry_run)
+        if "dome" in only_cals:
+            with run.step("dome"):
+                chosen["dome"] = create_dome_fiberflats(
+                    mjd=mjd,
+                    epochs=epochs,
+                    cals_mjd=mjd,
+                    kind="longterm",
+                    skip_sequence_selection=skip_sequence_selection,
+                    skip_combination=skip_combination,
+                    skip_done=skip_done,
+                    dry_run=dry_run)
 
-    if "twilight" in only_cals:
-        create_twilight_fiberflats(
-            mjd=mjd,
-            epochs=epochs,
-            cals_mjd=mjd,
-            skip_sequence_selection=skip_sequence_selection,
-            skip_combination=skip_combination,
-            skip_done=skip_done,
-            dry_run=dry_run)
+        if "twilight" in only_cals:
+            with run.step("twilight"):
+                chosen["twilight"] = create_twilight_fiberflats(
+                    mjd=mjd,
+                    epochs=epochs,
+                    cals_mjd=mjd,
+                    skip_sequence_selection=skip_sequence_selection,
+                    skip_combination=skip_combination,
+                    skip_done=skip_done,
+                    dry_run=dry_run)
+
+    if dry_run:
+        return None
+
+    # quality values of the frames, saved before any ancillary file can be deleted
+    from lvmdrp.qa.calibrations import delete_ancillary_files, epoch_qa
+    try:
+        result = epoch_qa(mjd, drpver, chosen, epochs=epochs or {})
+    except Exception as e:
+        log.error(f"data quality of epoch {mjd} failed, the frame table may be missing or incomplete: {e}; "
+                  "no ancillary file deleted")
+        return None
+
+    # the ancillary files, deleted only once the frame table holds every frame the build chose
+    if keep_ancillary:
+        note = "ancillary files: kept (--keep-ancillary)"
+    elif not result["complete"]:
+        note = "ancillary files: kept, the frame table is not complete"
+        log.warning(f"epoch {mjd}: {note}")
+    else:
+        try:
+            deleted = delete_ancillary_files(mjd, drpver, chosen, epochs=epochs or {},
+                                             list_path=result["summary"].replace("-qa.txt", "-deleted.txt"))
+            note = (f"ancillary files: {deleted['deleted']} deleted ({deleted['bytes'] / 1024**3:.1f} GB, listed in "
+                    f"{os.path.basename(result['summary']).replace('-qa.txt', '-deleted.txt')}), "
+                    f"{deleted['kept']} kept (fiber flats, extracted arcs)")
+        except Exception as e:
+            note = f"ancillary files: deletion failed ({e}); some may be left"
+            log.error(f"epoch {mjd}: {note}")
+    with open(result["summary"], "a") as f:
+        f.write(f"\n{note}\n")
+    result["ancillary"] = note
+    return result
 
 

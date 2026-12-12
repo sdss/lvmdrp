@@ -1,0 +1,126 @@
+# encoding: utf-8
+#
+# test_calibdownload.py
+#
+# Tests of drp get-calibs: the calibration directory it downloads into (sdss/lvmdrp#272) and the
+# comparison with Utah (sdss/lvmdrp#247). No network: sdss_access is replaced by a fake.
+
+import os
+
+import pytest
+from click.testing import CliRunner
+
+from lvmdrp.utils import calibdownload as cd
+
+
+class FakeAccess:
+    """ records what is added and what LVM_MASTER_DIR is when it is; lists `remote` files """
+    def __init__(self, remote=()):
+        self.added, self.committed = [], False
+        self.remote_files = list(remote)
+
+    def remote(self):
+        pass
+
+    def add(self, filetype, **kwargs):
+        self.added.append((filetype, kwargs, os.environ['LVM_MASTER_DIR']))
+
+    def set_stream(self):
+        self.stream = type('S', (), {'task': [{'location': f} for f in self.remote_files]})()
+
+    def commit(self):
+        self.committed = True
+
+
+@pytest.fixture
+def sas(tmp_path, monkeypatch):
+    base = tmp_path / 'sas'
+    (base / 'sdsswork' / 'lvm' / 'sandbox').mkdir(parents=True)
+    monkeypatch.setenv('SAS_BASE_DIR', str(base))
+    monkeypatch.setenv('LVM_MASTER_DIR', str(base / 'sdsswork' / 'lvm' / 'sandbox' / 'calib'))
+    return base
+
+
+def test_download_dir_order(sas):
+    """ --calib-dir, then calib_dir in lvmdrp.yaml, then $LVM_MASTER_DIR """
+    lvm = sas / 'sdsswork' / 'lvm'
+    assert cd.download_dir(None, config={}) == str(lvm / 'sandbox' / 'calib')
+    assert cd.download_dir(None, config={'calib_dir': 'sandbox/calib_2.0.0dev'}) == str(lvm / 'sandbox' / 'calib_2.0.0dev')
+    assert cd.download_dir(str(lvm / 'sandbox' / 'calib_x'), config={'calib_dir': 'sandbox/calib_2.0.0dev'}) == \
+        str(lvm / 'sandbox' / 'calib_x')
+
+
+def test_download_dir_need_not_exist_but_must_be_in_sas(sas, tmp_path):
+    new = str(sas / 'sdsswork' / 'lvm' / 'sandbox' / 'new')
+    assert cd.download_dir(new, config={}) == new and not os.path.exists(new)
+    with pytest.raises(ValueError, match='not inside'):
+        cd.download_dir(str(tmp_path / 'elsewhere'), config={})
+
+
+def test_add_calib_files_sets_the_directory_after_access(sas):
+    """ Access() resets LVM_MASTER_DIR; every file is added with the chosen directory set """
+    target = str(sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_2.0.0dev')
+    a = FakeAccess()
+    cd.add_calib_files(a, target, kind='bias', mjd='60465', camera='b1')
+    assert {d for _, _, d in a.added} == {target}
+    kinds = [(k['kind'], k['mjd']) for _, k, _ in a.added]
+    assert ('bias', '60465') in kinds and ('pix*', 'pixelmasks') in kinds
+    assert sum(m == 'stellar_models' for _, m in kinds) == len(cd.STELLAR_MODELS)
+
+
+def test_compare_and_remove_epochs(tmp_path):
+    calib = tmp_path / 'calib'
+    for d in ('60177', '60465', '60511', 'pixelmasks', 'stellar_models'):
+        (calib / d).mkdir(parents=True)
+    remote = cd.remote_epochs(['lvm/sandbox/calib/60465/lvm-mbias-b1.fits', 'lvm/sandbox/calib/60995/lvm-mbias-b1.fits',
+                               'lvm/sandbox/calib/pixelmasks/lvm-mpixmask-b1.fits'])
+    assert remote == {'60465', '60995'}
+    only_here, only_remote = cd.compare_epochs(str(calib), remote)
+    assert only_here == ['60177', '60511'] and only_remote == ['60995']
+    removed = cd.remove_epochs(str(calib), only_here)
+    assert sorted(os.path.basename(p) for p in removed) == ['60177', '60511']
+    assert sorted(os.listdir(calib)) == ['60465', 'pixelmasks', 'stellar_models']
+    with pytest.raises(ValueError):
+        cd.remove_epochs(str(calib), ['pixelmasks'])
+
+
+def _run(monkeypatch, fake, args, input=None):
+    from lvmdrp.cli import drp
+    monkeypatch.setattr(drp, 'Access', lambda: fake)
+    return CliRunner().invoke(drp.cli, ['get-calibs', *args], input=input)
+
+
+def test_cli_check_downloads_nothing(sas, monkeypatch):
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    (target / '60177').mkdir(parents=True)
+    fake = FakeAccess(['lvm/sandbox/calib_t/60465/lvm-mbias-b1.fits'])
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--check'])
+    assert res.exit_code == 0, res.output
+    assert not fake.committed and '1 here but no longer at Utah: 60177' in res.output
+    assert (target / '60177').is_dir()
+
+
+def test_cli_prune_asks_first(sas, monkeypatch):
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    (target / '60177').mkdir(parents=True)
+    fake = FakeAccess(['lvm/sandbox/calib_t/60465/lvm-mbias-b1.fits'])
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--prune'], input='n\n')
+    assert res.exit_code == 0 and fake.committed and (target / '60177').is_dir()
+    res = _run(monkeypatch, FakeAccess(['lvm/sandbox/calib_t/60465/lvm-mbias-b1.fits']),
+               ['--calib-dir', str(target), '--prune'], input='y\n')
+    assert res.exit_code == 0 and not (target / '60177').exists()
+
+
+def test_cli_check_refuses_a_partial_selection(sas, monkeypatch):
+    res = _run(monkeypatch, FakeAccess(), ['-m', '60465', '--check'])
+    assert res.exit_code != 0 and 'compare all epochs' in res.output
+
+
+def test_cli_runs_when_the_configured_directory_does_not_exist(sas, monkeypatch):
+    """ the drp group stops a command when lvmdrp.yaml names a missing directory; not get-calibs """
+    import lvmdrp
+    monkeypatch.setitem(lvmdrp.config, 'calib_dir', 'sandbox/calib_new')
+    fake = FakeAccess()
+    res = _run(monkeypatch, fake, ['-m', '60465'])
+    assert res.exit_code == 0, res.output
+    assert fake.committed and {d for _, _, d in fake.added} == {str(sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_new')}

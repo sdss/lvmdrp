@@ -146,16 +146,12 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     # initialize the lvmFFrame object
     fframe = lvmFFrame(data=rss._data, error=rss._error, mask=rss._mask, header=rss._header,
                        wave=rss._wave, lsf=rss._lsf,
-                       sky_east=rss._sky_east, sky_east_error=rss._sky_east_error,
-                       sky_west=rss._sky_west, sky_west_error=rss._sky_west_error,
                        fluxcal_std=rss._fluxcal_std, fluxcal_sci=rss._fluxcal_sci,
                        fluxcal_mod=rss._fluxcal_mod, slitmap=rss._slitmap)
 
     expnum = fframe._header["EXPOSURE"]
     channel = fframe._header["CCD"]
     sci_secz = fframe._header["SCIAM"]
-    skye_secz = fframe._header["SKYEAM"]
-    skyw_secz = fframe._header["SKYWAM"]
 
     # set masked pixels to NaN
     fframe.apply_pixelmask()
@@ -207,8 +203,6 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         sens_arr = fframe._fluxcal_std.to_pandas().values[:, :-2]
         sens_ave = fframe._fluxcal_std["mean"].value
         sens_ave_sci = sens_ave
-        sens_ave_skye = sens_ave
-        sens_ave_skyw = sens_ave
 
         # fall back to science field if all invalid values
         if (sens_ave == 0).all() or np.isnan(sens_ave).all() or (sens_ave<0).any():
@@ -252,8 +246,6 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         # LSF is passed in wavelength units (Angstroms)
         # TODO: need to use LSF per fiber
         telluric_trans_sci = telluric_corrector.match_to_data(fframe._wave, lsf_median, pwv, airmass=sci_secz, lsf_in_wavelength=True)
-        telluric_trans_skye = telluric_corrector.match_to_data(fframe._wave, lsf_median, pwv, airmass=skye_secz, lsf_in_wavelength=True)
-        telluric_trans_skyw = telluric_corrector.match_to_data(fframe._wave, lsf_median, pwv, airmass=skyw_secz, lsf_in_wavelength=True)
 
         # Divide sensitivity curve by atmospheric molecular transmission.
         # MOD is the only one of the three methods (STD/SCI/MOD) that does this.
@@ -266,12 +258,10 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         # standard_sensitivity/science_sensitivity). That's why it has to be put
         # back here, but modeled for *this science exposure's own* PWV/secz
         # rather than inheriting whatever telluric conditions applied to the
-        # standard stars. Note this re-telluric'd sens_ave_sci/skye/skyw is never
+        # standard stars. Note this re-telluric'd sens_ave_sci is never
         # written back to FLUXCAL_MOD -- it only exists in memory here, applied
-        # directly to fframe._data/_sky_east/_sky_west below.
+        # directly to fframe._data/_sky below.
         sens_ave_sci = sens_ave / telluric_trans_sci
-        sens_ave_skye = sens_ave / telluric_trans_skye
-        sens_ave_skyw = sens_ave / telluric_trans_skyw
         # sens_arr_sci = sens_arr / telluric_trans_sci[:, np.newaxis] # Not used for the moment
 
         # fall back to science field if all invalid values
@@ -293,8 +283,6 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         sens_arr = fframe._fluxcal_sci.to_pandas().values[:, :-2]
         sens_ave = fframe._fluxcal_sci["mean"].value
         sens_ave_sci = sens_ave
-        sens_ave_skye = sens_ave
-        sens_ave_skyw = sens_ave
 
         # fix case of all invalid values
         if (sens_ave == 0).all() or np.isnan(sens_ave).all():
@@ -375,14 +363,6 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             fframe._sky /= exptimes[:, None]
         if fframe._sky_error is not None:
             fframe._sky_error /= exptimes[:, None]
-        if fframe._sky_east is not None:
-            fframe._sky_east /= exptimes[:, None]
-        if fframe._sky_east_error is not None:
-            fframe._sky_east_error /= exptimes[:, None]
-        if fframe._sky_west is not None:
-            fframe._sky_west /= exptimes[:, None]
-        if fframe._sky_west_error is not None:
-            fframe._sky_west_error /= exptimes[:, None]
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
         fframe.setHdrValue("BUNIT", "electron / (Angstrom s)", "physical units of the array values")
     else:
@@ -394,14 +374,6 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             fframe._sky *= sens_ave_sci * 10 ** (0.4 * ext * (sci_secz)) / exptimes[:, None]
         if fframe._sky_error is not None:
             fframe._sky_error *= sens_ave_sci * 10 ** (0.4 * ext * (sci_secz)) / exptimes[:, None]
-        if fframe._sky_east is not None:
-            fframe._sky_east *= sens_ave_skye * 10 ** (0.4 * ext * (skye_secz)) / exptimes[:, None]
-        if fframe._sky_east_error is not None:
-            fframe._sky_east_error *= sens_ave_skye * 10 ** (0.4 * ext * (skye_secz)) / exptimes[:, None]
-        if fframe._sky_west is not None:
-            fframe._sky_west *= sens_ave_skyw * 10 ** (0.4 * ext * (skyw_secz)) / exptimes[:, None]
-        if fframe._sky_west_error is not None:
-            fframe._sky_west_error *= sens_ave_skyw * 10 ** (0.4 * ext * (skyw_secz)) / exptimes[:, None]
         fframe.setHdrValue("BUNIT", "erg / (Angstrom s cm2)", "physical units of the array values")
 
     log.info(f"writing output file in {os.path.basename(out_fframe)}")

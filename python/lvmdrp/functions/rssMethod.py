@@ -297,6 +297,13 @@ def _get_reference_lines(lamps, camera):
         ref_lines = numpy.concatenate(ref_lines_list)
         use_line = numpy.concatenate(use_line_list)
 
+        # a line in the maps of two lamps (e.g. neon lines in the HgNe map) is kept once
+        _, first = numpy.unique(numpy.round(ref_lines, 3), return_index=True)
+        if first.size < ref_lines.size:
+            log.info(f"dropping {ref_lines.size - first.size} lines found in the maps of more than one lamp")
+            keep = numpy.sort(first)
+            pixel, ref_lines, use_line = pixel[keep], ref_lines[keep], use_line[keep]
+
     return ref_fiber, pixel, ref_lines, use_line
 
 
@@ -425,10 +432,14 @@ def _get_arc_lamps(arc):
 
 def _measure_arc(arc, qa_path, ref_fiber=319, pixel=[], ref_lines=[], use_line=[],
                  cont_niter=3, cont_thresh=0.999, cont_box_range=(50, 300),
-                 cc_correction=True, cc_max_shift=30, aperture=12, fwhm_guess=3.0, bg_guess=0.0,
+                 cc_correction=True, cc_max_shift=30, cc_guess=(1.0, 0.0), cc_max_stretch=0.05,
+                 aperture=12, fwhm_guess=3.0, bg_guess=0.0,
                  flux_range=[100.0, numpy.inf], cent_range=[-2.0, 2.0], fwhm_range=[1.5, 4.5], bg_range=[-1e3, 1e4],
                  negative=False, plot_fibers=[], display_plots=False):
     """Measures the arc lines in a single extracted arc
+
+    The cross-correlation searches stretches within a factor 1 +/- ``cc_max_stretch``
+    and shifts within ``cc_max_shift`` pixels of ``cc_guess`` (stretch, shift).
 
     Returns
     -------
@@ -467,10 +478,12 @@ def _measure_arc(arc, qa_path, ref_fiber=319, pixel=[], ref_lines=[], use_line=[
     mhat, bhat = 1.0, 0.0
     if cc_correction or ref_fiber != ref_fiber_:
         log.info(f"running cross matching on all {pixel.size} identified lines")
-        pix_spec = _spec_from_lines(pixel, sigma=2.5/2.354, wavelength=parc._pixels)
+        # the lines are moved to the guess, and the cross-match finds the remaining stretch and shift
+        stretch_guess, shift_guess = cc_guess
+        pix_spec = _spec_from_lines(stretch_guess * pixel + shift_guess, sigma=2.5/2.354, wavelength=parc._pixels)
 
         # cross-match spectrum and pixwav map
-        stretch_min, stretch_max, stretch_steps = 0.95, 1.05, 10000
+        stretch_min, stretch_max, stretch_steps = 1.0 - cc_max_stretch, 1.0 + cc_max_stretch, 10000
         cc, bhat, mhat = _cross_match_float(
             ref_spec=pix_spec,
             obs_spec=parc._data[ref_fiber],
@@ -480,6 +493,7 @@ def _measure_arc(arc, qa_path, ref_fiber=319, pixel=[], ref_lines=[], use_line=[
         )
         if mhat == stretch_min or mhat == stretch_max:
             log.warning(f"boundary of stretch factors: {mhat = } ({stretch_min, stretch_max = })")
+        mhat, bhat = mhat * stretch_guess, mhat * shift_guess + bhat
         log.info(f"max CC = {cc:.2f} for strech = {mhat:.8f} and shift = {bhat:.8f}")
 
     # correct initial pixel map by shifting
@@ -767,8 +781,14 @@ def _measure_and_fit_arc(arc, qa_path, measure_kws, fit_kws, display_plots=False
         wave_trace, lsf_trace = None, None
 
     # store the continuum subtracted arc used in the measurements
-    return _make_lvmarc(parc, ref_lines, cent_wave, fwhm, flux, masked, bkg=bkg,
-                        wave_trace=wave_trace, lsf_trace=lsf_trace, header=header)
+    try:
+        return _make_lvmarc(parc, ref_lines, cent_wave, fwhm, flux, masked, bkg=bkg,
+                            wave_trace=wave_trace, lsf_trace=lsf_trace, header=header)
+    except ValueError as e:
+        # e.g. polynomials fitted to few lines that cannot be evaluated across the detector
+        log.warning(f"individual wavelength/LSF solutions of exposure {arc._header.get('EXPOSURE')} "
+                    f"cannot be stored, keeping only the line measurements: {e}")
+        return _make_lvmarc(parc, ref_lines, cent_wave, fwhm, flux, masked, bkg=bkg, header=header)
 
 
 def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100.0, numpy.inf], display_plots=False, **fit_kws):
@@ -816,6 +836,8 @@ def measure_arc_lines(in_arc: str, out_arc: str,
                       use_line: List[bool] = [],
                       cc_correction: bool = True,
                       cc_max_shift: int = 30,
+                      cc_guess: Tuple[float, float] = (1.0, 0.0),
+                      cc_max_stretch: float = 0.05,
                       aperture: int = 12,
                       fwhm_guess: float = 3.0,
                       bg_guess: float = 0.0,
@@ -845,6 +867,11 @@ def measure_arc_lines(in_arc: str, out_arc: str,
         Path to the extracted arc exposure
     out_arc : str
         Path to the output lvmArc product
+    cc_guess : tuple[float, float], optional
+        Stretch and shift (pixels) around which the cross-correlation correction
+        searches, by default (1.0, 0.0)
+    cc_max_stretch : float, optional
+        Largest relative change of stretch from `cc_guess` searched, by default 0.05
 
     See `determine_wavelength_solution` for the description of the rest of the parameters.
 
@@ -858,7 +885,8 @@ def measure_arc_lines(in_arc: str, out_arc: str,
 
     measure_kws = dict(ref_fiber=ref_fiber, pixel=pixel, ref_lines=ref_lines, use_line=use_line,
                        cont_niter=cont_niter, cont_thresh=cont_thresh, cont_box_range=cont_box_range,
-                       cc_correction=cc_correction, cc_max_shift=cc_max_shift, aperture=aperture,
+                       cc_correction=cc_correction, cc_max_shift=cc_max_shift, cc_guess=cc_guess,
+                       cc_max_stretch=cc_max_stretch, aperture=aperture,
                        fwhm_guess=fwhm_guess, bg_guess=bg_guess, flux_range=flux_range, cent_range=cent_range,
                        fwhm_range=fwhm_range, bg_range=bg_range, negative=negative, plot_fibers=plot_fibers)
     fit_kws = dict(poly_disp=poly_disp, poly_fwhm=poly_fwhm, poly_cros=poly_cros, poly_kinds=poly_kinds)
@@ -3451,8 +3479,6 @@ def join_spec_channels(in_fframes: List[str], out_cframe: str, use_weights: bool
 
     cframe = lvmCFrame(data=new_rss._data, error=new_rss._error, mask=new_rss._mask, header=new_rss._header,
                        wave=new_rss._wave, lsf=new_rss._lsf,
-                       sky_east=new_rss._sky_east, sky_east_error=new_rss._sky_east_error,
-                       sky_west=new_rss._sky_west, sky_west_error=new_rss._sky_west_error,
                        fluxcal_std=new_rss._fluxcal_std, fluxcal_sci=new_rss._fluxcal_sci, fluxcal_mod=new_rss._fluxcal_mod, slitmap=new_rss._slitmap)
 
     # write output RSS

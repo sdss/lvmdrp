@@ -54,38 +54,6 @@ hdu5:
   - key: BUNIT
     comment: physical units of the array values
 hdu6:
-  name: SKY_EAST
-  description: sky east in flux-calibrated units erg / (Angstrom s cm2)
-  is_image: true
-  shape: NWAVE x NFIBER
-  header:
-  - key: BUNIT
-    comment: physical units of the array values
-hdu7:
-  name: SKY_EAST_IVAR
-  description: sky east inverse variance in cm4 Angstrom2 s2 / erg2
-  is_image: true
-  shape: NWAVE x NFIBER
-  header:
-  - key: BUNIT
-    comment: physical units of the array values
-hdu8:
-  name: SKY_WEST
-  description: sky west in flux-calibrated units erg / (Angstrom s cm2)
-  is_image: true
-  shape: NWAVE x NFIBER
-  header:
-  - key: BUNIT
-    comment: physical units of the array values
-hdu9:
-  name: SKY_WEST_IVAR
-  description: sky west inverse variance in cm4 Angstrom2 s2 / erg2
-  is_image: true
-  shape: NWAVE x NFIBER
-  header:
-  - key: BUNIT
-    comment: physical units of the array values
-hdu10:
   name: FLUXCAL_STD
   description: sensitivity from standard fibers in units of electron cm2 / erg
   is_image: false
@@ -161,7 +129,7 @@ hdu10:
       type: float32
       unit: electron cm2 / erg
       description: standard deviation of sensitivity
-hdu11:
+hdu7:
   name: FLUXCAL_SCI
   description: sensitivity in units of electron cm2 / erg from science fibers
   is_image: false
@@ -237,7 +205,7 @@ hdu11:
       type: float32
       unit: electron cm2 / erg
       description: standard deviation of sensitivity
-hdu12:
+hdu8:
   name: FLUXCAL_MOD
   description: sensitivity in units of (electron/s/Ang) / (erg/s/cm2/Ang) from model spectra
   is_image: false
@@ -313,7 +281,7 @@ hdu12:
       type: float32
       unit: (electron/s/Ang) / (erg/s/cm2/Ang)
       description: standard deviation of sensitivity
-hdu13:
+hdu9:
   name: SLITMAP
   description: slitmap table describing fiber positions for this exposure
   is_image: false

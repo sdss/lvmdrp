@@ -12,7 +12,7 @@ import re
 import subprocess
 from datetime import datetime
 from multiprocessing import Pool, cpu_count
-from typing import Tuple, Dict, Callable
+from typing import Callable
 
 import numpy as np
 import yaml
@@ -29,14 +29,12 @@ from lvmdrp.core.constants import (
     SKYMODEL_CONFIG_PATH,
     SKYMODEL_INST_PATH,
 )
-from lvmdrp.core.plot import plt, create_subplots, save_fig
+from lvmdrp.core.plot import plt
 from lvmdrp.core.header import Header
 from lvmdrp.core.passband import PassBand
 from lvmdrp.core.rss import RSS, lvmFrame, lvmCFrame, lvmSFrame
 from lvmdrp.core.sky import (
     ang_distance,
-    select_sky_fibers,
-    fit_supersky,
     optimize_sky,
     run_skycorr,
     run_skymodel,
@@ -1297,253 +1295,49 @@ def subtractPCAResiduals_drp():
     pass
 
 
-def interpolate_sky( in_frame: str, out_rss: str = None, display_plots: bool = False
-) -> Tuple[
-    RSS,
-    Dict[str, np.ndarray],
-    Dict[str, np.ndarray],
-    Dict[str, np.ndarray],
-    Dict[str, np.ndarray],
-    Dict[str, np.ndarray],
-    Dict[str, np.ndarray],
-]:
-    """Interpolate sky fibers in a given RSS file
+def combine_skies(in_rss: str, out_rss) -> RSS:
+    """Computes the sky used for flux calibration
 
-    Parameters
-    ----------
-    in_frame : str
-        input lvmFrame file
-    out_rss : str
-        output RSS file
-    display_plots : bool, optional
-        whether to display plots or not, by default False
+    The flux-calibration sky (`rss._sky`/`rss._sky_error`) is a per-wavelength median
+    across the Sci-telescope's own science fibers (SCIMED). This is what
+    `RSS.eval_master_sky()` returns, and what gets subtracted from standard and field
+    stars during flux calibration. The sky of the standard-star fibers is scaled by the
+    ratio of each standard's exposure time to the science exposure time.
 
-    Returns
-    -------
-    lvmFrame : lvmdrp.core.rss.RSS
-        lvmFrame with super sky extensions and metadata
-    supersky : dict
-        dictionary with the super sky splines
-    supererror : dict
-        dictionary with the super sky error splines
-    swave : dict
-        dictionary with the super sky wavelengths
-    ssky : dict
-        dictionary with the super sky fluxes
-    svars : dict
-        dictionary with the super sky variances
-    smask : dict
-        dictionary with the super sky masks
-    """
-
-    # load input lvmFrame
-    log.info(f"loading input RSS file '{os.path.basename(in_frame)}'")
-    frame = lvmFrame.from_file(in_frame)
-    unit = frame._header["BUNIT"]
-
-    # extract fibermap for current spectrograph
-    fibermap = frame._slitmap
-
-    supersky, supererror, swave, ssky, svars, smask = {}, {}, {}, {}, {}, {}
-    for telescope in ("east", "west"):
-        log.info(f"interpolating sky fibers for sky {telescope = } telescope(s)")
-        sky_wave, sky_data, sky_vars, sky_mask, sci_wave, sci_data = select_sky_fibers(
-            frame, fibermap=fibermap, telescope=telescope
-        )
-
-        # divide by the wavelength sampling step at each pixel
-        dlambda = np.ones(frame._wave.shape) if frame._header["BUNIT"].endswith("/Angstrom") else np.gradient(sky_wave, axis=1)
-        sky_data = sky_data / dlambda
-        sky_vars = sky_vars / dlambda
-
-        # calculate supersky and fit splines
-        s_ssky, s_error, s_mask, sw, ss, sv, sm = fit_supersky(
-            sky_wave, sky_data, sky_vars, sky_mask, sci_wave, sci_data
-        )
-
-        fig, axs = create_subplots(
-            to_display=display_plots, figsize=(20, 5), nrows=2, ncols=1, sharex=True
-        )
-        mean, std = np.nanmedian(ss[~sm]), np.nanstd(ss[~sm])
-        axs[0].scatter(sw[~sm], ss[~sm], s=1, color="tab:blue", label="super sky")
-        axs[0].plot(sw[~sm], s_ssky(sw[~sm]).astype("float32"), lw=1, color="k", label="spline")
-        axs[0].set_ylabel(f"Counts ({unit}/Angstrom)")
-        axs[0].set_ylim(mean-0.5*std, mean+1.8*std)
-
-        # plot residuals
-        residuals = (s_ssky(sky_wave).astype("float32") - sky_data) / sky_data
-        mean, std = np.nanmedian(residuals), np.nanstd(residuals)
-        axs[1].scatter(sky_wave.ravel(), residuals.ravel(), color="0.4", s=1, lw=0, alpha=0.5)
-        axs[1].axhline(ls="--", lw=1, color="0.2")
-        axs[1].axhline(mean, ls="-", lw=2, color="tab:blue")
-        axs[1].axhspan(mean-std, mean+std, lw=0, color="tab:blue", alpha=0.5)
-        axs[1].set_label("Lambda (Angstrom)")
-        axs[1].set_ylim(-1.5, 1.5)
-        axs[1].set_ylabel("Relative residuals")
-
-        save_fig(
-            fig,
-            product_path=out_rss,
-            to_display=display_plots,
-            figure_path="qa",
-            label=f"super_sky_{telescope}",
-        )
-
-        # interpolated sky
-        dlambda = np.ones(frame._wave.shape) if frame._header["BUNIT"].endswith("/Angstrom") else np.gradient(frame._wave, axis=1)
-        new_sky = s_ssky(frame._wave).astype("float32") * dlambda
-        new_error = np.sqrt(s_error(frame._wave).astype("float32")) * dlambda
-        new_mask = s_mask(frame._wave).astype(bool)
-        # update mask with new bad pixels
-        new_mask = (new_sky < 0) | np.isnan(new_sky)
-        new_mask |= (new_error < 0) | np.isnan(new_error)
-
-        # store outputs
-        supersky[telescope] = s_ssky
-        supererror[telescope] = s_error
-        swave[telescope], ssky[telescope], svars[telescope], smask[telescope] = (
-            sw,
-            ss,
-            sv,
-            sm,
-        )
-
-    # set supersky and supersky error splines
-    new_rss = RSS(
-        data=frame._data,
-        error=frame._error,
-        mask=frame._mask,
-        wave_trace=frame._wave_trace,
-        lsf_trace=frame._lsf_trace,
-        slitmap=frame._slitmap,
-        header=frame._header,
-    )
-    superskies = new_rss.stack_supersky(
-        [
-            (frame._wave, *supersky["east"].tck, "east"),
-            (frame._wave, *supersky["west"].tck, "west"),
-        ]
-    )
-    supererrors = new_rss.stack_supersky(
-        [
-            (frame._wave, *supererror["east"].tck, "east"),
-            (frame._wave, *supererror["west"].tck, "west"),
-        ]
-    )
-    new_rss.set_supersky(superskies)
-    new_rss.set_supersky_error(supererrors)
-
-    # update header metadata for sky and skymodel pars
-    new_rss._header.update(sky_pars_header(new_rss._header))
-
-    # TODO: add same parameters for std *fibers*
-
-    # write output RSS
-    log.info(f"writing output RSS file '{os.path.basename(out_rss)}'")
-    new_rss.writeFitsData(out_rss)
-
-    return new_rss, supersky, supererror, swave, ssky, svars, smask
-
-
-def combine_skies(in_rss: str, out_rss, sky_weights: Tuple[float, float] = None) -> Tuple[RSS, RSS]:
-    """Combines the extrapolated sky fibers from both telescopes into SKY_EAST/SKY_WEST,
-    and separately computes the sky used for flux calibration
-
-    This function populates two independent quantities, stored separately so that
-    neither can be aliased into the other:
-
-      - SKY_EAST/SKY_WEST (`rss._sky_east`/`rss._sky_west`): the genuine per-telescope
-        sky model (the pooled-fiber smoothing spline from `interpolate_sky`, evaluated
-        per fiber), blended by `sky_weights` or, by default, by angular distance to the
-        science field. This is what ends up in the lvmCFrame's SKY_EAST/SKY_WEST
-        extensions, unconditionally -- independent of whichever method is used below
-        for flux calibration.
-      - the flux-calibration sky (`rss._sky`/`rss._sky_error`): a per-wavelength median
-        across the Sci-telescope's own science fibers (SCIMED). This is what
-        `RSS.eval_master_sky()` returns, and what actually gets subtracted from
-        standard/field stars during flux calibration.
+    An lvmFrame input is first converted to a plain RSS, with the sky and sky-model
+    parameters of the three telescopes added to its header (`sky_pars_header`).
 
     Parameters
     ----------
     in_rss : str
-        input RSS file
+        input lvmFrame (as in the pipeline) or RSS file
     out_rss : str
-        output sky-subtracted RSS file
-    sky_weights : Tuple[float, float]
-        SkyE/SkyW weights used for SKY_EAST/SKY_WEST; by default None, which
-        auto-computes weights from angular distance to the science field. Has no
-        effect on the flux-calibration sky, which is always computed via SCIMED.
+        output RSS file, with the flux-calibration sky and its error
 
     Returns
     -------
     RSS : lvmdrp.core.rss.RSS
-        new RSS object with telescope-combined sky and sky error
-    RSS : lvmdrp.core.rss.RSS
-        SkyE/SkyW-combined sky RSS
+        new RSS object with the flux-calibration sky and sky error
     """
     # load input RSS
     log.info(f"loading input RSS file '{os.path.basename(in_rss)}'")
-    rss = RSS.from_file(in_rss)
-
-    # linearly interpolate in sky coordinates
-    log.info("interpolating sky fibers for both telescopes")
-    ra_e = rss._header.get("SKYERA")
-    dec_e = rss._header.get("SKYEDEC")
-    ra_w = rss._header.get("SKYWRA")
-    dec_w = rss._header.get("SKYWDEC")
-    ra_s = rss._header.get("SCIRA")
-    dec_s = rss._header.get("SCIDEC")
-
-    log.info(
-        "interpolating sky telescopes pointings "
-        f"(SKYERA, SKYEDEC: {ra_e:.2f}, {dec_e:.2f}; SKYWRA, SKYWDEC: {ra_w:.2f}, {dec_w:.2f}) "
-        f"in science telescope pointing (SCIRA, SCIDEC: {ra_s:.2f}, {dec_s:.2f})"
-    )
-
-    # --- SKY_EAST/SKY_WEST: always the genuine per-telescope sky model, independent
-    # of the flux-calibration sky computed further below.
-    if sky_weights is None:
-        ad_e = ang_distance(ra_e, dec_e, ra_s, dec_s)
-        ad_w = ang_distance(ra_w, dec_w, ra_s, dec_s)
-        w_e = 1 / (ad_e if ad_e > 0 else 1)
-        w_w = 1 / (ad_w if ad_w > 0 else 1)
-        w_norm = w_e + w_w
-        w_e, w_w = w_e / w_norm, w_w / w_norm
-        log.info(f"calculated weights SkyE: {w_e:.3f}, SkyW: {w_w:.3f}")
-    elif len(sky_weights) == 2:
-        w_e, w_w = sky_weights
-        w_norm = w_e + w_w
-        if w_norm != 1:
-            w_e, w_w = w_e / w_norm, w_w / w_norm
-        log.info(f"assuming user-provided weights SkyE: {w_e:.3f}, SkyW: {w_w:.3f}")
+    with fits.open(in_rss) as hdus:
+        is_frame = "FLUX" in hdus
+    if is_frame:
+        frame = lvmFrame.from_file(in_rss)
+        rss = RSS(data=frame._data, error=frame._error, mask=frame._mask,
+                  wave_trace=frame._wave_trace, lsf_trace=frame._lsf_trace,
+                  slitmap=frame._slitmap, header=frame._header)
+        # sky and sky-model parameters of the three telescopes
+        rss._header.update(sky_pars_header(rss._header))
+        # written and read back, as the sky is computed from the RSS file (masked pixels
+        # set to NaN, float32, wavelengths from the wavelength trace)
+        rss.writeFitsData(out_rss)
+        rss = RSS.from_file(out_rss)
     else:
-        raise ValueError(f"invalid value for 'sky_weights' parameter: '{sky_weights}'")
+        rss = RSS.from_file(in_rss)
 
-    # evaluate sky spectra
-    _, supersky, supersky_error = rss.eval_supersky()
-    sky_e = RSS(
-        wave_trace=rss._wave_trace,
-        lsf_trace=rss._lsf_trace,
-        data=supersky["east"],
-        error=supersky_error["east"],
-        header=rss._header,
-    )
-    sky_w = RSS(
-        wave_trace=rss._wave_trace,
-        lsf_trace=rss._lsf_trace,
-        data=supersky["west"],
-        error=supersky_error["west"],
-        header=rss._header,
-    )
-
-    # define SkyE/SkyW-combined sky
-    sky = sky_e * w_e + sky_w * w_w
-
-    rss.setHdrValue("SKYEW", w_e, "SkyE weight used for SKY_EAST/SKY_WEST combination")
-    rss.setHdrValue("SKYWW", w_w, "SkyW weight used for SKY_EAST/SKY_WEST combination")
-
-    # --- Flux-calibration sky: independent of SKY_EAST/SKY_WEST above. Default (and
-    # currently only) method is SCIMED -- a per-wavelength median across the
+    # Default (and currently only) method is SCIMED -- a per-wavelength median across the
     # Sci-telescope's own science fibers. Zero angular separation from the science
     # field by construction, so it can't be thrown off by a far telescope sitting near
     # the Moon (or any other localized source) the way blending SkyE/SkyW could -- and
@@ -1591,11 +1385,7 @@ def combine_skies(in_rss: str, out_rss, sky_weights: Tuple[float, float] = None)
 
     # write output sky-subtracted RSS
     log.info(f"writing output RSS file '{os.path.basename(out_rss)}'")
-    rss.set_sky(sky_master=fluxcal_sky, sky_master_error=fluxcal_sky_error,
-                sky_east=sky_e._data, sky_east_error=sky_e._error,
-                sky_west=sky_w._data, sky_west_error=sky_w._error)
-    rss._supersky = None
-    rss._supersky_error = None
+    rss.set_sky(sky_master=fluxcal_sky, sky_master_error=fluxcal_sky_error)
 
     # extract standard star metadata if exists
     std_acq = np.asarray(list(rss._header["STD*ACQ"].values()))
@@ -1623,19 +1413,14 @@ def combine_skies(in_rss: str, out_rss, sky_weights: Tuple[float, float] = None)
             )
         }
         log.info(f"correction factors for standard star: {std_fac}")
-        # apply factors to standard star sky. sky_east/sky_west and sky/sky_error are
-        # independent arrays (never aliased), so each is scaled exactly once here.
+        # apply factors to standard star sky
         exptime_factors = np.asarray(list(std_fac.values()))[:, None]
-        rss._sky_east[std_idx] *= exptime_factors
-        rss._sky_east_error[std_idx] *= exptime_factors
-        rss._sky_west[std_idx] *= exptime_factors
-        rss._sky_west_error[std_idx] *= exptime_factors
         rss._sky[std_idx] *= exptime_factors
         rss._sky_error[std_idx] *= exptime_factors
 
     rss.writeFitsData(out_rss)
 
-    return rss, sky
+    return rss
 
 
 # Sky-subtraction methods selectable with ``skymethod`` (``drp run --sky-method``
@@ -1797,7 +1582,10 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
 
     #creating skyQA plots
     QA_path = os.path.join(os.path.dirname(out_sframe), "qa")
-    outfile = QA_path +f'/skyQA_{expnum}'
+    os.makedirs(QA_path, exist_ok=True)
+    # a test copy of a frame corrected for the flat-field gradient gets its own QA plot
+    suffix = '.flatgrad' if '.flatgrad.' in os.path.basename(out_sframe) else ''
+    outfile = QA_path +f'/skyQA_{expnum}{suffix}'
     run_qa(out_sframe, outfile)
 
 
@@ -1847,14 +1635,6 @@ def prep_input_simplesky_mean(filename: str = None) -> fits.HDUList:
         xsci_skywfib = x["FLUX"].data[sky_w_fib["fiberid"] - 1]
         esci_skywfib = np.sqrt(1 / x["IVAR"].data[sky_w_fib["fiberid"] - 1])
 
-        # superskies
-        # select science fibers from skye and skyw extensions
-        xsky_e_scifib = x["SKY_EAST"].data[sci_fib["fiberid"] - 1]
-        esky_e_scifib = np.sqrt(1 / x["SKY_EAST_IVAR"].data[sci_fib["fiberid"] - 1])
-
-        xsky_w_scifib = x["SKY_WEST"].data[sci_fib["fiberid"] - 1]
-        esky_w_scifib = np.sqrt(1 / x["SKY_WEST_IVAR"].data[sci_fib["fiberid"] - 1])
-
         # perform the biweight selection for science
         # science fibers in science extension
         sci_flux = biweight_location(xsci_scifib, axis=0, ignore_nan=True)
@@ -1867,14 +1647,6 @@ def prep_input_simplesky_mean(filename: str = None) -> fits.HDUList:
 
         sky_w_flux = biweight_location(xsci_skywfib, axis=0, ignore_nan=True)
         sky_w_err = np.sqrt(biweight_location(np.square(esci_skywfib), axis=0, ignore_nan=True)) / len(sky_w_fib)
-
-        # The next two are the supersampled ones
-        # science fibers in skye/w extensions
-        sky_east_super = biweight_location(xsky_e_scifib, axis=0, ignore_nan=True)
-        sky_east_super_e = biweight_location(esky_e_scifib, axis=0, ignore_nan=True)
-
-        sky_west_super = biweight_location(xsky_w_scifib, axis=0, ignore_nan=True)
-        sky_west_super_e = biweight_location(esky_w_scifib, axis=0, ignore_nan=True)
 
 
         # Now create tables of data
@@ -1933,38 +1705,7 @@ def prep_input_simplesky_mean(filename: str = None) -> fits.HDUList:
         skyw_table_hdu.header["ALT"] = alt
         skyw_table_hdu.header["TELE"] = xtel
 
-        # create table for the supersky sky east
-        ra = x["PRIMARY"].header["SKYERA"]
-        dec = x["PRIMARY"].header["SKYEDEC"]
-        alt = x["PRIMARY"].header["SKYEALT"]
-        xtel = "SkyE"
-
-        xtab_sky_e = Table([wave, sky_east_super, sky_east_super_e], names=["WAVE", "FLUX", "ERROR"])
-        super_skye_table_hdu = fits.BinTableHDU(xtab_sky_e, name="SKYE_SUPER")
-        super_skye_table_hdu.header["UTC"] = utc
-        super_skye_table_hdu.header["RA"] = ra
-        super_skye_table_hdu.header["DEC"] = dec
-        super_skye_table_hdu.header["ALT"] = alt
-        super_skye_table_hdu.header["TELE"] = xtel
-
-        # create table for the supersky sky west
-        ra = x["PRIMARY"].header["SKYWRA"]
-        dec = x["PRIMARY"].header["SKYWDEC"]
-        alt = x["PRIMARY"].header["SKYWALT"]
-        xtel = "SkyW"
-
-        xtab_sky_w = Table([wave, sky_west_super, sky_west_super_e], names=["WAVE", "FLUX", "ERROR"])
-        super_skyw_table_hdu = fits.BinTableHDU(xtab_sky_w, name="SKYW_SUPER")
-        super_skyw_table_hdu.header["UTC"] = utc
-        super_skyw_table_hdu.header["RA"] = ra
-        super_skyw_table_hdu.header["DEC"] = dec
-        super_skyw_table_hdu.header["ALT"] = alt
-        super_skyw_table_hdu.header["TELE"] = xtel
-
-        new = fits.HDUList(
-            [new_primary_hdu, sci_table_hdu, skye_table_hdu, skyw_table_hdu,
-             super_skye_table_hdu, super_skyw_table_hdu]
-        )
+        new = fits.HDUList([new_primary_hdu, sci_table_hdu, skye_table_hdu, skyw_table_hdu])
 
         return new
 
@@ -2045,9 +1786,6 @@ def create_skysub_spectrum(hdu: fits.HDUList, tel: str,
     hdusci = hdu['SCI']
     hduskye = hdu['SKYE']
     hduskyw = hdu['SKYW']
-    # below are the supersampled sky tables, not using them now but might be used in the future
-    #hdusskye = hdu['SKYE_SUPER']
-    #hdusskyw = hdu['SKYW_SUPER']
 
     # do continuum vs line separation
     log.info("separating line and continuum in Sci, SkyE ,and SkyW spectra")

@@ -26,6 +26,7 @@ guide to installing and running the DRP. The pages below describe it in more dep
    SkyMethods
    SummaryFile
    Calibration
+   FlatFieldCorrection
    RunningAtUtah
    CHANGELOG
    Developers
