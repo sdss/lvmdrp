@@ -1379,8 +1379,16 @@ def science_reduction(expnum: int,
                       from_frame: bool = False,
                       new_cframe: bool = False,
                       debug_mode: bool = False,
-                      force_run: bool = False) -> bool:
+                      force_run: bool = False,
+                      skymethod: str = 'skyml-block',
+                      sky_model_version: str = None,
+                      sky_data_dir: str = None,
+                      sky_jobs: int = 4) -> bool:
     """ Run the science reduction for a given exposure number.
+
+    ``skymethod``, ``sky_model_version``, ``sky_data_dir`` and ``sky_jobs`` are
+    passed to :func:`quick_sky_subtraction`; they normally come from the
+    ``reduction_steps.science_reduction`` section of lvmdrp.yaml.
 
     With ``from_cframe``, the reduction starts from the existing lvmCFrame: the
     sky-line planes are measured (unless already in its header), the large-scale
@@ -1660,7 +1668,9 @@ def science_reduction(expnum: int,
     else:
         # sky subtraction
         with Timer(name='QSky '+sframe_path, logger=log.info):
-            quick_sky_subtraction(in_cframe=cframe_path, out_sframe=sframe_path)
+            quick_sky_subtraction(in_cframe=cframe_path, out_sframe=sframe_path,
+                                  skymethod=skymethod, sky_model_version=sky_model_version,
+                                  sky_data_dir=sky_data_dir, sky_jobs=sky_jobs)
 
     if skip_drpall:
         log.info("skipping create/update drpall summary file")
@@ -1728,9 +1738,9 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             skip_waveres: bool = False, skip_fluxcal: bool = False, skip_skysub: bool = False,
             skip_drpall: bool = False, use_nightly_cals: bool = False, use_untagged_cals: bool = False,
             clean_ancillary: bool = False, debug_mode: bool = False, force_run: bool = False,
-            force_excluded: bool = False, skip_flatgrad: bool = False, flatgrad_direct: bool = False,
-            from_cframe: bool = False, from_frame: bool = False, new_cframe: bool = False,
-            calib_dir: str = None) -> dict:
+              force_excluded: bool = False, skip_flatgrad: bool = False, flatgrad_direct: bool = False,
+              from_cframe: bool = False, from_frame: bool = False, new_cframe: bool = False,
+              calib_dir: str = None, sky_method: str = None) -> dict:
     """ Run the quick DRP
 
     Run the quick DRP for an MJD, or a range of MJDs. Reduces
@@ -1794,6 +1804,9 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
     calib_dir : str, optional
         Calibration directory to use instead of $LVM_MASTER_DIR, laid out as $LVM_MASTER_DIR
         (e.g. a copy or a tree of links with some calibrations replaced), by default None
+    sky_method : str, optional
+        Sky-subtraction method (see ``skyMethod.SKY_METHODS``) overriding
+        ``reduction_steps.science_reduction.skymethod`` in lvmdrp.yaml, by default None
 
     Returns
     -------
@@ -1972,7 +1985,9 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
 
         # reduce the science data
         if sci_cond:
-            kwargs = get_config_options('reduction_steps.science_reduction')
+            kwargs = dict(get_config_options('reduction_steps.science_reduction'))
+            if sky_method is not None:
+                kwargs['skymethod'] = sky_method
             for expnum in sci['expnum'].unique():
                 with Timer(name=f'Reduction EXPNUM {expnum}', logger=log.info):
                     try:

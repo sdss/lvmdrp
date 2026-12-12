@@ -1423,8 +1423,26 @@ def combine_skies(in_rss: str, out_rss) -> RSS:
     return rss
 
 
-def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_nearcont'):
-    """ main sky subtraction routine using Simple Sky method
+# Sky-subtraction methods selectable with ``skymethod`` (``drp run --sky-method``
+# or ``reduction_steps.science_reduction.skymethod`` in lvmdrp.yaml):
+#   'skyml-block' is the default; an exposure it cannot handle falls back to 'farlines_nearcont'
+#   'farlines_nearcont', 'nearest' -- one sky per telescope from its mean spectrum
+#                                    (``create_skysub_spectrum``)
+#   'skyml'                        -- lvmsky's machine-learning sky subtraction, a sky
+#                                    for every fiber (core/xsky.py); the R and Z
+#                                    line-spread function is fitted on each Science fiber
+#   'skyml-block'                  -- the same, with the line-spread function fitted on
+#                                    the sky fibers, per spectrograph
+SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml', 'skyml-block')
+SKYML_METHODS = ('skyml', 'skyml-block')
+DEFAULT_SKY_METHOD = 'skyml-block'
+FALLBACK_SKY_METHOD = 'farlines_nearcont'
+
+
+def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_METHOD,
+                          sky_model_version: str = None, sky_data_dir: str = None,
+                          sky_jobs: int = 4):
+    """ main sky subtraction routine
 
     Parameters
     ----------
@@ -1433,66 +1451,128 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = 'farlines_near
     out_sframe : str
         output SFrame file
     skymethod : str, optional
-        method of computing sky continuum, by default "farlines_nearcont"
-        note, not currently being passed from science_reduction in main.py
+        one of ``SKY_METHODS``, by default "skyml-block"
+    sky_model_version : str, optional
+        for 'skyml' and 'skyml-block': the sky-data directory ``sky_models/<version>`` in the
+        calibration directory, holding the model and lvmsky's data bundle
+    sky_data_dir : str, optional
+        for 'skyml' and 'skyml-block': an explicit sky-data directory, overriding
+        ``sky_model_version``
+    sky_jobs : int, optional
+        for 'skyml' and 'skyml-block': number of processes for lvmsky's fits, by default 4
 
+    'skyml' and 'skyml-block' write lvmsky's own product (``lvmSFrame-skyml-<expnum>.fits``
+    or ``lvmSFrame-skyml-block-<expnum>.fits``) beside the ancillary sky table and take
+    the sky of every fiber from it.  If lvmsky cannot run (no model or data, no PyTorch,
+    an error in lvmsky), the exposure falls back to "farlines_nearcont"; so does a model
+    whose checksum differs from the one in its directory's ``MANIFEST.yaml``.  The SFrame
+    header records the method requested (SKYMREQ), the method used (SKYMETH) and the
+    reason for a fallback (SKYFALLB), and for the lvmsky methods the lvmsky commit
+    (LVMSKYCO), the sky-data directory (SKYMVER) and the model's checksum (SKYMSHA).
     """
-    # print('************************************')
-    # print('********* SUBTRACTING SKY **********')
-    # print('************************************')
-    log.info(f"loading {in_cframe} for sky subtraction")
+    if skymethod not in SKY_METHODS:
+        raise ValueError(f"unknown sky method {skymethod!r}; choose from {SKY_METHODS}")
+    log.info(f"loading {in_cframe} for sky subtraction (method {skymethod})")
 
     cframe = lvmCFrame.from_file(in_cframe)
 
     # read sky table hdu
     sky_hdu = prep_input_simplesky_mean(in_cframe)
 
-    # create spectrum for sky subtraction
-    scisky, scisky_error = create_skysub_spectrum(sky_hdu, tel='sci', method=skymethod)
-    skyesky, skyesky_error = create_skysub_spectrum(sky_hdu, tel="skye", method=skymethod)
-    skywsky, skywsky_error = create_skysub_spectrum(sky_hdu, tel="skyw", method=skymethod)
-
-    # select correct fibers
-    data = cframe._data
-    error = cframe._error
-    slitmap = Table(cframe._slitmap)
-    scifibers = slitmap[slitmap["telescope"] == "Sci"]["fiberid"] - 1
-    skyefibers = slitmap[slitmap["telescope"] == "SkyE"]["fiberid"] - 1
-    skywfibers = slitmap[slitmap["telescope"] == "SkyW"]["fiberid"] - 1
-
-    # sky subtract each spectrum
-    skysub_data = data.copy()
-    skysub_data[scifibers] = data[scifibers] - scisky
-    skysub_data[skyefibers] = data[skyefibers] - skyesky
-    skysub_data[skywfibers] = data[skywfibers] - skywsky
-    skysub_error = error.copy()
-    skysub_error[scifibers] = np.sqrt(error[scifibers]**2 + scisky_error**2)
-    skysub_error[skyefibers] = np.sqrt(error[skyefibers]**2 + skyesky_error**2)
-    skysub_error[skywfibers] = np.sqrt(error[skywfibers]**2 + skywsky_error**2)
-
-    skydata = np.zeros_like(skysub_data)
-    skydata[scifibers] = scisky
-    skydata[skyefibers] = skyesky
-    skydata[skywfibers] = skywsky
-    sky_error = np.zeros_like(skysub_data)
-    sky_error[scifibers] = scisky_error
-    sky_error[skyefibers] = skyesky_error
-    sky_error[skywfibers] = skywsky_error
-
-    # write out sky table to ancillary file
+    # the ancillary sky table, written below
     mjd = cframe._header['SMJD']  # use SMJD to account for exposures taken before the nightly MJD switch
     expnum = cframe._header['EXPOSURE']
     tileid = cframe._header['TILE_ID']
     skytable = path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
                          kind='sky', camera='brz', imagetype='table', expnum=expnum)
 
+    data = cframe._data
+    error = cframe._error
+    method_used, fallback, cards, skyml = skymethod, None, {}, None
+    if skymethod in SKYML_METHODS:
+        from lvmdrp.core import xsky
+        try:
+            sky_dir = xsky.sky_data_dir(sky_model_version, sky_data_dir)
+            model_sha = xsky.model_sha256(sky_dir)
+            product = os.path.join(os.path.dirname(skytable),
+                                   xsky.PRODUCT_NAMES[skymethod].format(expnum=expnum))
+            product = xsky.run_skyml(in_cframe, product, sky_dir, jobs=sky_jobs, method=skymethod)
+            skyml = xsky.read_skyml(product)
+            if skyml['sky'].shape != data.shape:
+                raise xsky.XSkyError(f"lvmsky sky has shape {skyml['sky'].shape}, CFrame {data.shape}")
+            cards = {
+                'LVMSKYCO': (xsky.lvmsky_source().get('commit', '')[:8], 'lvmsky commit used'),
+                'SKYMVER': (sky_dir.name, 'sky-data directory used'),
+                'SKYMSHA': (model_sha, 'SHA-256 of the sky model (model.pt)'),
+                'SKYMLFIL': (os.path.basename(product), 'lvmsky product (ancillary)'),
+            }
+        except Exception as e:
+            log.exception(f"sky method {skymethod} failed for {in_cframe}")
+            fallback, skyml = f"{type(e).__name__}: {e}", None
+            method_used = FALLBACK_SKY_METHOD
+
+    if skyml is not None:
+        # lvmsky's sky for every fiber (zero where it subtracts none: standard-star and
+        # flagged fibers); it sets IVAR to zero and MASK where a channel's sky failed.
+        # Its sky has no error (the model uncertainty is not calibrated).
+        skysub_data = data - skyml['sky']
+        skysub_error = np.divide(1, skyml['ivar'], where=skyml['ivar'] != 0,
+                                 out=np.zeros_like(skyml['ivar']))
+        skysub_error = np.sqrt(skysub_error)
+        skydata = skyml['sky']
+        sky_error = np.zeros_like(skysub_data)
+        mask = cframe._mask.astype(bool) | (skyml['mask'] != 0)
+    else:
+        # create spectrum for sky subtraction
+        scisky, scisky_error = create_skysub_spectrum(sky_hdu, tel='sci', method=method_used)
+        skyesky, skyesky_error = create_skysub_spectrum(sky_hdu, tel="skye", method=method_used)
+        skywsky, skywsky_error = create_skysub_spectrum(sky_hdu, tel="skyw", method=method_used)
+
+        # select correct fibers
+        slitmap = Table(cframe._slitmap)
+        scifibers = slitmap[slitmap["telescope"] == "Sci"]["fiberid"] - 1
+        skyefibers = slitmap[slitmap["telescope"] == "SkyE"]["fiberid"] - 1
+        skywfibers = slitmap[slitmap["telescope"] == "SkyW"]["fiberid"] - 1
+
+        # sky subtract each spectrum
+        skysub_data = data.copy()
+        skysub_data[scifibers] = data[scifibers] - scisky
+        skysub_data[skyefibers] = data[skyefibers] - skyesky
+        skysub_data[skywfibers] = data[skywfibers] - skywsky
+        skysub_error = error.copy()
+        skysub_error[scifibers] = np.sqrt(error[scifibers]**2 + scisky_error**2)
+        skysub_error[skyefibers] = np.sqrt(error[skyefibers]**2 + skyesky_error**2)
+        skysub_error[skywfibers] = np.sqrt(error[skywfibers]**2 + skywsky_error**2)
+
+        skydata = np.zeros_like(skysub_data)
+        skydata[scifibers] = scisky
+        skydata[skyefibers] = skyesky
+        skydata[skywfibers] = skywsky
+        sky_error = np.zeros_like(skysub_data)
+        sky_error[scifibers] = scisky_error
+        sky_error[skyefibers] = skyesky_error
+        sky_error[skywfibers] = skywsky_error
+        mask = cframe._mask.astype(bool)
+
+    cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
+    cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
+    if fallback:
+        # a header value holds printable ASCII only (lvmsky's messages carry colour codes)
+        reason = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', fallback)
+        reason = ''.join(c if ' ' <= c <= '~' else ' ' for c in reason)
+        reason = ' '.join(reason.split())
+        cframe._header['SKYFALLB'] = (reason[:68], 'reason the requested sky method fell back')
+    for key, value in cards.items():
+        cframe._header[key] = value
+
+    # write out sky table to ancillary file
     # the ancillary directory may be missing, e.g. when starting from a cleaned-up reduction
     os.makedirs(os.path.dirname(skytable), exist_ok=True)
     sky_hdu.writeto(skytable, overwrite=True)
 
     # print("writing lvmSFrame")
     log.info(f"writing lvmSframe to {out_sframe}")
-    sframe = lvmSFrame(data=skysub_data, error=skysub_error, mask=cframe._mask.astype(bool), sky=skydata, sky_error=sky_error,
+    sframe = lvmSFrame(data=skysub_data, error=skysub_error, mask=mask, sky=skydata, sky_error=sky_error,
                        wave=cframe._wave, lsf=cframe._lsf, header=cframe._header,
                        fluxcal_std=cframe._fluxcal_std, fluxcal_sci=cframe._fluxcal_sci, fluxcal_mod=cframe._fluxcal_mod,
                        slitmap=cframe._slitmap)

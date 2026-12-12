@@ -2,6 +2,8 @@
 #################################################################
 #imports
 
+import os
+
 from astropy.io import fits
 import numpy as np
 import matplotlib.pyplot as plt
@@ -294,6 +296,7 @@ def run_qa_local():
 
 def run_qa(rssfile, outfile):
     # main program for running QA script in DRP
+    os.makedirs(os.path.dirname(outfile) or '.', exist_ok=True)
     wave, flux, sky, ivar, mask, slitmap, header = read_rssfile(rssfile)
 
     data_sci, data_skye, data_skyw, wave, med_sky, med_flux, med_ivar, med_skye, med_skyw, stats_list, wvl_list, wvc_list, sky_info = create_sky_table(wave, flux, sky, ivar, mask, slitmap, header, maplist, medlist, lrangelist, crangelist, outfile)

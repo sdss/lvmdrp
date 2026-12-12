@@ -49,3 +49,14 @@ reduction_steps:
       err_sim: 10
       parallel: auto
       extrapolate: true
+  science_reduction:
+    # sky subtraction: skyml-block (default; lvmsky's machine-learning sky, line-spread function
+    # fitted on the sky fibers), skyml (the same, fitted on each Science fiber), farlines_nearcont
+    # or nearest (one sky per telescope from its mean spectrum). The lvmsky methods need PyTorch
+    # and a sky-data directory (sky_models/<sky_model_version> in the calibration directory, or
+    # sky_data_dir); an exposure they cannot handle falls back to farlines_nearcont.
+    # drp run --sky-method overrides skymethod
+    skymethod: skyml-block
+    sky_model_version: drp1.3.2-v3
+    sky_data_dir: null
+    sky_jobs: 4

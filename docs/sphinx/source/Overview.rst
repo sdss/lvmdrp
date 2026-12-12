@@ -204,12 +204,13 @@ them, so the choice only changes which one is applied.
 
 **Quick Sky Subtraction** (:func:`~lvmdrp.functions.skyMethod.quick_sky_subtraction`):
 
-- Takes the sky from the SkyE and SkyW fibers of the CFrame (the CFrame itself
-  contains no sky model): the mean spectrum of each sky telescope is split into
-  continuum and lines
-- The sky of the science fibers is the continuum of the sky telescope nearer the
-  science field plus the lines of the other one, scaled to the lines in the science
-  fibers; the same sky is subtracted from the SkyE and SkyW fibers
+- Builds the sky with the method chosen for the reduction (see :doc:`SkyMethods`) and
+  subtracts it from all fibers
+- With ``farlines_nearcont``, the sky is taken from the SkyE and SkyW fibers of the CFrame
+  (the CFrame itself contains no sky model): the mean spectrum of each sky telescope is
+  split into continuum and lines; the sky of the science fibers is the continuum of the sky
+  telescope nearer the science field plus the lines of the other one, scaled to the lines in
+  the science fibers; the same sky is subtracted from the SkyE and SkyW fibers
 - Produces the final sky-subtracted frame (SFrame), which records the subtracted
   sky in its SKY extension
 
