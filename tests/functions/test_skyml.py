@@ -13,6 +13,7 @@ from lvmdrp.functions import skyMethod
 
 NFIB, NPIX = 4, 6
 TELESCOPES = ['Sci', 'Sci', 'SkyE', 'SkyW']
+SLIMMED = []  # the lvmsky products slimmed (fake slim_product)
 
 
 class FakeCFrame:
@@ -83,6 +84,9 @@ def _fake_lvmsky(monkeypatch, tmp_path):
     monkeypatch.setattr(xsky, 'run_skyml', run)
     monkeypatch.setattr(xsky, 'model_sha256', lambda data_dir: 'ab' * 32)
     monkeypatch.setattr(xsky, 'read_skyml', lambda p: dict(flux=None, sky=sky, ivar=ivar, mask=mask))
+    monkeypatch.setattr(xsky, 'read_fit_quality', lambda p: {'Sci': 758.6136, 'SkyE': 22.065})
+    SLIMMED.clear()
+    monkeypatch.setattr(xsky, 'slim_product', lambda p: SLIMMED.append(p) or 14_000_000)
     return sky, runs
 
 
@@ -128,6 +132,7 @@ def test_skyml_takes_the_sky_of_every_fiber(sky_step, monkeypatch):
                                     sky_data_dir=str(tmp_path / 'skydata'), sky_jobs=2)
     assert calls == []  # the per-telescope sky is not made
     assert runs[0][1].endswith('lvmSFrame-skyml-00040650.fits') and runs[0][3] == 2
+    assert [str(p) for p in SLIMMED] == [str(tmp_path / 'lvmSFrame-skyml-00040650.fits')]  # the product kept without the repeated extensions
     made = Recorder.made.kwargs
     np.testing.assert_array_equal(made['data'], data - sky)
     np.testing.assert_array_equal(made['sky'], sky)
@@ -307,3 +312,68 @@ def test_skyml_fallback_reason_fits_in_the_header(sky_step, monkeypatch):
     assert reason.startswith('XSkyError: lvmsky failed (exit 1): ^^^^ No such file')
     assert '\x1b' not in reason
     fits.Card('SKYFALLB', reason).verify('exception')
+
+
+def test_standard_star_fibers_get_the_science_sky():
+    """ acquired standards (Spec, fibstatus 0) get the median sky of the good Science fibers;
+    flagged ones and every other fiber are left as they are """
+    slitmap = Table({'telescope': ['Sci', 'Sci', 'Sci', 'SkyE', 'Spec', 'Spec'],
+                     'fibstatus': [0, 0, 5, 0, 0, 5]})
+    sky = np.array([[1.0, 2.0], [3.0, 4.0], [100.0, 100.0], [7.0, 7.0], [0.0, 0.0], [np.nan, np.nan]])
+    out = skyMethod._standard_star_sky(sky, slitmap)
+    np.testing.assert_array_equal(out[4], [2.0, 3.0])
+    assert np.all(np.isnan(out[5]))
+    np.testing.assert_array_equal(out[:4], sky[:4])
+    assert sky[4, 0] == 0.0  # the input is not changed
+    # no standards, or no good Science fibers: unchanged
+    np.testing.assert_array_equal(skyMethod._standard_star_sky(sky[:4], slitmap[:4]), sky[:4])
+
+
+def test_skyml_sframe_has_the_standard_sky(sky_step, monkeypatch):
+    cframe, calls, tmp_path = sky_step
+    cframe._slitmap = Table({'fiberid': np.arange(1, NFIB + 1), 'telescope': ['Sci', 'Sci', 'SkyE', 'Spec'],
+                             'fibstatus': [0, 0, 0, 0]})
+    sky, runs = _fake_lvmsky(monkeypatch, tmp_path)
+    sky[3] = 0.0  # lvmsky gives the standard no sky
+    data = cframe._data.copy()
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml', sky_data_dir=str(tmp_path / 'skydata'))
+    made = Recorder.made.kwargs
+    np.testing.assert_array_equal(made['sky'][3], np.median(sky[:2], axis=0))
+    np.testing.assert_array_equal(made['data'][3], data[3] - np.median(sky[:2], axis=0))
+
+
+def test_summary_cards(sky_step, monkeypatch):
+    cframe, calls, tmp_path = sky_step
+    sky, runs = _fake_lvmsky(monkeypatch, tmp_path)
+    sky[2] = 0.0  # a fiber lvmsky gives no sky
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml-block', sky_data_dir=str(tmp_path / 'skydata'))
+    assert cframe._header['SKYCHI2S'] == 758.614 and cframe._header['SKYCHI2E'] == 22.065
+    assert 'SKYCHI2W' not in cframe._header  # not solved
+    assert cframe._header['SKYNOSKY'] == 1
+
+
+def _product(path):
+    """ a small lvmsky product: the repeated extensions and two of lvmsky's own """
+    qa = fits.BinTableHDU(Table({'telescope': ['Sci', 'SkyE', 'SkyW'], 'fit_status': ['Solved', 'Solved', 'Failed'],
+                                 'reduced_chi2': [758.6, 22.1, np.nan], 't_o2': [180.0, 180.0, 180.0]}), name='MED_QA')
+    hdus = [fits.PrimaryHDU(header=fits.Header({'EXPOSURE': 40650}))]
+    hdus += [fits.ImageHDU(np.zeros((4, 6)), name=n) for n in ('FLUX', 'IVAR', 'MASK', 'SKY', 'LSF')]
+    hdus += [fits.ImageHDU(np.arange(6.0), name='WAVE'), qa, fits.ImageHDU(np.ones((3, 6)), name='MED_FLUX')]
+    hdus += [fits.BinTableHDU(Table({'fiberid': [1, 2]}), name='SLITMAP')]
+    fits.HDUList(hdus).writeto(path)
+    return path
+
+
+def test_read_fit_quality(tmp_path):
+    assert xsky.read_fit_quality(_product(tmp_path / 'p.fits')) == {'Sci': 758.6, 'SkyE': 22.1}
+    fits.PrimaryHDU().writeto(tmp_path / 'empty.fits')
+    assert xsky.read_fit_quality(tmp_path / 'empty.fits') == {}
+
+
+def test_slim_product_keeps_lvmskys_own_extensions(tmp_path):
+    path = _product(tmp_path / 'p.fits')
+    size = xsky.slim_product(path)
+    with fits.open(path) as hdul:
+        assert [h.name for h in hdul] == ['PRIMARY', 'MED_QA', 'MED_FLUX']
+        assert hdul[0].header['EXPOSURE'] == 40650 and hdul['MED_FLUX'].data.sum() == 18
+    assert size == path.stat().st_size and not (tmp_path / 'p.fits.tmp').exists()
