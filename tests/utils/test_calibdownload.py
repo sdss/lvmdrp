@@ -15,9 +15,10 @@ from lvmdrp.utils import calibdownload as cd
 
 class FakeAccess:
     """ records what is added and what LVM_MASTER_DIR is when it is; lists `remote` files """
-    def __init__(self, remote=()):
-        self.added, self.committed = [], False
+    def __init__(self, remote=(), serve=None):
+        self.added, self.files, self.committed = [], [], False
         self.remote_files = list(remote)
+        self.serve = dict(serve or {})
 
     def remote(self):
         pass
@@ -25,11 +26,20 @@ class FakeAccess:
     def add(self, filetype, **kwargs):
         self.added.append((filetype, kwargs, os.environ['LVM_MASTER_DIR']))
 
+    def add_file(self, path, input_type=None):
+        self.files.append(path)
+
     def set_stream(self):
         self.stream = type('S', (), {'task': [{'location': f} for f in self.remote_files]})()
 
     def commit(self):
         self.committed = True
+        # 'download' the files added by path that `serve` has
+        for path in self.files:
+            if path in self.serve:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, 'w') as f:
+                    f.write(self.serve[path])
 
 
 @pytest.fixture
@@ -124,3 +134,58 @@ def test_cli_runs_when_the_configured_directory_does_not_exist(sas, monkeypatch)
     res = _run(monkeypatch, fake, ['-m', '60465'])
     assert res.exit_code == 0, res.output
     assert fake.committed and {d for _, _, d in fake.added} == {str(sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_new')}
+
+
+def _sky_version(top, files):
+    """ the contents of a sky-model version at `top` (path: text), with its SHA256SUMS as sha256sum writes it """
+    import hashlib
+    sums = ''.join(f'{hashlib.sha256(t.encode()).hexdigest()}  ./{rel}\n' for rel, t in files.items())
+    serve = {os.path.join(top, rel): t for rel, t in files.items()}
+    serve[os.path.join(top, cd.SKY_CHECKSUMS)] = sums
+    return serve
+
+
+def test_sky_model_version_from_config():
+    assert cd.sky_model_version({'science_reduction': {'sky_model_version': 'drp1.3.2-v3'}}) == 'drp1.3.2-v3'
+    assert cd.sky_model_version({'science_reduction': {'sky_model_version': None}}) is None
+    assert cd.sky_model_version({}) is None
+
+
+def test_cli_downloads_and_checks_the_sky_model(sas, monkeypatch):
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    top = str(target / 'sky_models' / 'v9')
+    fake = FakeAccess(serve=_sky_version(top, {'model.pt': 'w', 'data/lsf/coverage.csv': 'lsf'}))
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '-m', '60465'])
+    assert res.exit_code == 0, res.output
+    # the checksum list first, then exactly the files it lists
+    assert fake.files == [os.path.join(top, cd.SKY_CHECKSUMS), os.path.join(top, 'data', 'lsf', 'coverage.csv'),
+                          os.path.join(top, 'model.pt')]
+    assert (target / 'sky_models' / 'v9' / 'model.pt').read_text() == 'w'
+    assert cd.check_sky_model(top) == []
+
+
+def test_cli_sky_model_checksum_mismatch_fails(sas, monkeypatch):
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    top = str(target / 'sky_models' / 'v9')
+    serve = _sky_version(top, {'model.pt': 'w'})
+    serve[os.path.join(top, 'model.pt')] = 'corrupted'
+    res = _run(monkeypatch, FakeAccess(serve=serve), ['--calib-dir', str(target)])
+    assert res.exit_code != 0 and 'model.pt' in res.output
+
+
+def test_cli_sky_model_skipped_or_absent(sas, monkeypatch):
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    fake = FakeAccess()
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
+    assert res.exit_code == 0 and fake.files == []
+    # not at Utah: only the checksum list is asked for, then a warning, no failure
+    fake = FakeAccess()
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target)])
+    assert res.exit_code == 0, res.output
+    assert fake.files == [str(target / 'sky_models' / 'v9' / cd.SKY_CHECKSUMS)]

@@ -1669,7 +1669,9 @@ def erase(drpver: str):
 @click.option('--prune', is_flag=True, default=False,
               help='after downloading, remove the epoch folders here that are no longer at Utah (asks first)')
 @click.option('--yes', is_flag=True, default=False, help='with --prune, do not ask before removing')
-def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
+@click.option('--skip-sky-model', is_flag=True, default=False,
+              help='do not download the sky-model version the reductions use (sky_model_version in lvmdrp.yaml)')
+def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     """ Download the master calibration frames
 
     Downloads the master calibrations from the Utah SAS into the calibration directory in use:
@@ -1681,7 +1683,9 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
     The files are <calib dir>/[mjd]/lvm-m[kind]-[camera].fits. "mjd" is the epoch folder, "kind" the
     kind of master without the leading "m" (e.g. bias, fiberflat), "camera" a camera (b1) or a
     pattern (b*). The pixel masks and flats (pixelmasks/) and the stellar models (stellar_models/)
-    are always included.
+    are always included, and so is the sky-model version the reductions use (sky_model_version in
+    lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
+    which are then checked against it. --skip-sky-model leaves the sky model out.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1714,12 +1718,41 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
 
     a.commit()
 
+    version = None if skip_sky_model else cd.sky_model_version()
+    if version:
+        _get_sky_model(cd, target, version)
+
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
             for path in cd.remove_epochs(target, only_here):
                 log.info(f'removed {path}')
         else:
             click.echo('nothing removed')
+
+
+def _get_sky_model(cd, target, version):
+    """ Downloads a sky-model version into the calibration directory `target` and checks it (get-calibs) """
+    top = cd.sky_model_dir(target, version)
+    a = Access()
+    a.remote()
+    cd.add_sky_model_files(a, target, version)
+    a.set_stream()
+    a.commit()
+    try:
+        sums = cd.read_sky_checksums(top)
+    except FileNotFoundError:
+        log.warning(f'sky model {version}: no {cd.SKY_CHECKSUMS} at Utah or here ({top}); not downloaded')
+        return
+    a = Access()
+    a.remote()
+    cd.add_sky_model_files(a, target, version, sums)
+    a.set_stream()
+    a.commit()
+    bad = cd.check_sky_model(top, sums)
+    if bad:
+        raise click.ClickException(f'sky model {version}: {len(bad)} files missing or different from '
+                                   f'{cd.SKY_CHECKSUMS} in {top}: {", ".join(bad[:5])}')
+    log.info(f'sky model {version}: {len(sums)} files, all as {cd.SKY_CHECKSUMS} lists ({top})')
 
 
 @cli.command('cluster', short_help='Batch run the DRP, through Slurm or locally (--local)', context_settings=dict(show_default=True))

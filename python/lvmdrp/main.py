@@ -1878,7 +1878,9 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                     flatgrad_direct=flatgrad_direct,
                     from_cframe=from_cframe,
                     from_frame=from_frame,
-                    new_cframe=new_cframe)
+                    new_cframe=new_cframe,
+                    calib_dir=calib_dir,
+                    sky_method=sky_method)
         return outcomes
 
     log.info(f'Processing MJD {mjd}')
