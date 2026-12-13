@@ -205,9 +205,11 @@ The main science products are stored at the MJD level:
    * - ``lvmFFrame-<channel>-<expnum>.fits``
      - Flux calibrated (in physical units)
    * - ``lvmCFrame-<expnum>.fits``
-     - Channel combined (full wavelength coverage)
+     - Channel combined (full wavelength coverage), sky not yet taken off
    * - ``lvmSFrame-<expnum>.fits``
-     - Sky subtracted (final science product)
+     - Sky subtracted (final science product), with the sky taken off in ``SKY``
+
+What each extension of the CFrame and SFrame holds is in :doc:`FrameContents`.
 
 Where:
 
