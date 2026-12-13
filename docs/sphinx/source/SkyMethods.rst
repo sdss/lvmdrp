@@ -6,7 +6,9 @@ The last step of the science reduction subtracts the sky from the combined frame
 built from the spectra of the two sky telescopes, SkyE and SkyW, and the method
 that builds it is chosen for each reduction. The sky that was subtracted from
 each fiber is kept in the ``SKY`` extension of the SFrame, so that
-``FLUX + SKY`` gives back the CFrame's flux.
+``FLUX + SKY`` gives back the CFrame's flux. :doc:`FrameContents` lists what
+each extension of the two files holds, and the sky each kind of fiber gets with
+each method.
 
 .. list-table::
    :header-rows: 1
@@ -22,7 +24,7 @@ each fiber is kept in the ``SKY`` extension of the SFrame, so that
    * - ``skyml``
      - The same sky model, with the R and Z LSF fitted on each science fiber
    * - ``farlines_nearcont``
-     - One sky spectrum for all science fibers: the continuum of the sky
+     - One sky spectrum for all science and sky fibers: the continuum of the sky
        telescope nearer to the science field, plus the sky lines of the other one,
        scaled to the lines seen in the science fibers. Also used for any exposure
        the lvmsky methods cannot handle
@@ -36,9 +38,9 @@ The per-telescope methods
 ``farlines_nearcont`` and ``nearest`` work from the mean spectra of the science,
 SkyE and SkyW fibers in the CFrame's flux. Each spectrum is split into continuum
 and sky lines. The sky for the science fibers is a continuum plus sky lines, the
-lines scaled to match those in the science spectrum. The sky fibers of each
-telescope get the sky made in the same way for that telescope. Both methods are
-fast, and need nothing beyond the CFrame.
+lines scaled to match those in the science spectrum. The same sky is taken off
+the SkyE and SkyW fibers; the standard-star fibers are left as they are. Both
+methods are fast, and need nothing beyond the CFrame.
 
 The lvmsky methods
 ------------------
@@ -62,7 +64,15 @@ The two methods differ only in step 4, in where the R and Z LSF is measured:
   sky fibers, and applies it to the science fibers of that spectrograph. The
   science spectra never enter the fit. It is several times faster than ``skyml``.
 
-In both, the B channel keeps each fiber's survey LSF.
+In both, the B channel keeps each fiber's survey LSF. The sky fibers of each
+telescope get that telescope's own sky.
+
+lvmsky makes no sky for the standard-star fibers. The DRP gives each good one
+(``fibstatus`` 0) the median of the science fibers' sky, the model sky of the
+science field; the CFrame has already put every fiber in flux per second of its
+own exposure, so no scaling is needed. lvmsky also takes no sky off fibers flagged
+in the ``SLITMAP`` (``fibstatus`` other than 0): their ``SKY`` is 0, or NaN for a
+fiber without data.
 
 Choosing a method
 -----------------
@@ -101,11 +111,17 @@ calibration product, kept in the calibration directory of the reduction as
        data/             lvmsky's data files (solar spectrum, airglow and
                          moon/zodiacal tables, survey LSF, sensitivity curves)
        MANIFEST.yaml     what the version holds, with the model's SHA-256
+       SHA256SUMS        the SHA-256 of every file, for downloads
 
 The version name says which DRP version the model was trained on. A version
 directory is never changed once made: a new model or new data is a new version,
 so several can sit side by side. The DRP checks ``model.pt`` against the SHA-256
 in ``MANIFEST.yaml`` before using it.
+
+``drp get-calibs`` downloads the version named by ``sky_model_version`` with the
+master calibrations: first its ``SHA256SUMS``, then the files listed there, which
+it then checks against the list. A version without ``SHA256SUMS`` at Utah is not
+downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 
 **PyTorch and clarabel,** which are installed with lvmdrp.
 
@@ -118,8 +134,8 @@ in ``MANIFEST.yaml`` before using it.
   refreshed weekly into ``~/.cache/lvmsky/solar_activity``
   (``LVMSKY_SOLAR_ACTIVITY_DIR`` chooses another directory).
 
-**Time and memory.** With 4 processes, ``skyml-block`` takes about a minute per
-exposure and ``skyml`` several minutes; ``skyml`` needs about 6 GB of memory.
+**Time and memory.** With 4 processes, ``skyml-block`` takes one to two minutes
+per exposure and ``skyml`` several minutes; ``skyml`` needs about 6 GB of memory.
 
 **CFrames on the DRP's wavelength grid** (0.5 Å, 3600–9800 Å), the grid lvmsky's
 data files are made for.
@@ -152,6 +168,12 @@ goes on. The SFrame's primary header says what happened:
      - The lvmsky commit of the code that ran (lvmsky methods)
    * - ``SKYMLFIL``
      - The name of lvmsky's own product (lvmsky methods)
+   * - ``SKYCHI2S``, ``SKYCHI2E``, ``SKYCHI2W``
+     - The reduced chi-squared of lvmsky's fit to the median sky of the science,
+       SkyE and SkyW fibers (lvmsky methods)
+   * - ``SKYNOSKY``
+     - The number of fibers with no sky taken off, all of them flagged in the
+       ``SLITMAP`` (lvmsky methods)
 
 To find the exposures that fell back in a reduction, compare ``SKYMREQ`` with
 ``SKYMETH``.
@@ -168,8 +190,11 @@ ancillary files of the exposure:
 - ``lvmSFrame-skyml-<expnum>.fits`` for ``skyml``
 - ``lvmSFrame-skyml-block-<expnum>.fits`` for ``skyml-block``
 
-It is about 430 MB per exposure. The SFrame takes its ``SKY`` from it, and its
-error and mask combine those of the CFrame and of lvmsky.
+The SFrame takes its ``SKY`` from it, and its error and mask combine those of the
+CFrame and of lvmsky. The DRP then removes from the product the extensions that
+repeat the CFrame or the SFrame (``FLUX``, ``IVAR``, ``MASK``, ``WAVE``, ``LSF``,
+``SKY``, the ``FLUXCAL`` tables and ``SLITMAP``), which leaves about 14 MB per
+exposure.
 
 The lvmsky code in lvmdrp
 -------------------------
