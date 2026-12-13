@@ -172,3 +172,38 @@ def read_skyml(product):
     """Return the sky-subtracted flux, sky, IVAR and MASK of an lvmsky product."""
     with fits.open(product) as hdul:
         return {name.lower(): np.array(hdul[name].data) for name in ("FLUX", "SKY", "IVAR", "MASK")}
+
+
+# the extensions of lvmsky's product that repeat the CFrame or the SFrame; the copy kept in
+# ancillary/ leaves them out (about 415 of 430 MB) and keeps what is lvmsky's own: the fit details
+REPEATED_EXTENSIONS = ("FLUX", "IVAR", "MASK", "WAVE", "LSF", "SKY", "FLUXCAL_STD", "FLUXCAL_SCI",
+                       "FLUXCAL_MOD", "SLITMAP")
+
+
+def read_fit_quality(product):
+    """Return the reduced chi2 of lvmsky's median-sky fit for each telescope ({} if not recorded).
+
+    Taken from the MED_QA table of the product: {telescope: reduced chi2}, for the fits whose
+    status is 'Solved'.
+    """
+    with fits.open(product) as hdul:
+        if "MED_QA" not in hdul:
+            return {}
+        qa = hdul["MED_QA"].data
+        return {str(t).strip(): float(c) for t, s, c in zip(qa["telescope"], qa["fit_status"], qa["reduced_chi2"])
+                if str(s).strip() == "Solved" and np.isfinite(c)}
+
+
+def slim_product(product):
+    """Rewrite lvmsky's product without the extensions that repeat the CFrame or SFrame.
+
+    Returns:
+        The size of the new file in bytes.
+    """
+    product = pathlib.Path(product)
+    tmp = product.with_name(product.name + ".tmp")
+    with fits.open(product) as hdul:
+        kept = fits.HDUList([hdu.copy() for hdu in hdul if hdu.name not in REPEATED_EXTENSIONS])
+        kept.writeto(tmp, overwrite=True)
+    os.replace(tmp, product)
+    return product.stat().st_size

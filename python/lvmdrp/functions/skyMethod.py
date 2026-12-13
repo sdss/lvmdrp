@@ -1500,12 +1500,16 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
             skyml = xsky.read_skyml(product)
             if skyml['sky'].shape != data.shape:
                 raise xsky.XSkyError(f"lvmsky sky has shape {skyml['sky'].shape}, CFrame {data.shape}")
+            quality = xsky.read_fit_quality(product)
             cards = {
                 'LVMSKYCO': (xsky.lvmsky_source().get('commit', '')[:8], 'lvmsky commit used'),
                 'SKYMVER': (sky_dir.name, 'sky-data directory used'),
                 'SKYMSHA': (model_sha, 'SHA-256 of the sky model (model.pt)'),
                 'SKYMLFIL': (os.path.basename(product), 'lvmsky product (ancillary)'),
             }
+            for tel, key in (('Sci', 'SKYCHI2S'), ('SkyE', 'SKYCHI2E'), ('SkyW', 'SKYCHI2W')):
+                if tel in quality:
+                    cards[key] = (round(quality[tel], 3), f'reduced chi2 of lvmsky median-sky fit, {tel}')
         except Exception as e:
             log.exception(f"sky method {skymethod} failed for {in_cframe}")
             fallback, skyml = f"{type(e).__name__}: {e}", None
@@ -1515,6 +1519,15 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         # lvmsky's sky for every fiber (zero where it subtracts none: standard-star and
         # flagged fibers); it sets IVAR to zero and MASK where a channel's sky failed.
         # Its sky has no error (the model uncertainty is not calibrated).
+        skyml['sky'] = _standard_star_sky(skyml['sky'], cframe._slitmap)
+        nosky = ~np.any(np.nan_to_num(skyml['sky']) != 0, axis=1)
+        cards['SKYNOSKY'] = (int(nosky.sum()), 'fibers without sky (all flagged in SLITMAP)')
+        try:
+            size = xsky.slim_product(product)
+            log.info(f"lvmsky product {os.path.basename(product)} kept without the repeated extensions: "
+                     f"{size / 1e6:.1f} MB")
+        except Exception as e:
+            log.warning(f"could not slim the lvmsky product {product}: {e}")
         skysub_data = data - skyml['sky']
         skysub_error = np.divide(1, skyml['ivar'], where=skyml['ivar'] != 0,
                                  out=np.zeros_like(skyml['ivar']))
@@ -1587,6 +1600,39 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     suffix = '.flatgrad' if '.flatgrad.' in os.path.basename(out_sframe) else ''
     outfile = QA_path +f'/skyQA_{expnum}{suffix}'
     run_qa(out_sframe, outfile)
+
+
+def _standard_star_sky(sky, slitmap):
+    """ Gives the acquired standard-star fibers the science field's model sky
+
+    lvmsky models only the Sci, SkyE and SkyW fields and leaves the standard-star fibers
+    (telescope Spec) with no sky. The acquired ones (fibstatus 0) get the median sky of the
+    good Science fibers; the others (never acquired, flagged) are left as they are. No
+    exposure-time factor is needed: the flux calibration divides each row by its own
+    exposure time, so the standard rows are in the same units as the Science rows.
+
+    Parameters
+    ----------
+    sky : np.ndarray
+        lvmsky's sky, one row per fiber
+    slitmap : astropy.table.Table
+        the slit map, with ``telescope`` and (if present) ``fibstatus``
+
+    Returns
+    -------
+    np.ndarray
+        the sky, with the acquired standard-star rows filled
+    """
+    telescope = np.char.strip(np.asarray(slitmap['telescope']).astype(str))
+    good = (np.asarray(slitmap['fibstatus']) == 0 if 'fibstatus' in slitmap.colnames
+            else np.ones(len(telescope), dtype=bool))
+    standards = (telescope == 'Spec') & good
+    science = (telescope == 'Sci') & good
+    if not standards.any() or not science.any():
+        return sky
+    sky = np.array(sky, dtype=float, copy=True)
+    sky[standards] = np.nanmedian(sky[science], axis=0)
+    return sky
 
 
 def prep_input_simplesky_mean(filename: str = None) -> fits.HDUList:
