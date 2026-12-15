@@ -217,3 +217,24 @@ def test_build_calibration_set_argument_checks(source_set, tmp_path):
     res = calibset.build_calibration_set(str(tmp_path / 'c'), source_dir=str(source_set),
                                          masters_from='cstest10', epochs=[60465], dry_run=True)
     assert res['missing'] == [60465]
+
+
+def test_sky_models_are_part_of_the_set(source_set, tmp_path):
+    """ a sky-model version (sky_models/<version>/, nested) is linked file by file, recorded in the
+    manifest and checked like the masters """
+    version = source_set / 'sky_models' / 'drp1.3.2-v3'
+    (version / 'data' / 'lsf').mkdir(parents=True)
+    (version / 'model.pt').write_text('weights')
+    (version / 'MANIFEST.yaml').write_text('version: drp1.3.2-v3')
+    (version / 'data' / 'lsf' / 'coverage.csv').write_text('lsf')
+    out = tmp_path / 'calib_s'
+    calibset.build_calibration_set(str(out), source_dir=str(source_set), checksum=True)
+    rel = os.path.join('sky_models', 'drp1.3.2-v3', 'data', 'lsf', 'coverage.csv')
+    assert os.path.islink(out / rel) and (out / rel).read_text() == 'lsf'
+    rows = calibset.read_manifest(str(out))
+    assert rows[rel]['type'] == 'link'
+    assert rows[os.path.join('sky_models', 'drp1.3.2-v3', 'model.pt')]['target'] == os.path.realpath(version / 'model.pt')
+    # a model changed underneath the set is found
+    (version / 'model.pt').write_text('WEIGHTS')
+    diff = calibset.check_calibration_set(str(out), checksum=True)
+    assert diff['changed'] == [os.path.join('sky_models', 'drp1.3.2-v3', 'model.pt')]

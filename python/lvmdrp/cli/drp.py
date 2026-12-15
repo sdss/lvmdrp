@@ -20,7 +20,7 @@ from lvmdrp.core.constants import CAMERAS, CALIBRATION_MAPPINGS, CALIBRATION_TYP
 from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
-from lvmdrp.functions.skyMethod import configureSkyModel_drp
+from lvmdrp.functions.skyMethod import configureSkyModel_drp, SKY_METHODS
 from lvmdrp.utils.metadata import get_frames_metadata, get_master_metadata
 from lvmdrp.utils.cluster import run_cluster, run_cluster_cals
 
@@ -207,13 +207,14 @@ def cli(ctx):
 @click.option('--use-nightly-cals', is_flag=True, default=False, help='Use nightly calibrations from same MJD as science frame(s). This option implies --use-untagged-cals')
 @click.option('--use-untagged-cals', is_flag=True, default=False, help='Use calibrations from the untagged (not sandbox) directory')
 @click.option('--calib-dir', type=str, default=None, help='Calibration directory to use instead of $LVM_MASTER_DIR (same layout); takes precedence over the environment')
+@click.option('--sky-method', type=click.Choice(SKY_METHODS), default=None, help='Sky-subtraction method, instead of the one in lvmdrp.yaml (skyml-block unless changed there)')
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 # @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])
 def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range, exp_file, fluxcal_method,
-        skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, skip_flatgrad, flatgrad_direct,
-        from_cframe, from_frame, new_cframe, clean_ancillary, debug_mode, force_run, force_excluded, use_nightly_cals,
-        use_untagged_cals, calib_dir):
+         skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, skip_flatgrad, flatgrad_direct,
+         from_cframe, from_frame, new_cframe, clean_ancillary, debug_mode, force_run, force_excluded, use_nightly_cals,
+         use_untagged_cals, calib_dir, sky_method):
     """ Run the DRP reduction for a given MJD or range of MJDs
 
     Run the DRP for an MJD or range of MJDs.  Various flags and options are available
@@ -255,12 +256,13 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
             debug_mode=debug_mode,
             force_run=force_run,
             force_excluded=force_excluded,
-            skip_flatgrad=skip_flatgrad,
-            flatgrad_direct=flatgrad_direct,
-            from_cframe=from_cframe,
-            from_frame=from_frame,
-            new_cframe=new_cframe,
-            calib_dir=calib_dir)
+             skip_flatgrad=skip_flatgrad,
+             flatgrad_direct=flatgrad_direct,
+             from_cframe=from_cframe,
+             from_frame=from_frame,
+             new_cframe=new_cframe,
+             calib_dir=calib_dir,
+             sky_method=sky_method)
 
     requested = parse_expnums(expnum) if expnum else None
     if isinstance(requested, tuple):     # an open range: nothing to check against
@@ -1667,7 +1669,9 @@ def erase(drpver: str):
 @click.option('--prune', is_flag=True, default=False,
               help='after downloading, remove the epoch folders here that are no longer at Utah (asks first)')
 @click.option('--yes', is_flag=True, default=False, help='with --prune, do not ask before removing')
-def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
+@click.option('--skip-sky-model', is_flag=True, default=False,
+              help='do not download the sky-model version the reductions use (sky_model_version in lvmdrp.yaml)')
+def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     """ Download the master calibration frames
 
     Downloads the master calibrations from the Utah SAS into the calibration directory in use:
@@ -1679,7 +1683,9 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
     The files are <calib dir>/[mjd]/lvm-m[kind]-[camera].fits. "mjd" is the epoch folder, "kind" the
     kind of master without the leading "m" (e.g. bias, fiberflat), "camera" a camera (b1) or a
     pattern (b*). The pixel masks and flats (pixelmasks/) and the stellar models (stellar_models/)
-    are always included.
+    are always included, and so is the sky-model version the reductions use (sky_model_version in
+    lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
+    which are then checked against it. --skip-sky-model leaves the sky model out.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1712,12 +1718,41 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes):
 
     a.commit()
 
+    version = None if skip_sky_model else cd.sky_model_version()
+    if version:
+        _get_sky_model(cd, target, version)
+
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
             for path in cd.remove_epochs(target, only_here):
                 log.info(f'removed {path}')
         else:
             click.echo('nothing removed')
+
+
+def _get_sky_model(cd, target, version):
+    """ Downloads a sky-model version into the calibration directory `target` and checks it (get-calibs) """
+    top = cd.sky_model_dir(target, version)
+    a = Access()
+    a.remote()
+    cd.add_sky_model_files(a, target, version)
+    a.set_stream()
+    a.commit()
+    try:
+        sums = cd.read_sky_checksums(top)
+    except FileNotFoundError:
+        log.warning(f'sky model {version}: no {cd.SKY_CHECKSUMS} at Utah or here ({top}); not downloaded')
+        return
+    a = Access()
+    a.remote()
+    cd.add_sky_model_files(a, target, version, sums)
+    a.set_stream()
+    a.commit()
+    bad = cd.check_sky_model(top, sums)
+    if bad:
+        raise click.ClickException(f'sky model {version}: {len(bad)} files missing or different from '
+                                   f'{cd.SKY_CHECKSUMS} in {top}: {", ".join(bad[:5])}')
+    log.info(f'sky model {version}: {len(sums)} files, all as {cd.SKY_CHECKSUMS} lists ({top})')
 
 
 @cli.command('cluster', short_help='Batch run the DRP, through Slurm or locally (--local)', context_settings=dict(show_default=True))

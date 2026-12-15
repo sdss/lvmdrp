@@ -11,10 +11,15 @@ directory whatever calibration directory was chosen. Here the chosen directory i
 ``Access()`` is made, so that a calibration set such as ``sandbox/calib_2.0.0dev`` is downloaded
 from the same path at Utah into the same path here.
 
+The sky-model version the reductions use (``sky_model_version`` in lvmdrp.yaml) is downloaded too:
+its directory ``sky_models/<version>/`` holds a checksum list of its files (``SHA256SUMS``), which is
+downloaded first, so that exactly those files are fetched and then checked.
+
 The local copy can also be compared with Utah: an epoch folder that is here but no longer at Utah
 (a removed or replaced epoch) would otherwise stay, and be chosen by reductions of later exposures.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -28,6 +33,12 @@ STELLAR_MODELS = (
     'odel_transmission_Palace_SkyModel_step0.2',
     'any_Gaia_stars_5-9_ftype_v4',
 )
+
+# the sky-model versions used by the lvmsky sky subtraction: <calib dir>/sky_models/<version>/, each with a
+# checksum list of its files (as written by `sha256sum`), which tells get-calibs what to download and check
+SKY_MODELS = 'sky_models'
+SKY_CHECKSUMS = 'SHA256SUMS'
+SKY_CONFIG_SECTION = 'science_reduction'
 
 _EPOCH_FILE = re.compile(r'(?:^|/)(\d+)/[^/]+$')
 
@@ -137,3 +148,89 @@ def remove_epochs(calib_dir, epochs):
             continue
         removed.append(path)
     return removed
+
+
+def sky_model_version(config=None):
+    """Returns the sky-model version the reductions use (``sky_model_version`` in lvmdrp.yaml), or None.
+
+    Args:
+        config: the lvmdrp configuration; default: ``lvmdrp.config``.
+    """
+    if config is None:
+        from lvmdrp import config
+    return (config.get(SKY_CONFIG_SECTION) or {}).get('sky_model_version') or None
+
+
+def sky_model_dir(calib_dir, version):
+    """Returns the directory of a sky-model version in a calibration directory."""
+    return os.path.join(calib_dir, SKY_MODELS, version)
+
+
+def read_sky_checksums(version_dir):
+    """Reads the checksum list of a sky-model version.
+
+    Args:
+        version_dir: the version's directory (:func:`sky_model_dir`).
+
+    Returns:
+        {relative path: SHA-256}, for every file of the version but the list itself.
+
+    Raises:
+        FileNotFoundError: if the version has no checksum list.
+    """
+    sums = {}
+    with open(os.path.join(version_dir, SKY_CHECKSUMS)) as f:
+        for line in f:
+            if line.strip():
+                digest, rel = line.split(maxsplit=1)
+                sums[os.path.normpath(rel.strip().lstrip('*'))] = digest
+    return sums
+
+
+def check_sky_model(version_dir, sums=None):
+    """Compares the files of a sky-model version with its checksum list.
+
+    Args:
+        version_dir: the version's directory.
+        sums: the checksum list (:func:`read_sky_checksums`); default: read from `version_dir`.
+
+    Returns:
+        The relative paths of the files that are missing or whose checksum differs (empty if all agree).
+    """
+    sums = read_sky_checksums(version_dir) if sums is None else sums
+    bad = []
+    for rel, digest in sorted(sums.items()):
+        path = os.path.join(version_dir, rel)
+        if not os.path.isfile(path):
+            bad.append(rel)
+            continue
+        sha = hashlib.sha256()
+        with open(path, 'rb') as f:
+            for block in iter(lambda: f.read(1 << 20), b''):
+                sha.update(block)
+        if sha.hexdigest() != digest:
+            bad.append(rel)
+    return bad
+
+
+def add_sky_model_files(access, calib_dir, version, sums=None):
+    """Adds a sky-model version to an sdss_access ``Access``, for `calib_dir`.
+
+    Without `sums`, only the version's checksum list is added (download it first); with `sums`
+    (:func:`read_sky_checksums`), every file it lists. The files come from the same path at Utah.
+
+    Args:
+        access: an ``sdss_access.Access``, already set to remote.
+        calib_dir: the calibration directory (from :func:`download_dir`).
+        version: the sky-model version, e.g. ``drp1.3.2-v3``.
+        sums: the version's checksum list, or None.
+
+    Returns:
+        The local paths added.
+    """
+    os.environ['LVM_MASTER_DIR'] = calib_dir
+    top = sky_model_dir(calib_dir, version)
+    paths = [os.path.join(top, SKY_CHECKSUMS)] if sums is None else [os.path.join(top, rel) for rel in sorted(sums)]
+    for path in paths:
+        access.add_file(path, input_type='filepath')
+    return paths

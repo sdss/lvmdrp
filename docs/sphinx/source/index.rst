@@ -22,7 +22,9 @@ guide to installing and running the DRP. The pages below describe it in more dep
    intro
    Installation
    DirectoryStructure
+   FrameContents
    Overview
+   SkyMethods
    SummaryFile
    Calibration
    FlatFieldCorrection

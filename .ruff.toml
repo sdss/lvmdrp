@@ -1,5 +1,6 @@
 line-length = 99
-extend-exclude = ["lvmcore", "docs", "examples", "tests"]
+# python/lvmdrp/external/lvmsky is an unmodified copy of lvmsky, linted there
+extend-exclude = ["lvmcore", "docs", "examples", "tests", "python/lvmdrp/external/lvmsky"]
 
 [lint]
 ignore = [

@@ -624,7 +624,7 @@ def from_cframe_run(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'measure_cframe', lambda cframe, **kw: calls.append(('measure',)))
     monkeypatch.setattr(main, 'correct_cframe', lambda cframe, **kw: calls.append(('correct', kw['direct'])))
     monkeypatch.setattr(main, 'quick_sky_subtraction',
-                        lambda in_cframe, out_sframe: calls.append(('sky', in_cframe, out_sframe)))
+                        lambda in_cframe, out_sframe, **kw: calls.append(('sky', in_cframe, out_sframe)))
     monkeypatch.setattr(main, 'update_summary_file', lambda sframe, **kw: calls.append(('drpall', sframe)))
     return main, calls, frames
 
