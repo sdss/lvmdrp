@@ -26,11 +26,15 @@ The CFrame
      - The flux of each fiber, in erg / (Å s cm\ :sup:`2`), **sky included**: every
        fiber, science and sky alike, still holds the sky it saw. The flux is
        calibrated with the sensitivity named by ``FLUXCAL`` (``STD``, ``SCI`` or
-       ``MOD``), corrected for atmospheric extinction at the airmass of the science
-       field, and divided by each fiber's own exposure time: the exposure time for
-       the science and sky fibers, and ``STDnEXP`` for the fiber of standard star
-       *n*. With ``FLUXCAL = NONE`` the unit is electron / (Å s). Pixels flagged in
-       ``MASK`` are NaN.
+       ``MOD``), corrected for atmospheric extinction (and, for ``MOD``, telluric
+       absorption) at the airmass of the telescope that observed the fiber:
+       ``SCIAM`` for the science fibers, ``SKYEAM`` and ``SKYWAM`` for the SkyE
+       and SkyW fibers, and ``STDnAM`` for the fiber of standard star *n*
+       (``EXTAMCON = ROW``; frames without that card have every fiber at the
+       science airmass). It is divided by each fiber's own exposure time: the
+       exposure time for the science and sky fibers, and ``STDnEXP`` for the fiber
+       of standard star *n*. With ``FLUXCAL = NONE`` the unit is electron / (Å s).
+       Pixels flagged in ``MASK`` are NaN.
    * - ``IVAR``
      - The inverse variance of ``FLUX``.
    * - ``MASK``
@@ -107,7 +111,7 @@ What ``SKY`` holds depends on the sky method (``SKYMETH`` in the header; see
      - lvmsky's sky of that telescope, the same for all its fibers
      - The same spectrum as the science fibers
    * - Standard stars (``Spec``), ``fibstatus`` 0
-     - The median of the science fibers' sky
+     - The median of the science fibers' sky, taken to the standard's airmass
      - 0: no sky is taken off
    * - ``fibstatus`` 2 (low) and 3 (repaired)
      - 0: lvmsky takes no sky off them
@@ -115,6 +119,13 @@ What ``SKY`` holds depends on the sky method (``SKYMETH`` in the header; see
    * - ``fibstatus`` 5
      - NaN (the row has no data)
      - NaN (the row has no data)
+
+Both kinds of method compute the sky with every fiber at the science airmass,
+since the sky of the science fibers comes from the sky telescopes. In frames with
+``EXTAMCON = ROW`` the sky is then taken to the airmass of each fiber's telescope,
+so that ``SKY`` is in the units of its own fiber: the sky of the SkyE, SkyW and
+standard-star fibers differs from the science fibers' by the extinction between the
+two airmasses.
 
 ``IVAR`` and ``SKY_IVAR`` also depend on the method. With the lvmsky methods the
 sky has no error estimate: ``SKY_IVAR`` is 0, and ``IVAR`` is the CFrame's
