@@ -33,6 +33,7 @@ from lvmdrp.core.plot import plt
 from lvmdrp.core.header import Header
 from lvmdrp.core.passband import PassBand
 from lvmdrp.core.rss import RSS, lvmFrame, lvmCFrame, lvmSFrame
+from lvmdrp.core import extinction
 from lvmdrp.core.sky import (
     ang_distance,
     optimize_sky,
@@ -1437,6 +1438,8 @@ SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml', 'skyml-block')
 SKYML_METHODS = ('skyml', 'skyml-block')
 DEFAULT_SKY_METHOD = 'skyml-block'
 FALLBACK_SKY_METHOD = 'farlines_nearcont'
+# subdirectory of the ancillary directory for the CFrame copy with every row at the Science airmass
+SCIENCE_AIRMASS_DIR = 'sciam'
 
 
 def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_METHOD,
@@ -1476,9 +1479,6 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
 
     cframe = lvmCFrame.from_file(in_cframe)
 
-    # read sky table hdu
-    sky_hdu = prep_input_simplesky_mean(in_cframe)
-
     # the ancillary sky table, written below
     mjd = cframe._header['SMJD']  # use SMJD to account for exposures taken before the nightly MJD switch
     expnum = cframe._header['EXPOSURE']
@@ -1486,8 +1486,26 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     skytable = path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
                          kind='sky', camera='brz', imagetype='table', expnum=expnum)
 
+    # The flux calibration corrects each row at the airmass of its own telescope. The sky
+    # taken off a row must be in that row's units, and the sky methods derive the sky of
+    # the Science fibers from the SkyE and SkyW rows; so the sky is computed with every
+    # row at the Science airmass (as lvmsky and its model expect), then taken back to
+    # each row's own airmass. Frames made before that convention need no conversion.
+    to_sci = extinction.science_airmass_factors(cframe._header, cframe._slitmap, cframe._wave, lsf=cframe._lsf)
+    sky_input = in_cframe
+    if to_sci is not None:
+        log.info("sky computed with every row at the Science airmass, then taken back to each row's own airmass")
+        sky_input = os.path.join(os.path.dirname(skytable), SCIENCE_AIRMASS_DIR, os.path.basename(in_cframe))
+        science_airmass_copy(in_cframe, to_sci, sky_input)
+
+    # read sky table hdu
+    sky_hdu = prep_input_simplesky_mean(sky_input)
+
     data = cframe._data
     error = cframe._error
+    if to_sci is not None:
+        data = data * to_sci
+        error = error * to_sci
     method_used, fallback, cards, skyml = skymethod, None, {}, None
     if skymethod in SKYML_METHODS:
         from lvmdrp.core import xsky
@@ -1496,7 +1514,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
             model_sha = xsky.model_sha256(sky_dir)
             product = os.path.join(os.path.dirname(skytable),
                                    xsky.PRODUCT_NAMES[skymethod].format(expnum=expnum))
-            product = xsky.run_skyml(in_cframe, product, sky_dir, jobs=sky_jobs, method=skymethod)
+            product = xsky.run_skyml(sky_input, product, sky_dir, jobs=sky_jobs, method=skymethod)
             skyml = xsky.read_skyml(product)
             if skyml['sky'].shape != data.shape:
                 raise xsky.XSkyError(f"lvmsky sky has shape {skyml['sky'].shape}, CFrame {data.shape}")
@@ -1567,6 +1585,16 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         sky_error[skywfibers] = skywsky_error
         mask = cframe._mask.astype(bool)
 
+    if to_sci is not None:
+        # back to the airmass of each row's own telescope
+        skysub_data, skysub_error = skysub_data / to_sci, skysub_error / to_sci
+        skydata, sky_error = skydata / to_sci, sky_error / to_sci
+        os.remove(sky_input)
+        try:
+            os.rmdir(os.path.dirname(sky_input))
+        except OSError:
+            pass  # not empty: another exposure's copy is being made there
+
     cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
     cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
     if fallback:
@@ -1600,6 +1628,30 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     suffix = '.flatgrad' if '.flatgrad.' in os.path.basename(out_sframe) else ''
     outfile = QA_path +f'/skyQA_{expnum}{suffix}'
     run_qa(out_sframe, outfile)
+
+
+def science_airmass_copy(in_cframe, factor, out_cframe):
+    """ Writes a copy of a CFrame with every row at the Science airmass
+
+    Multiplies the FLUX rows by ``factor`` and the IVAR rows by ``factor**-2`` (see
+    :func:`lvmdrp.core.extinction.science_airmass_factors`); everything else is copied
+    unchanged. lvmsky and the sky tables of the other methods read this copy.
+
+    Parameters
+    ----------
+    in_cframe : str
+        the CFrame
+    factor : numpy.ndarray
+        factor per row and wavelength
+    out_cframe : str
+        the copy
+    """
+    os.makedirs(os.path.dirname(out_cframe), exist_ok=True)
+    with fits.open(in_cframe) as hdus:
+        for name, power in (('FLUX', 1), ('IVAR', -2)):
+            values = hdus[name].data
+            hdus[name].data = (values * factor**power).astype(values.dtype)
+        hdus.writeto(out_cframe, overwrite=True)
 
 
 def _standard_star_sky(sky, slitmap):

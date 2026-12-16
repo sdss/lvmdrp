@@ -26,6 +26,7 @@ from lvmdrp.core.header import Header
 from lvmdrp.core.positionTable import PositionTable
 from lvmdrp.core.spectrum1d import Spectrum1D, find_continuum
 from lvmdrp.core import dataproducts as dp
+from lvmdrp.core import extinction
 from lvmdrp.core.fit_profile import IFUGradient
 from lvmdrp.core.resample import resample_flux_density
 from lvmdrp.core.plot import plot_gradient_fit
@@ -3243,7 +3244,9 @@ class RSS(FiberRows):
 
         return x, y, z, coeffs, factor, science_g
 
-    # airmass keyword of the spectra calibrated together, as in apply_fluxcal
+    # airmass keyword of the spectra calibrated together, as in apply_fluxcal before each row was
+    # corrected at its own telescope's airmass (lvmdrp.core.extinction); with that convention
+    # the telluric transmission of the 'MOD' method is that of each row's own airmass
     _FLUXCAL_GROUPS = {"SCIAM": ("_data", "_error", "_sky", "_sky_error")}
 
     def telluric_transmissions(self, lsf=None, telluric_corrector=None, airmass_keys=("SCIAM", "SKYEAM", "SKYWAM")):
@@ -3333,7 +3336,15 @@ class RSS(FiberRows):
         groups = {key: attrs for key, attrs in groups.items() if attrs}
         transmissions = {}
         if "MOD" in sensitivities:
-            transmissions = rss.telluric_transmissions(lsf=lsf, telluric_corrector=telluric_corrector, airmass_keys=tuple(groups))
+            if extinction.has_row_convention(rss._header):
+                # each row has the telluric transmission of its own telescope's airmass
+                lsf_median = lsf if lsf is not None else (self._lsf if self._lsf.ndim == 1 else numpy.nanmedian(self._lsf, axis=0))
+                secz = extinction.row_airmasses(rss._header, rss._slitmap)
+                by_airmass = extinction.telluric_transmissions(rss._wave, lsf_median, rss._header, secz,
+                                                               telluric_corrector=telluric_corrector)
+                transmissions = {key: numpy.array([by_airmass[float(a)] for a in secz]) for key in groups}
+            else:
+                transmissions = rss.telluric_transmissions(lsf=lsf, telluric_corrector=telluric_corrector, airmass_keys=tuple(groups))
 
         # undo the applied flux calibration and apply the new one
         for key, attrs in groups.items():

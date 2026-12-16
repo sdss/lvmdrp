@@ -3,6 +3,8 @@
 lvmsky itself is not run: its product is replaced by arrays, so the tests check
 how the SFrame is made from it, the fallback, and the header cards.
 """
+import os
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -377,3 +379,60 @@ def test_slim_product_keeps_lvmskys_own_extensions(tmp_path):
         assert [h.name for h in hdul] == ['PRIMARY', 'MED_QA', 'MED_FLUX']
         assert hdul[0].header['EXPOSURE'] == 40650 and hdul['MED_FLUX'].data.sum() == 18
     assert size == path.stat().st_size and not (tmp_path / 'p.fits.tmp').exists()
+
+
+@pytest.fixture
+def row_convention(sky_step, monkeypatch):
+    """A CFrame whose rows are corrected at their own telescope's airmass (#310)."""
+    cframe, calls, tmp_path = sky_step
+    factor = np.array([1.0, 1.0, 0.8, 1.25])[:, None] * np.ones(NPIX)
+    monkeypatch.setattr(skyMethod.extinction, 'science_airmass_factors', lambda *a, **k: factor)
+    copies = []
+
+    def copy(in_cframe, to_sci, out_cframe):
+        copies.append((in_cframe, out_cframe))
+        os.makedirs(os.path.dirname(out_cframe), exist_ok=True)
+        open(out_cframe, 'w').close()
+
+    monkeypatch.setattr(skyMethod, 'science_airmass_copy', copy)
+    return cframe, calls, tmp_path, factor, copies
+
+
+def test_row_convention_per_telescope_method(row_convention):
+    cframe, calls, tmp_path, factor, copies = row_convention
+    data = cframe._data.copy()
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='farlines_nearcont')
+    # the sky (3.0, at the Science airmass) is taken back to each row's own airmass
+    made = Recorder.made.kwargs
+    np.testing.assert_allclose(made['sky'], 3.0 / factor)
+    np.testing.assert_allclose(made['data'], data - 3.0 / factor)
+    np.testing.assert_allclose(made['error'], np.sqrt((0.5 * factor) ** 2 + 0.1 ** 2) / factor)
+    assert copies == [('in.fits', str(tmp_path / skyMethod.SCIENCE_AIRMASS_DIR / 'in.fits'))]
+    assert not (tmp_path / skyMethod.SCIENCE_AIRMASS_DIR / 'in.fits').exists()  # the copy is removed
+
+
+def test_row_convention_skyml_reads_the_copy(row_convention, monkeypatch):
+    cframe, calls, tmp_path, factor, copies = row_convention
+    sky, runs = _fake_lvmsky(monkeypatch, tmp_path)
+    data = cframe._data.copy()
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml-block',
+                                    sky_data_dir=str(tmp_path / 'skydata'))
+    assert runs[0][0] == copies[0][1]  # lvmsky sees every row at the Science airmass
+    made = Recorder.made.kwargs
+    np.testing.assert_allclose(made['sky'], sky / factor)
+    np.testing.assert_allclose(made['data'], data - sky / factor)
+
+
+def test_science_airmass_copy(tmp_path):
+    flux = np.full((NFIB, NPIX), 2.0, dtype=np.float32)
+    ivar = np.full((NFIB, NPIX), 4.0, dtype=np.float32)
+    lsf = np.ones((NFIB, NPIX), dtype=np.float32)
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(flux, name='FLUX'), fits.ImageHDU(ivar, name='IVAR'),
+                  fits.ImageHDU(lsf, name='LSF')]).writeto(tmp_path / 'in.fits')
+    factor = np.array([1.0, 1.0, 0.8, 1.25])[:, None] * np.ones(NPIX)
+    skyMethod.science_airmass_copy(str(tmp_path / 'in.fits'), factor, str(tmp_path / 'sub' / 'in.fits'))
+    with fits.open(tmp_path / 'sub' / 'in.fits') as hdus:
+        np.testing.assert_allclose(hdus['FLUX'].data, 2.0 * factor)
+        np.testing.assert_allclose(hdus['IVAR'].data, 4.0 / factor**2, rtol=1e-6)
+        np.testing.assert_array_equal(hdus['LSF'].data, lsf)
+        assert hdus['FLUX'].data.dtype.kind == 'f' and hdus['FLUX'].data.dtype.itemsize == 4
