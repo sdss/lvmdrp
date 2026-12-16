@@ -38,7 +38,8 @@ STELLAR_MODELS = (
 # checksum list of its files (as written by `sha256sum`), which tells get-calibs what to download and check
 SKY_MODELS = 'sky_models'
 SKY_CHECKSUMS = 'SHA256SUMS'
-SKY_CONFIG_SECTION = 'science_reduction'
+# where lvmdrp.yaml names it: reduction_steps.science_reduction.sky_model_version
+SKY_CONFIG_SECTION = ('reduction_steps', 'science_reduction')
 
 _EPOCH_FILE = re.compile(r'(?:^|/)(\d+)/[^/]+$')
 
@@ -151,14 +152,20 @@ def remove_epochs(calib_dir, epochs):
 
 
 def sky_model_version(config=None):
-    """Returns the sky-model version the reductions use (``sky_model_version`` in lvmdrp.yaml), or None.
+    """Returns the sky-model version the reductions use, or None.
+
+    It is ``sky_model_version`` in the ``reduction_steps.science_reduction`` section of lvmdrp.yaml,
+    the options of every science reduction.
 
     Args:
         config: the lvmdrp configuration; default: ``lvmdrp.config``.
     """
     if config is None:
         from lvmdrp import config
-    return (config.get(SKY_CONFIG_SECTION) or {}).get('sky_model_version') or None
+    section = config
+    for key in SKY_CONFIG_SECTION:
+        section = (section or {}).get(key)
+    return (section or {}).get('sky_model_version') or None
 
 
 def sky_model_dir(calib_dir, version):

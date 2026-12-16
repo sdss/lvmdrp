@@ -145,16 +145,31 @@ def _sky_version(top, files):
     return serve
 
 
+def _science(version):
+    return {'reduction_steps': {'science_reduction': {'sky_model_version': version}}}
+
+
 def test_sky_model_version_from_config():
-    assert cd.sky_model_version({'science_reduction': {'sky_model_version': 'drp1.3.2-v3'}}) == 'drp1.3.2-v3'
-    assert cd.sky_model_version({'science_reduction': {'sky_model_version': None}}) is None
+    assert cd.sky_model_version(_science('drp1.3.2-v3')) == 'drp1.3.2-v3'
+    assert cd.sky_model_version(_science(None)) is None
+    assert cd.sky_model_version({'reduction_steps': {}}) is None
     assert cd.sky_model_version({}) is None
+    # not at the top level: that is not where lvmdrp.yaml has it
+    assert cd.sky_model_version({'science_reduction': {'sky_model_version': 'v9'}}) is None
+
+
+def test_sky_model_version_of_the_package_config():
+    """ the version the science reductions use is the one get-calibs downloads """
+    from lvmdrp import config
+    expected = config['reduction_steps']['science_reduction']['sky_model_version']
+    assert expected
+    assert cd.sky_model_version() == expected
 
 
 def test_cli_downloads_and_checks_the_sky_model(sas, monkeypatch):
     import lvmdrp
     target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
-    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    monkeypatch.setitem(lvmdrp.config['reduction_steps']['science_reduction'], 'sky_model_version', 'v9')
     top = str(target / 'sky_models' / 'v9')
     fake = FakeAccess(serve=_sky_version(top, {'model.pt': 'w', 'data/lsf/coverage.csv': 'lsf'}))
     res = _run(monkeypatch, fake, ['--calib-dir', str(target), '-m', '60465'])
@@ -169,7 +184,7 @@ def test_cli_downloads_and_checks_the_sky_model(sas, monkeypatch):
 def test_cli_sky_model_checksum_mismatch_fails(sas, monkeypatch):
     import lvmdrp
     target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
-    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    monkeypatch.setitem(lvmdrp.config['reduction_steps']['science_reduction'], 'sky_model_version', 'v9')
     top = str(target / 'sky_models' / 'v9')
     serve = _sky_version(top, {'model.pt': 'w'})
     serve[os.path.join(top, 'model.pt')] = 'corrupted'
@@ -180,7 +195,7 @@ def test_cli_sky_model_checksum_mismatch_fails(sas, monkeypatch):
 def test_cli_sky_model_skipped_or_absent(sas, monkeypatch):
     import lvmdrp
     target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
-    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    monkeypatch.setitem(lvmdrp.config['reduction_steps']['science_reduction'], 'sky_model_version', 'v9')
     fake = FakeAccess()
     res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
     assert res.exit_code == 0 and fake.files == []
