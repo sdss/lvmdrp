@@ -1688,37 +1688,6 @@ def match_resolution(in_rss, out_rss, target_fwhm=None, min_fwhm=0.1, plot_fiber
     return new_rss
 
 
-def splitFibers_drp(in_rss, splitted_out, contains):
-    """
-    Subtracts a (sky) spectrum, which was stored as a FITS file, from the whole RSS.
-    The error will be propagated if the spectrum AND the RSS contain error information.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file including a position table as an extension
-    splitted_out : string
-        Comma-separated list of output RSS FITS files
-    contains : string
-        Comma-Separated list of fiber "types" included in the respective output
-        RSS file. Available fiber types are OBJ, SKY and CAL, corresponding to
-        target fibers, dedicated sky fibers and calibration fibers,
-        respectively. If more than one type of fibers should be contained in
-        one of the splitted RSS, they need to be ";" separated.
-
-    Examples
-    ----------------
-    user:> lvmdrp rss splitFibers RSS_IN.fits RSS_OBJ.fits,RSS_SKY.fits SKY,OBJ
-    user:> lvmdrp rss splitFibers RSS_IN.fits RSS_OBJ_SKY.fits,RSS_CAL.fits SKY;OBJ,SKY
-    """
-    contains = contains.split(",")
-    splitted_out = splitted_out.split(",")
-    rss = RSS.from_file(in_rss)
-    splitted_rss = rss.splitFiberType(contains)
-    for i in range(len(splitted_rss)):
-        splitted_rss[i].writeFitsData(splitted_out[i])
-
-
 # TODO: for twilight fiber flats, normalize the individual flats before combining to
 # remove the time dependence
 def create_fiberflat(in_rsss: List[str], out_rsss: List[str], median_box: int = 0,
