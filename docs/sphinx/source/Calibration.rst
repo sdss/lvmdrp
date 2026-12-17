@@ -453,6 +453,17 @@ job, so the jobs use the same epochs file as the batch (without it, the default 
 lvmcore). ``drp calibrations build-status`` then tells which epochs finished, failed or are
 still to run (see above).
 
+**Epochs that read the same nights.** Some epochs share nights in the epochs file, usually bias
+nights. Two such epochs must not run at the same time: both would preprocess the same frames
+into the same files, and the first to finish would delete preprocessed frames the other still
+needs (the ancillary files, see :ref:`calibration-quality`). Run the later epoch only after the
+earlier has completely finished, in a later batch; it then preprocesses the shared frames again,
+which takes a few minutes. A local run with ``--np 1`` does this by itself, since its epochs run
+one after another. Before the jobs start (and with ``--dry-run``), ``cluster`` warns of the
+epochs of the run that share nights and names the nights. If the rule was not followed,
+``build-status`` reports the later epoch as *check* (its frame table is not complete); its
+masters are not affected.
+
 The calibrations have their own QA commands (``drp calibrations qa-wavelengths``,
 ``qa-arc-sky``, ``qa-twilights``, ``qa-domes``, ``qa-fiberflats``,
 ``qa-pixelflats``, ``qa-raw-pixelflats``), and ``long-term`` writes QA plots into
