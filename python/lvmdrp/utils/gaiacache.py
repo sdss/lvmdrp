@@ -37,6 +37,8 @@ not created: a list fixes which stars the exposure is calibrated with, and is ma
 """
 
 import argparse
+import contextlib
+import logging
 import os
 import pathlib
 import time
@@ -215,11 +217,31 @@ def check_exposure(expnum, header, files, cache_dir, no_xp):
     }
 
 
+@contextlib.contextmanager
+def _quiet_log():
+    """Only warnings and errors from the DRP log meanwhile (the header fixes log every frame)"""
+    level = log.level
+    log.setLevel(logging.WARNING)
+    try:
+        yield
+    finally:
+        log.setLevel(level)
+
+
+def _read_fixed_header(frame):
+    """Raw header of a frame with the header fixes applied"""
+    header = read_primary_header(frame)
+    sjd = correct_sjd(frame, int(dateobs_to_sjd(header.get("OBSTIME"))))
+    with _quiet_log():
+        return apply_hdrfix(sjd, hdr=header) or header
+
+
 def night_exposures(mjd):
     """Good science exposures of a night, from the raw headers.
 
-    One raw frame per exposure is read (the first camera in name order). The header fixes are
-    applied and ``QAQUAL`` defaults to GOOD, as when the frames metadata are made.
+    One raw frame per exposure is read (the first camera in name order; if it cannot be read,
+    the next). The header fixes are applied and ``QAQUAL`` defaults to GOOD, as when the frames
+    metadata are made. An exposure none of whose frames can be read is returned on its own.
 
     Parameters
     ----------
@@ -228,23 +250,30 @@ def night_exposures(mjd):
 
     Returns
     -------
-    list[tuple[int, astropy.io.fits.Header]]
-        exposure number and fixed header of each good science exposure
+    tuple[list[tuple[int, astropy.io.fits.Header]], list[int]]
+        exposure number and fixed header of each good science exposure; the exposures with no
+        readable raw frame
     """
     raw_dir = pathlib.Path(os.getenv("LVM_DATA_S", "")) / str(mjd)
-    first = {}
+    frames = {}
     for frame in sorted(raw_dir.glob("sdR-*-*-*.fits*")):
         expnum = int(frame.name.split("-")[3].split(".")[0])
-        first.setdefault(expnum, frame)
+        frames.setdefault(expnum, []).append(frame)
 
-    exposures = []
-    for expnum, frame in sorted(first.items()):
-        header = read_primary_header(frame)
-        sjd = correct_sjd(frame, int(dateobs_to_sjd(header.get("OBSTIME"))))
-        header = apply_hdrfix(sjd, hdr=header) or header
-        if header.get("IMAGETYP") == "object" and header.get("QAQUAL", "GOOD") == "GOOD":
+    exposures, unreadable = [], []
+    for expnum, exp_frames in sorted(frames.items()):
+        header = None
+        for frame in exp_frames:
+            try:
+                header = _read_fixed_header(frame)
+                break
+            except Exception as e:
+                log.warning(f"MJD {mjd}: cannot read {frame.name}: {e}")
+        if header is None:
+            unreadable.append(expnum)
+        elif header.get("IMAGETYP") == "object" and header.get("QAQUAL", "GOOD") == "GOOD":
             exposures.append((expnum, header))
-    return exposures
+    return exposures, unreadable
 
 
 def check_night(mjd, files, cache_dir, no_xp):
@@ -264,10 +293,15 @@ def check_night(mjd, files, cache_dir, no_xp):
     Returns
     -------
     list[dict]
-        one row per exposure, with its MJD
+        one row per exposure, with its MJD; an exposure with no readable raw frame has a row with
+        only a note (its type is not known)
     """
-    return [{"mjd": mjd, **check_exposure(expnum, header, files, cache_dir, no_xp)}
-            for expnum, header in night_exposures(mjd)]
+    exposures, unreadable = night_exposures(mjd)
+    rows = [{"mjd": mjd, **check_exposure(expnum, header, files, cache_dir, no_xp)}
+            for expnum, header in exposures]
+    rows += [{"mjd": mjd, "expnum": expnum, "complete": False, "note": "no readable raw frame"}
+             for expnum in unreadable]
+    return sorted(rows, key=lambda row: row["expnum"])
 
 
 def summarize_nights(exposures, mjds):
@@ -292,16 +326,20 @@ def summarize_nights(exposures, mjds):
         n = len(night)
         if n == 0:
             rows.append({"mjd": mjd, "n_exposures": 0, "n_complete": 0, "n_std_missing": 0,
-                         "n_field_lists_missing": 0, "n_field_missing": 0, "status": "no science"})
+                         "n_field_lists_missing": 0, "n_field_missing": 0, "n_unreadable": 0,
+                         "status": "no science"})
             continue
         n_complete = int(night["complete"].sum())
+        notes = night["note"] if "note" in night else pd.Series(dtype=object)
+        n_unreadable = int((notes == "no readable raw frame").sum())
         rows.append({
             "mjd": mjd,
             "n_exposures": n,
             "n_complete": n_complete,
             "n_std_missing": int(night["n_std_missing"].fillna(0).sum()),
-            "n_field_lists_missing": int((~night["field_list"].fillna(False).astype(bool)).sum()),
+            "n_field_lists_missing": int((~night["field_list"].fillna(False).astype(bool)).sum()) - n_unreadable,
             "n_field_missing": int(night["n_field_missing"].fillna(0).sum()),
+            "n_unreadable": n_unreadable,
             "status": "complete" if n_complete == n else "incomplete",
         })
     return pd.DataFrame(rows)
@@ -336,7 +374,8 @@ def check_gaia_cache(mjds, cache_dir=None, exposures_csv=None, nights_csv=None):
     no_xp = standards_without_xp()
 
     rows = []
-    for mjd in mjds:
+    started = time.time()
+    for i, mjd in enumerate(mjds, start=1):
         try:
             night_rows = check_night(mjd, files, cache_dir, no_xp)
         except Exception as e:
@@ -345,6 +384,9 @@ def check_gaia_cache(mjds, cache_dir=None, exposures_csv=None, nights_csv=None):
         n_done = sum(bool(r.get("complete")) for r in night_rows)
         log.info(f"MJD {mjd}: {n_done} of {len(night_rows)} exposures complete")
         rows.extend(night_rows)
+        if i % 50 == 0 or i == len(mjds):
+            log.info(f"PROGRESS {i} of {len(mjds)} nights checked (up to MJD {mjd}), "
+                     f"{len(rows)} exposures, {(time.time() - started) / 60:.0f} min")
 
     exposures = pd.DataFrame(rows)
     nights = summarize_nights(exposures, mjds)
