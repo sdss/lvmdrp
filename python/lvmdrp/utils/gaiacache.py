@@ -1,0 +1,505 @@
+"""Check the Gaia cache against what the flux calibration of each night needs.
+
+The flux calibration reads Gaia XP spectra from the Gaia cache (``gaia_cache`` in the
+calibration directory) and, when one is missing, asks the Gaia services for it during
+the run. This module only reads: it lists what each exposure needs, looks for it in the
+cache and reports what is missing, one row per exposure and one per night. It never
+contacts the Gaia services and never writes to the cache.
+
+What an exposure needs is taken from the same rules the run uses:
+
+* standard stars (MOD and STD methods): the ``STD{n}ID`` of every standard star marked
+  acquired (``STD{n}ACQ``) in the raw header, less the stars that the LVM standard-star
+  table marks as having no XP spectrum, which the run leaves out;
+* field stars (SCI method): the field-star list ``<expnum>_ids.ecsv`` and the XP spectrum
+  of every star on it. A list with no stars is a valid answer (a field with no Gaia star
+  bright enough), not a missing one.
+
+An XP spectrum counts as cached when both ``gaia_spec_<id>.csv`` and
+``gaia_spec_<id>_sampling.csv`` are present.
+
+The exposures are the good science exposures of the night (``IMAGETYP == 'object'`` and
+``QAQUAL == 'GOOD'``), as chosen by ``drp cache-std-xp`` and ``drp cache-sci-xp``. They are
+read from the raw headers, with the same header fixes and defaults as the frames metadata,
+so that the check writes no metadata files.
+
+Run as a module, it writes ``gaia_cache_exposures.csv`` and ``gaia_cache_nights.csv``
+in the current directory::
+
+    python -m lvmdrp.utils.gaiacache 60177-61296
+
+With ``--fetch`` it then tries to fill the gaps: it collects the stars whose XP spectra are
+missing, over all the nights checked, asks Gaia@AIP for them in batches (with retries),
+writes the spectra to the cache, lists what could not be fetched in
+``gaia_cache_fetch_failed.csv``, and checks again. Missing field-star lists are reported but
+not created: a list fixes which stars the exposure is calibrated with, and is made by
+``drp cache-sci-xp`` or by the run.
+"""
+
+import argparse
+import os
+import pathlib
+import time
+
+import pandas as pd
+from astropy.table import Table
+
+from lvmdrp import log
+from lvmdrp.core import fluxcal
+from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.utils.convert import correct_sjd, dateobs_to_sjd
+from lvmdrp.utils.hdrfix import apply_hdrfix
+from lvmdrp.utils.metadata import read_primary_header
+
+NSTD = 12
+
+
+def default_cache_dir():
+    """Gaia cache the run uses: ``gaia_cache`` in the calibration directory in use.
+
+    Returns
+    -------
+    pathlib.Path
+        the Gaia cache directory
+    """
+    return pathlib.Path(get_masters_dir()) / "gaia_cache"
+
+
+def cached_files(cache_dir):
+    """Names of all files in the Gaia cache, read once.
+
+    Parameters
+    ----------
+    cache_dir : str or pathlib.Path
+        the Gaia cache directory
+
+    Returns
+    -------
+    set[str]
+        the file names (no directory)
+    """
+    with os.scandir(cache_dir) as entries:
+        return {entry.name for entry in entries}
+
+
+def spectrum_cached(source_id, files):
+    """Whether the XP spectrum of a star is in the cache (spectrum and sampling files).
+
+    Parameters
+    ----------
+    source_id : int or str
+        Gaia DR3 source ID
+    files : set[str]
+        file names in the cache, from :func:`cached_files`
+
+    Returns
+    -------
+    bool
+        True when both files are present
+    """
+    name = f"gaia_spec_{source_id}"
+    return f"{name}.csv" in files and f"{name}_sampling.csv" in files
+
+
+def acquired_standards(header):
+    """Gaia IDs of the standard stars marked acquired in a raw header.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        primary header of a raw frame
+
+    Returns
+    -------
+    list[int]
+        Gaia IDs of the acquired standard stars that have an ID
+    """
+    ids = []
+    for i in range(1, NSTD + 1):
+        if header.get(f"STD{i}ACQ") and header.get(f"STD{i}ID") is not None:
+            ids.append(int(header[f"STD{i}ID"]))
+    return ids
+
+
+def standards_without_xp(table_path=None):
+    """Gaia IDs that the LVM standard-star table marks as having no XP spectrum.
+
+    Parameters
+    ----------
+    table_path : str or pathlib.Path, optional
+        the standard-star table; by default the one in ``stellar_models`` of the
+        calibration directory, which the run reads
+
+    Returns
+    -------
+    set[int]
+        the IDs with ``has_xp_continuous`` False
+    """
+    if table_path is None:
+        table_path = pathlib.Path(get_masters_dir()) / "stellar_models" / "lvm-many_Gaia_stars_5-9_ftype_v4-all.fits"
+    stars = Table.read(table_path, format="fits")
+    flags = [v.decode() if isinstance(v, bytes) else str(v) for v in stars["has_xp_continuous"]]
+    return {int(sid) for sid, flag in zip(stars["source_id"], flags) if flag.strip().lower() == "false"}
+
+
+def field_list_ids(list_path):
+    """Gaia IDs on a cached field-star list.
+
+    Parameters
+    ----------
+    list_path : str or pathlib.Path
+        the ``<expnum>_ids.ecsv`` file
+
+    Returns
+    -------
+    list[int]
+        the source IDs, possibly none
+    """
+    table = Table.read(list_path, format="ascii.ecsv")
+    column = next((c for c in table.colnames if c.lower() == "source_id"), None)
+    if column is None:
+        raise ValueError(f"no source_id column in {list_path}")
+    return [int(sid) for sid in table[column]]
+
+
+def check_exposure(expnum, header, files, cache_dir, no_xp):
+    """Compare what one exposure needs with the cache.
+
+    Parameters
+    ----------
+    expnum : int
+        exposure number
+    header : astropy.io.fits.Header
+        primary header of one of its raw frames
+    files : set[str]
+        file names in the cache
+    cache_dir : pathlib.Path
+        the Gaia cache directory
+    no_xp : set[int]
+        standard stars with no XP spectrum
+
+    Returns
+    -------
+    dict
+        one row of the exposure table
+    """
+    stds = acquired_standards(header)
+    std_no_xp = [sid for sid in stds if sid in no_xp]
+    std_needed = [sid for sid in stds if sid not in no_xp]
+    std_missing = [sid for sid in std_needed if not spectrum_cached(sid, files)]
+
+    list_name = f"{expnum}_ids.ecsv"
+    field_list = list_name in files
+    field_ids, field_missing, note = [], [], ""
+    if field_list:
+        try:
+            field_ids = field_list_ids(cache_dir / list_name)
+        except Exception as e:
+            field_list = False
+            note = f"field list unreadable: {e}"
+        field_missing = [sid for sid in field_ids if not spectrum_cached(sid, files)]
+
+    complete = not std_missing and field_list and not field_missing
+    return {
+        "expnum": expnum,
+        "n_std": len(std_needed),
+        "n_std_no_xp": len(std_no_xp),
+        "n_std_missing": len(std_missing),
+        "field_list": field_list,
+        "n_field": len(field_ids),
+        "n_field_missing": len(field_missing),
+        "complete": complete,
+        "std_missing": " ".join(map(str, std_missing)),
+        "field_missing": " ".join(map(str, field_missing)),
+        "note": note,
+    }
+
+
+def night_exposures(mjd):
+    """Good science exposures of a night, from the raw headers.
+
+    One raw frame per exposure is read (the first camera in name order). The header fixes are
+    applied and ``QAQUAL`` defaults to GOOD, as when the frames metadata are made.
+
+    Parameters
+    ----------
+    mjd : int
+        the night
+
+    Returns
+    -------
+    list[tuple[int, astropy.io.fits.Header]]
+        exposure number and fixed header of each good science exposure
+    """
+    raw_dir = pathlib.Path(os.getenv("LVM_DATA_S", "")) / str(mjd)
+    first = {}
+    for frame in sorted(raw_dir.glob("sdR-*-*-*.fits*")):
+        expnum = int(frame.name.split("-")[3].split(".")[0])
+        first.setdefault(expnum, frame)
+
+    exposures = []
+    for expnum, frame in sorted(first.items()):
+        header = read_primary_header(frame)
+        sjd = correct_sjd(frame, int(dateobs_to_sjd(header.get("OBSTIME"))))
+        header = apply_hdrfix(sjd, hdr=header) or header
+        if header.get("IMAGETYP") == "object" and header.get("QAQUAL", "GOOD") == "GOOD":
+            exposures.append((expnum, header))
+    return exposures
+
+
+def check_night(mjd, files, cache_dir, no_xp):
+    """Check every good science exposure of one night.
+
+    Parameters
+    ----------
+    mjd : int
+        the night
+    files : set[str]
+        file names in the cache
+    cache_dir : pathlib.Path
+        the Gaia cache directory
+    no_xp : set[int]
+        standard stars with no XP spectrum
+
+    Returns
+    -------
+    list[dict]
+        one row per exposure, with its MJD
+    """
+    return [{"mjd": mjd, **check_exposure(expnum, header, files, cache_dir, no_xp)}
+            for expnum, header in night_exposures(mjd)]
+
+
+def summarize_nights(exposures, mjds):
+    """One row per night from the exposure table.
+
+    Parameters
+    ----------
+    exposures : pandas.DataFrame
+        the exposure table
+    mjds : list[int]
+        all nights checked, including those with no good science exposure
+
+    Returns
+    -------
+    pandas.DataFrame
+        per night: exposures, how many are complete, what is missing, and a status
+        (``complete``, ``incomplete`` or ``no science``)
+    """
+    rows = []
+    for mjd in mjds:
+        night = exposures[exposures["mjd"] == mjd] if len(exposures) else exposures
+        n = len(night)
+        if n == 0:
+            rows.append({"mjd": mjd, "n_exposures": 0, "n_complete": 0, "n_std_missing": 0,
+                         "n_field_lists_missing": 0, "n_field_missing": 0, "status": "no science"})
+            continue
+        n_complete = int(night["complete"].sum())
+        rows.append({
+            "mjd": mjd,
+            "n_exposures": n,
+            "n_complete": n_complete,
+            "n_std_missing": int(night["n_std_missing"].fillna(0).sum()),
+            "n_field_lists_missing": int((~night["field_list"].fillna(False).astype(bool)).sum()),
+            "n_field_missing": int(night["n_field_missing"].fillna(0).sum()),
+            "status": "complete" if n_complete == n else "incomplete",
+        })
+    return pd.DataFrame(rows)
+
+
+def check_gaia_cache(mjds, cache_dir=None, exposures_csv=None, nights_csv=None):
+    """Check the Gaia cache for a list of nights.
+
+    Parameters
+    ----------
+    mjds : int or list[int]
+        the nights to check
+    cache_dir : str or pathlib.Path, optional
+        the Gaia cache; by default ``gaia_cache`` in the calibration directory in use
+    exposures_csv : str, optional
+        if given, write the exposure table there
+    nights_csv : str, optional
+        if given, write the night table there
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, pandas.DataFrame]
+        the exposure table and the night table
+    """
+    if isinstance(mjds, int):
+        mjds = [mjds]
+    cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    log.info(f"checking the Gaia cache {cache_dir} for {len(mjds)} nights")
+
+    files = cached_files(cache_dir)
+    log.info(f"{len(files)} files in the cache")
+    no_xp = standards_without_xp()
+
+    rows = []
+    for mjd in mjds:
+        try:
+            night_rows = check_night(mjd, files, cache_dir, no_xp)
+        except Exception as e:
+            log.error(f"MJD {mjd}: could not check: {e}")
+            night_rows = [{"mjd": mjd, "complete": False, "note": f"night not checked: {e}"}]
+        n_done = sum(bool(r.get("complete")) for r in night_rows)
+        log.info(f"MJD {mjd}: {n_done} of {len(night_rows)} exposures complete")
+        rows.extend(night_rows)
+
+    exposures = pd.DataFrame(rows)
+    nights = summarize_nights(exposures, mjds)
+
+    if exposures_csv:
+        exposures.to_csv(exposures_csv, index=False)
+        log.info(f"wrote {exposures_csv}")
+    if nights_csv:
+        nights.to_csv(nights_csv, index=False)
+        log.info(f"wrote {nights_csv}")
+
+    counts = nights["status"].value_counts().to_dict()
+    log.info(f"nights: {counts}")
+    return exposures, nights
+
+
+def missing_ids(exposures):
+    """Unique Gaia IDs whose XP spectra are missing, from the exposure table.
+
+    Parameters
+    ----------
+    exposures : pandas.DataFrame
+        the exposure table from :func:`check_gaia_cache`
+
+    Returns
+    -------
+    list[int]
+        the IDs, standard stars and field stars together, sorted
+    """
+    ids = set()
+    for column in ("std_missing", "field_missing"):
+        if column not in exposures:
+            continue
+        for value in exposures[column].dropna():
+            ids.update(int(v) for v in str(value).split())
+    return sorted(ids)
+
+
+def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, failed_csv=None):
+    """Fetch missing XP spectra from Gaia@AIP and write them to the cache.
+
+    The stars are asked for in batches; a batch that fails is retried after a wait. A star
+    that Gaia returns no spectrum for is recorded as such, not retried.
+
+    Parameters
+    ----------
+    ids : list[int]
+        Gaia IDs to fetch, from :func:`missing_ids`
+    cache_dir : str or pathlib.Path, optional
+        the Gaia cache; by default ``gaia_cache`` in the calibration directory in use
+    batch_size : int, optional
+        stars per query, by default 200
+    retries : int, optional
+        attempts per batch, by default 3
+    wait : float, optional
+        seconds between attempts, by default 30
+    failed_csv : str, optional
+        if given, write the stars not fetched there, with the reason
+
+    Returns
+    -------
+    tuple[list[int], pandas.DataFrame]
+        the IDs fetched, and the stars not fetched (``source_id``, ``reason``)
+    """
+    cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    gaia = fluxcal.GaiaXPSpectra(cache_dir=cache_dir)
+    ids = gaia._not_in_cache(ids)
+    log.info(f"fetching {len(ids)} missing XP spectra from Gaia@AIP in batches of {batch_size}")
+
+    fetched, failed = [], []
+    for start in range(0, len(ids), batch_size):
+        batch = ids[start:start + batch_size]
+        coeffs, error = None, None
+        for attempt in range(1, retries + 1):
+            try:
+                coeffs = gaia.fetch_xp_coeffs(batch)
+                break
+            except Exception as e:
+                error = e
+                log.warning(f"batch {start // batch_size + 1}, attempt {attempt} of {retries} failed: {e}")
+                if attempt < retries:
+                    time.sleep(wait)
+        if coeffs is None:
+            reason = "service: " + " ".join(str(error).split())
+            failed.extend({"source_id": sid, "reason": reason} for sid in batch)
+            continue
+
+        returned = {int(sid) for sid in coeffs["source_id"]}
+        failed.extend({"source_id": sid, "reason": "no XP spectrum in Gaia"} for sid in batch if sid not in returned)
+        if returned:
+            try:
+                gaia.cache_xp_spectra(coeffs)
+            except Exception as e:
+                failed.extend({"source_id": sid, "reason": f"writing the spectrum: {e}"} for sid in sorted(returned))
+                continue
+            fetched.extend(sorted(returned))
+        log.info(f"batch {start // batch_size + 1}: {len(returned)} of {len(batch)} spectra cached")
+
+    failed = pd.DataFrame(failed, columns=["source_id", "reason"])
+    log.info(f"fetched {len(fetched)} spectra, {len(failed)} not fetched")
+    if len(failed):
+        for reason, n in failed["reason"].value_counts().items():
+            log.info(f"  not fetched, {reason}: {n}")
+    if failed_csv:
+        failed.to_csv(failed_csv, index=False)
+        log.info(f"wrote {failed_csv}")
+    return fetched, failed
+
+
+def nights_with_data(first, last):
+    """Nights between two MJDs (inclusive) that have a raw-data folder.
+
+    Parameters
+    ----------
+    first, last : int
+        the range
+
+    Returns
+    -------
+    list[int]
+        the MJDs with raw data
+    """
+    raw = pathlib.Path(os.getenv("LVM_DATA_S", ""))
+    return sorted(int(p.name) for p in raw.iterdir()
+                  if p.is_dir() and p.name.isdigit() and first <= int(p.name) <= last)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Check the Gaia cache against what each night's flux calibration needs")
+    parser.add_argument("mjds", help="one MJD, or a range FIRST-LAST (nights with raw data only)")
+    parser.add_argument("--cache-dir", default=None, help="the Gaia cache (default: gaia_cache in the calibration directory)")
+    parser.add_argument("--out", default="gaia_cache", help="prefix of the CSV tables written in the current directory")
+    parser.add_argument("--fetch", action="store_true",
+                        help="fetch the missing XP spectra from Gaia@AIP, then check again")
+    args = parser.parse_args(argv)
+
+    if "-" in args.mjds:
+        first, last = (int(v) for v in args.mjds.split("-"))
+        mjds = nights_with_data(first, last)
+    else:
+        mjds = [int(args.mjds)]
+
+    if not args.fetch:
+        check_gaia_cache(mjds, cache_dir=args.cache_dir,
+                         exposures_csv=f"{args.out}_exposures.csv", nights_csv=f"{args.out}_nights.csv")
+        return
+
+    exposures, _ = check_gaia_cache(mjds, cache_dir=args.cache_dir, exposures_csv=f"{args.out}_exposures_before.csv",
+                                    nights_csv=f"{args.out}_nights_before.csv")
+    ids = missing_ids(exposures)
+    if ids:
+        fetch_missing(ids, cache_dir=args.cache_dir, failed_csv=f"{args.out}_fetch_failed.csv")
+    check_gaia_cache(mjds, cache_dir=args.cache_dir,
+                     exposures_csv=f"{args.out}_exposures.csv", nights_csv=f"{args.out}_nights.csv")
+
+
+if __name__ == "__main__":
+    main()
