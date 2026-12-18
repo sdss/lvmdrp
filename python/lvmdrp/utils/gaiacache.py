@@ -1,10 +1,10 @@
 """Check the Gaia cache against what the flux calibration of each night needs.
 
-The flux calibration reads Gaia XP spectra from the Gaia cache (``gaia_cache`` in the
-calibration directory) and, when one is missing, asks the Gaia services for it during
-the run. This module only reads: it lists what each exposure needs, looks for it in the
-cache and reports what is missing, one row per exposure and one per night. It never
-contacts the Gaia services and never writes to the cache.
+The flux calibration reads Gaia XP spectra from the Gaia cache
+(:func:`lvmdrp.core.constants.get_gaia_cache_dir`) and, when one is missing, asks the Gaia
+services for it during the run. Without ``--fetch`` this module only reads: it lists what each
+exposure needs, looks for it in the cache and reports what is missing, one row per exposure
+and one per night.
 
 What an exposure needs is taken from the same rules the run uses:
 
@@ -28,12 +28,20 @@ in the current directory::
 
     python -m lvmdrp.utils.gaiacache 60177-61296
 
-With ``--fetch`` it then tries to fill the gaps: it collects the stars whose XP spectra are
-missing, over all the nights checked, asks Gaia@AIP for them in batches (with retries),
-writes the spectra to the cache, lists what could not be fetched in
-``gaia_cache_fetch_failed.csv``, and checks again. Missing field-star lists are reported but
-not created: a list fixes which stars the exposure is calibrated with, and is made by
-``drp cache-sci-xp`` or by the run.
+With ``--fetch`` it then tries to fill the gaps, from the sources given by ``--sources``,
+in order (default ``utah,gaia``):
+
+* ``utah``: the missing field lists and XP spectra are copied from Utah's cache over the
+  SAS, as ``drp get-calibs`` copies the calibrations; only the files these nights need. A
+  field list copied this way can name stars whose spectra are missing too, so this is done
+  twice. The local cache must be at the same path below ``$SAS_BASE_DIR`` as Utah's.
+* ``gaia``: the stars whose XP spectra are still missing, over all the nights checked, are
+  asked for from Gaia@AIP in batches (with retries); what could not be fetched is listed in
+  ``gaia_cache_fetch_failed.csv``.
+
+It then checks again. Field-star lists are not created from Gaia: a list fixes which stars
+the exposure is calibrated with, and is made by ``drp cache-sci-xp`` or by the run. At Utah,
+use ``--sources gaia``.
 """
 
 import argparse
@@ -436,7 +444,7 @@ def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, faile
     ids : list[int]
         Gaia IDs to fetch, from :func:`missing_ids`
     cache_dir : str or pathlib.Path, optional
-        the Gaia cache; by default ``gaia_cache`` in the calibration directory in use
+        the Gaia cache; by default :func:`default_cache_dir`
     batch_size : int, optional
         stars per query, by default 200
     retries : int, optional
@@ -496,6 +504,103 @@ def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, faile
     return fetched, failed
 
 
+UTAH_CACHE = "sdsswork/lvm/sandbox/calib/gaia_cache"
+
+
+def missing_files(exposures):
+    """Cache files missing for the exposures: field lists and XP spectra (two files a star).
+
+    Parameters
+    ----------
+    exposures : pandas.DataFrame
+        the exposure table from :func:`check_gaia_cache`
+
+    Returns
+    -------
+    list[str]
+        file names, field lists first
+    """
+    names = []
+    if "field_list" in exposures:
+        no_list = exposures[exposures["field_list"].eq(False) & exposures["note"].fillna("").eq("")]
+        names += [f"{int(e)}_ids.ecsv" for e in no_list["expnum"]]
+    for sid in missing_ids(exposures):
+        names += [f"gaia_spec_{sid}.csv", f"gaia_spec_{sid}_sampling.csv"]
+    return names
+
+
+def utah_cache_path(cache_dir):
+    """Whether `cache_dir` sits where Utah's cache is below the SAS root, as files are copied to
+    the same path below $SAS_BASE_DIR as at Utah."""
+    expected = pathlib.Path(os.getenv("SAS_BASE_DIR", "")) / UTAH_CACHE
+    return pathlib.Path(cache_dir).resolve() == expected.resolve()
+
+
+def fetch_from_utah(names, cache_dir=None):
+    """Copy cache files from Utah's Gaia cache over the SAS (as ``drp get-calibs`` does).
+
+    Only the files named are asked for; a file that Utah does not have is reported, not an
+    error. The local cache must be at the same path below $SAS_BASE_DIR as Utah's
+    (``sdsswork/lvm/sandbox/calib/gaia_cache``, the default).
+
+    Parameters
+    ----------
+    names : list[str]
+        file names, from :func:`missing_files`
+    cache_dir : str or pathlib.Path, optional
+        the Gaia cache; by default :func:`default_cache_dir`
+
+    Returns
+    -------
+    tuple[list[str], list[str]]
+        the files now in the cache, and those Utah did not provide
+    """
+    cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    names = [n for n in dict.fromkeys(names) if not (cache_dir / n).exists()]
+    if not names:
+        return [], []
+    if not utah_cache_path(cache_dir):
+        log.warning(f"{cache_dir} is not $SAS_BASE_DIR/{UTAH_CACHE}: not copying from Utah")
+        return [], names
+    from sdss_access import Access
+
+    class NamedFilesAccess(Access):
+        """Access that copies named files without listing each one at Utah first (in rsync
+        mode that listing is one rsync call a file, about 2 s each); a file Utah lacks is
+        simply not copied."""
+
+        def set_stream_task(self, task=None):
+            if self.access_mode != "rsync":
+                return super().set_stream_task(task=task)
+            sas_module, location = task["sas_module"], task["location"]
+            self.stream.append_task(sas_module=sas_module, location=location,
+                                    source=os.path.join(self.stream.source, sas_module, location),
+                                    destination=os.path.join(self.stream.destination, sas_module, location))
+
+    log.info(f"copying {len(names)} files from Utah's Gaia cache")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    environ = dict(os.environ)  # Access() sets the sdss tree up again, which changes $LVM_* variables
+    try:
+        access = NamedFilesAccess()
+        access.remote()
+        for name in names:
+            access.add_file(str(cache_dir / name), input_type="filepath")
+        access.set_stream()
+        access.commit()
+    except Exception as e:
+        log.warning(f"copying from Utah stopped: {e}")
+    finally:
+        os.environ.clear()
+        os.environ.update(environ)
+    copied = [n for n in names if (cache_dir / n).is_file() and (cache_dir / n).stat().st_size > 0]
+    for n in names:
+        if n not in copied and (cache_dir / n).exists():
+            (cache_dir / n).unlink()
+    not_found = [n for n in names if n not in copied]
+    log.info(f"copied {len(copied)} files from Utah, {len(not_found)} not there")
+    return copied, not_found
+
+
 def nights_with_data(first, last):
     """Nights between two MJDs (inclusive) that have a raw-data folder.
 
@@ -517,10 +622,14 @@ def nights_with_data(first, last):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check the Gaia cache against what each night's flux calibration needs")
     parser.add_argument("mjds", help="one MJD, or a range FIRST-LAST (nights with raw data only)")
-    parser.add_argument("--cache-dir", default=None, help="the Gaia cache (default: gaia_cache in the calibration directory)")
+    parser.add_argument("--cache-dir", default=None,
+                        help="the Gaia cache (default: $LVM_GAIA_CACHE_DIR, else $SAS_BASE_DIR/" + UTAH_CACHE + ")")
     parser.add_argument("--out", default="gaia_cache", help="prefix of the CSV tables written in the current directory")
     parser.add_argument("--fetch", action="store_true",
-                        help="fetch the missing XP spectra from Gaia@AIP, then check again")
+                        help="fetch what is missing (see --sources), then check again")
+    parser.add_argument("--sources", default="utah,gaia",
+                        help="with --fetch, where to fetch from, in this order: utah (field lists and spectra "
+                             "from Utah's cache), gaia (spectra from Gaia@AIP); at Utah use --sources gaia")
     args = parser.parse_args(argv)
 
     if "-" in args.mjds:
@@ -534,10 +643,24 @@ def main(argv=None):
                          exposures_csv=f"{args.out}_exposures.csv", nights_csv=f"{args.out}_nights.csv")
         return
 
+    sources = [v.strip() for v in args.sources.split(",") if v.strip()]
+    unknown = set(sources) - {"utah", "gaia"}
+    if unknown:
+        parser.error(f"unknown --sources {', '.join(sorted(unknown))}: use utah, gaia")
     exposures, _ = check_gaia_cache(mjds, cache_dir=args.cache_dir, exposures_csv=f"{args.out}_exposures_before.csv",
                                     nights_csv=f"{args.out}_nights_before.csv")
+    if "utah" in sources:
+        # a field list copied from Utah names stars whose spectra may be missing too: a second pass
+        for _ in range(2):
+            names = missing_files(exposures)
+            if not names:
+                break
+            copied, _ = fetch_from_utah(names, cache_dir=args.cache_dir)
+            if not copied:
+                break
+            exposures, _ = check_gaia_cache(mjds, cache_dir=args.cache_dir)
     ids = missing_ids(exposures)
-    if ids:
+    if ids and "gaia" in sources:
         fetch_missing(ids, cache_dir=args.cache_dir, failed_csv=f"{args.out}_fetch_failed.csv")
     check_gaia_cache(mjds, cache_dir=args.cache_dir,
                      exposures_csv=f"{args.out}_exposures.csv", nights_csv=f"{args.out}_nights.csv")
