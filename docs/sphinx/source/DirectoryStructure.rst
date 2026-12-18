@@ -28,6 +28,9 @@ These are set automatically based on the SDSS tree configuration.
      - Master calibrations: ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib``
    * - ``LVM_SANDBOX``
      - Sandbox directory: ``$SAS_BASE_DIR/sdsswork/lvm/sandbox``
+   * - ``LVM_GAIA_CACHE_DIR``
+     - (Optional) Gaia cache for flux calibration; default
+       ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``
 
 Input Data Structure
 --------------------
@@ -83,7 +86,7 @@ calibration epoch (MJD):
     │   ├── lvm-mpixmask-b1.fits
     │   ├── lvm-mpixflat-b1.fits        # Pixel flat
     │   └── ...
-    ├── gaia_cache/                     # Cached Gaia XP spectra for flux calibration
+    ├── gaia_cache/                     # Gaia cache (default location; used with any calibration directory)
     └── stellar_models/                 # Stellar atmosphere templates
 
 Calibration file naming convention:

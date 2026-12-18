@@ -21,7 +21,7 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
 from lvmdrp.core.constants import (CAMERAS, SPEC_CHANNELS, get_masters_dir, set_masters_dir, get_lvmcore_version,
-                                    get_lvmdrp_version)
+                                    get_lvmdrp_version, get_gaia_cache_dir)
 from lvmdrp.core.rss import RSS, lvmCFrame
 from lvmdrp.functions.astrometryMethod import add_astrometry
 from lvmdrp.core.astrometry import load_guider_header, telescope_center
@@ -1603,7 +1603,7 @@ def science_reduction(expnum: int,
                                 camera=channel, imagetype=sci_imagetyp, expnum=expnum) for channel in "brz"]
 
         # #The model stellar atmosphere spectra selection
-        model_selection(hsci_all_bands, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
+        model_selection(hsci_all_bands, GAIA_CACHE_DIR=get_gaia_cache_dir())
 
         for channel in "brz":
             hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
@@ -1612,8 +1612,8 @@ def science_reduction(expnum: int,
             #  and field stars found in the sci ifu
             # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
             with Timer(name='Fluxcal '+hsci_path, logger=log.info):
-                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
-                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
+                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
+                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
 
                 # flux-calibrate each channel
                 fframe_path = path.full("lvm_frame", mjd=sci_mjd, drpver=drpver, tileid=sci_tileid, expnum=sci_expnum, kind=f'FFrame-{channel}')
@@ -2152,7 +2152,7 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
 
 def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False, dry_run: bool = False) -> None:
     log.info("start of Gaia XP spectra caching for science field flux calibration")
-    gaia_cache_dir = os.path.join(get_masters_dir(), "gaia_cache")
+    gaia_cache_dir = get_gaia_cache_dir()
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):
@@ -2203,7 +2203,7 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
         lists exposures that will be targeted
     """
     log.info("start of Gaia XP spectra caching for science field flux calibration")
-    gaia_cache_dir = os.path.join(get_masters_dir(), "gaia_cache")
+    gaia_cache_dir = get_gaia_cache_dir()
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):

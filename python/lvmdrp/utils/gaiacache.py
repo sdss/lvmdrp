@@ -48,7 +48,7 @@ from astropy.table import Table
 
 from lvmdrp import log
 from lvmdrp.core import fluxcal
-from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.core.constants import get_gaia_cache_dir, get_masters_dir
 from lvmdrp.utils.convert import correct_sjd, dateobs_to_sjd
 from lvmdrp.utils.hdrfix import apply_hdrfix
 from lvmdrp.utils.metadata import read_primary_header
@@ -57,14 +57,14 @@ NSTD = 12
 
 
 def default_cache_dir():
-    """Gaia cache the run uses: ``gaia_cache`` in the calibration directory in use.
+    """Gaia cache the run uses (:func:`lvmdrp.core.constants.get_gaia_cache_dir`).
 
     Returns
     -------
     pathlib.Path
         the Gaia cache directory
     """
-    return pathlib.Path(get_masters_dir()) / "gaia_cache"
+    return pathlib.Path(get_gaia_cache_dir())
 
 
 def cached_files(cache_dir):
