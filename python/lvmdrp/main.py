@@ -2151,7 +2151,18 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
 
 
 def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False, dry_run: bool = False) -> None:
-    log.info("start of Gaia XP spectra caching for science field flux calibration")
+    """Caches Gaia XP spectra of the standard stars
+
+    Parameters
+    ----------
+    mjds : int|str|list[int]
+        MJDs for which the caching should be run
+    ignore_cache : bool, optional
+        fetch the spectra again even when they are cached
+    dry_run : bool, optional
+        lists exposures that will be targeted
+    """
+    log.info("start of Gaia XP spectra caching for standard-star flux calibration")
     gaia_cache_dir = get_gaia_cache_dir()
     # parse MJDs
     mjds = parse_mjds(mjds)
@@ -2159,13 +2170,14 @@ def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False
         mjds = [mjds]
     log.info(f"selecting MJDs: {','.join(map(str, mjds))}")
 
+    n_exposures, n_skipped, failed_expnums = 0, 0, []
     for mjd in mjds:
         # load metadata and filter good quality science frames
         frames = get_frames_metadata(mjd=mjd)
         frames.query("imagetyp == 'object' and qaqual == 'GOOD'", inplace=True)
         frames = frames.drop_duplicates(subset=["expnum"], keep="first")
+        n_exposures += len(frames)
 
-        failed_expnums = []
         for exposure in frames.to_dict("records"):
             log.info(f"going to cache XP spectra for expnum = {exposure['expnum']}")
             raw_path = path.full("lvm_raw", camspec=exposure["camera"], **exposure)
@@ -2186,8 +2198,10 @@ def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False
                     failed_expnums.append(expnum)
                     continue
 
-    # summarize run
-    log.info(f"cached Gaia XP metadata for {len(frames) - len(failed_expnums)} exposures, with {len(failed_expnums)} fails, {failed_expnums = }")
+    # summarize run, over all nights
+    n_cached = n_exposures - n_skipped - len(failed_expnums)
+    log.info(f"{'would cache' if dry_run else 'cached'} Gaia XP spectra for {n_cached} exposures on {len(mjds)} nights"
+             f" ({n_skipped} skipped), with {len(failed_expnums)} fails, {failed_expnums = }")
 
 
 def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_cache: bool = False, dry_run: bool = False) -> None:
@@ -2210,13 +2224,14 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
         mjds = [mjds]
     log.info(f"selecting MJDs: {','.join(map(str, mjds))}")
 
+    n_exposures, n_skipped, failed_expnums = 0, 0, []
     for mjd in mjds:
         # load metadata and filter good quality science frames
         frames = get_frames_metadata(mjd=mjd)
         frames.query("imagetyp == 'object' and qaqual == 'GOOD'", inplace=True)
         frames = frames.drop_duplicates(subset=["expnum"], keep="first")
+        n_exposures += len(frames)
 
-        failed_expnums = []
         for exposure in frames.to_dict("records"):
             log.info(f"going to cache XP spectra for expnum = {exposure['expnum']}")
             raw_path = path.full("lvm_raw", camspec=exposure["camera"], **exposure)
@@ -2229,6 +2244,7 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
                 if total_acquired != 0:
                     if total_acquired >= min_acquired:
                         log.info(f"{expnum = } has standard stars metadata and {total_acquired} were acquired, skipping")
+                        n_skipped += 1
                         continue
                 # IFU centre (fibre 975) as the run computes it: Sci guider coadd, else commanded
                 agcsci_path = path.full('lvm_agcam_coadd', mjd=exposure["mjd"], specframe=expnum, tel='sci')
@@ -2249,8 +2265,10 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
                     failed_expnums.append(expnum)
                     continue
 
-    # summarize run
-    log.info(f"cached Gaia XP metadata for {len(frames) - len(failed_expnums)} exposures, with {len(failed_expnums)} fails, {failed_expnums = }")
+    # summarize run, over all nights
+    n_cached = n_exposures - n_skipped - len(failed_expnums)
+    log.info(f"{'would cache' if dry_run else 'cached'} Gaia XP spectra for {n_cached} exposures on {len(mjds)} nights"
+             f" ({n_skipped} skipped), with {len(failed_expnums)} fails, {failed_expnums = }")
 
 
 def reduce_calib_frame(row: dict):
