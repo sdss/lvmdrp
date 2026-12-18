@@ -34,7 +34,7 @@ in order (default ``utah,gaia``):
 * ``utah``: the missing field lists and XP spectra are copied from Utah's cache over the
   SAS, as ``drp get-calibs`` copies the calibrations; only the files these nights need. A
   field list copied this way can name stars whose spectra are missing too, so this is done
-  twice. The local cache must be at the same path below ``$SAS_BASE_DIR`` as Utah's.
+  twice. The files go through a temporary directory, so the cache can be anywhere.
 * ``gaia``: the stars whose XP spectra are still missing, over all the nights checked, are
   asked for from Gaia@AIP in batches (with retries); what could not be fetched is listed in
   ``gaia_cache_fetch_failed.csv``.
@@ -58,6 +58,8 @@ import logging
 import os
 import pathlib
 import platform
+import shutil
+import tempfile
 import time
 
 import pandas as pd
@@ -538,19 +540,13 @@ def missing_files(exposures):
     return names
 
 
-def utah_cache_path(cache_dir):
-    """Whether `cache_dir` sits where Utah's cache is below the SAS root, as files are copied to
-    the same path below $SAS_BASE_DIR as at Utah."""
-    expected = pathlib.Path(os.getenv("SAS_BASE_DIR", "")) / UTAH_CACHE
-    return pathlib.Path(cache_dir).resolve() == expected.resolve()
-
-
 def transfer_error(access):
     """Why an sdss_access transfer failed, from its rsync error logs; None if it did not.
 
     sdss_access does not raise when rsync fails: it prints "Failed!" and leaves the reason in
     ``<stream>.err`` files. A file that Utah does not have also makes rsync end with an error
-    (code 23); that is not a failure here, so those lines are left out.
+    (code 23), or warn that a stream has nothing to copy; that is not a failure here, so those
+    lines are left out.
 
     Parameters
     ----------
@@ -576,6 +572,8 @@ def transfer_error(access):
                 continue
             if "link_stat" in line and "No such file or directory" in line:
                 continue
+            if "receiver has empty file list" in line:  # a stream of files Utah does not have
+                continue
             return line
     return None
 
@@ -584,8 +582,10 @@ def fetch_from_utah(names, cache_dir=None):
     """Copy cache files from Utah's Gaia cache over the SAS (as ``drp get-calibs`` does).
 
     Only the files named are asked for; a file that Utah does not have is reported, not an
-    error. The local cache must be at the same path below $SAS_BASE_DIR as Utah's
-    (``sdsswork/lvm/sandbox/calib/gaia_cache``, the default).
+    error. The files are copied into a temporary directory and then moved into the cache, so
+    the cache can be anywhere, and reached through symbolic links: rsync 3.5 refuses to write
+    through a linked directory below its destination, and sdss_access copies to the same path
+    below its SAS root as at Utah.
 
     Parameters
     ----------
@@ -604,10 +604,6 @@ def fetch_from_utah(names, cache_dir=None):
     names = [n for n in dict.fromkeys(names) if not (cache_dir / n).exists()]
     if not names:
         return [], [], None
-    if not utah_cache_path(cache_dir):
-        error = f"{cache_dir} is not $SAS_BASE_DIR/{UTAH_CACHE}"
-        log.warning(f"{error}: not copying from Utah")
-        return [], names, error
     from sdss_access import Access
 
     class NamedFilesAccess(Access):
@@ -627,26 +623,30 @@ def fetch_from_utah(names, cache_dir=None):
     cache_dir.mkdir(parents=True, exist_ok=True)
     environ = dict(os.environ)  # Access() sets the sdss tree up again, which changes $LVM_* variables
     error = None
-    try:
-        access = NamedFilesAccess()
-        access.remote()
+    copied = []
+    with tempfile.TemporaryDirectory(prefix="gaia_cache_") as staging:
+        staged = pathlib.Path(staging) / UTAH_CACHE
+        try:
+            os.environ["SAS_BASE_DIR"] = staging  # sdss_access copies to the same path below it as at Utah
+            access = NamedFilesAccess()
+            access.remote()
+            for name in names:
+                access.add_file(str(staged / name), input_type="filepath")
+            access.set_stream()
+            access.commit()
+            error = transfer_error(access)
+            if error:
+                log.warning(f"copying from Utah failed: {error}")
+        except Exception as e:
+            error = " ".join(str(e).split()) or type(e).__name__
+            log.warning(f"copying from Utah stopped: {error}")
+        finally:
+            os.environ.clear()
+            os.environ.update(environ)
         for name in names:
-            access.add_file(str(cache_dir / name), input_type="filepath")
-        access.set_stream()
-        access.commit()
-        error = transfer_error(access)
-        if error:
-            log.warning(f"copying from Utah failed: {error}")
-    except Exception as e:
-        error = " ".join(str(e).split()) or type(e).__name__
-        log.warning(f"copying from Utah stopped: {error}")
-    finally:
-        os.environ.clear()
-        os.environ.update(environ)
-    copied = [n for n in names if (cache_dir / n).is_file() and (cache_dir / n).stat().st_size > 0]
-    for n in names:
-        if n not in copied and (cache_dir / n).exists():
-            (cache_dir / n).unlink()
+            if (staged / name).is_file() and (staged / name).stat().st_size > 0:
+                shutil.move(str(staged / name), str(cache_dir / name))
+                copied.append(name)
     not_found = [n for n in names if n not in copied]
     log.info(f"copied {len(copied)} files from Utah, {len(not_found)} not there")
     return copied, not_found, error

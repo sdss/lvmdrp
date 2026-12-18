@@ -2,6 +2,9 @@
 #
 # The fetch of utils.gaiacache: what is missing, where it may come from, and in which order
 
+import os
+import shutil
+
 import pandas as pd
 import pytest
 
@@ -27,20 +30,54 @@ def test_missing_files():
                      'gaia_spec_13.csv', 'gaia_spec_13_sampling.csv']
 
 
-def test_utah_cache_path(monkeypatch, tmp_path):
-    monkeypatch.setenv('SAS_BASE_DIR', str(tmp_path))
-    assert gaiacache.utah_cache_path(tmp_path / gaiacache.UTAH_CACHE)
-    assert not gaiacache.utah_cache_path(tmp_path / 'elsewhere' / 'gaia_cache')
+def _fake_sdss_access(monkeypatch, at_utah):
+    """An sdss_access whose commit copies, from `at_utah`, the files asked for to the same path
+    below $SAS_BASE_DIR as at Utah, as the real one does."""
+    import sys
+    import types
+
+    class Access:
+        def __init__(self):
+            self.base = os.environ['SAS_BASE_DIR']
+            self.paths = []
+
+        def remote(self):
+            pass
+
+        def add_file(self, path, input_type=None):
+            self.paths.append(path)
+
+        def set_stream(self):
+            pass
+
+        def commit(self):
+            for path in self.paths:
+                source = at_utah / os.path.relpath(path, self.base)
+                if source.is_file():
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    shutil.copy(source, path)
+
+    monkeypatch.setitem(sys.modules, 'sdss_access', types.SimpleNamespace(Access=Access))
 
 
-def test_fetch_from_utah_needs_utah_path(monkeypatch, tmp_path):
-    monkeypatch.setenv('SAS_BASE_DIR', str(tmp_path))
-    cache = tmp_path / 'elsewhere'
-    cache.mkdir()
+def test_fetch_from_utah_through_a_link(monkeypatch, tmp_path):
+    # the cache is reached through a symbolic link (refused by rsync 3.5): the files go through a
+    # temporary directory; a file already here is not asked for; $SAS_BASE_DIR is restored
+    utah = tmp_path / 'utah'
+    (utah / gaiacache.UTAH_CACHE).mkdir(parents=True)
+    (utah / gaiacache.UTAH_CACHE / 'gaia_spec_12.csv').write_text('y')
+    _fake_sdss_access(monkeypatch, utah)
+    monkeypatch.setenv('SAS_BASE_DIR', str(tmp_path / 'sas'))
+    (tmp_path / 'disk' / 'gaia_cache').mkdir(parents=True)
+    (tmp_path / 'sas').mkdir()
+    (tmp_path / 'sas' / 'calib').symlink_to(tmp_path / 'disk')
+    cache = tmp_path / 'sas' / 'calib' / 'gaia_cache'
     (cache / 'gaia_spec_11.csv').write_text('x')
-    copied, not_copied, error = gaiacache.fetch_from_utah(['gaia_spec_11.csv', 'gaia_spec_12.csv'], cache_dir=cache)
-    # a file already here is not asked for; nothing is copied into a cache that is not at Utah's path
-    assert copied == [] and not_copied == ['gaia_spec_12.csv'] and 'is not $SAS_BASE_DIR' in error
+    copied, not_copied, error = gaiacache.fetch_from_utah(
+        ['gaia_spec_11.csv', 'gaia_spec_12.csv', 'gaia_spec_13.csv'], cache_dir=cache)
+    assert copied == ['gaia_spec_12.csv'] and not_copied == ['gaia_spec_13.csv'] and error is None
+    assert (tmp_path / 'disk' / 'gaia_cache' / 'gaia_spec_12.csv').read_text() == 'y'
+    assert os.environ['SAS_BASE_DIR'] == str(tmp_path / 'sas')
 
 
 # Utah is asked until it has nothing more to give (here one copy, then none), then Gaia
@@ -169,6 +206,8 @@ class _Access:
     # a file Utah does not have: not a failure
     ((0, 23), ['', 'rsync: [sender] link_stat "/sas/gaia_spec_1.csv" failed: No such file or directory (2)\n'
                    'rsync error: some files/attrs were not transferred (see previous errors) (code 23)\n'], None),
+    # a stream of files Utah does not have
+    ((0, 23), ['', 'rsync(60255): warning: receiver has empty file list: exiting\n'], None),
 ])
 def test_transfer_error(tmp_path, codes, logs, expected):
     assert gaiacache.transfer_error(_Access(codes, logs, tmp_path)) == expected

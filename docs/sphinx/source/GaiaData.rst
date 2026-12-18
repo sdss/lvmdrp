@@ -56,8 +56,8 @@ in the range that have raw data). Other options:
 - ``--gaia-cache-dir``: another cache than the default;
 - ``--table-prefix``: the start of the names of the tables written (default ``gaia_cache``).
 
-Copying from Utah needs the cache at the same path below ``$SAS_BASE_DIR`` as at Utah,
-which the default is. Field-star lists are only ever copied, never made by this command:
+The cache can be anywhere, also on another disk behind a symbolic link. Field-star lists
+are only ever copied, never made by this command:
 a list fixes which stars an exposure is calibrated with, and is made by ``drp run`` or
 by ``drp cache-sci-xp``.
 
