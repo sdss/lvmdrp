@@ -70,6 +70,51 @@ def load_guider_header(in_guider_path):
     return mfheader
 
 
+def telescope_center(telescope, guider_header, header):
+    """Returns the sky position of a telescope's IFU centre (xpmm = ypmm = 0)
+
+    The position comes from the WCS of the telescope's guider coadd when it has an
+    astrometric solution, and otherwise from the commanded position in the frame header
+    (``PO<TEL>RA``, ``PO<TEL>DE``, ``PO<TEL>PA``). For the Sci telescope the IFU centre is
+    fibre 975. The run (:func:`set_telescope_astrometry`) and ``drp cache-sci-xp`` both
+    use this function, so that the field stars are selected around the same position.
+
+    Parameters
+    ----------
+    telescope : str
+        Telescope identifier: 'Sci', 'SkyE' or 'SkyW'
+    guider_header : fits.Header or None
+        Coadded guider image header, as returned by :func:`load_guider_header`
+        (None if there is no coadd or it has no astrometric solution)
+    header : fits.Header
+        Header of the raw or reduced frame, for the commanded position
+
+    Returns
+    -------
+    tuple
+        (ra, dec, pa, source) in degrees; source is 'GDR coadd' or 'CMD position'.
+        A missing commanded position is returned as 0.0.
+    """
+    if guider_header is None:
+        label = telescope.upper()
+        ra_obs = header.get(f'PO{label}RA', 0.0) or 0.0
+        dec_obs = header.get(f'PO{label}DE', 0.0) or 0.0
+        pa_obs = header.get(f'PO{label}PA', 0.0) or 0.0
+        if -999.0 in [ra_obs, dec_obs]:
+            ra_obs, dec_obs, pa_obs = 0.0, 0.0, 0.0
+        return ra_obs, dec_obs, pa_obs, 'CMD position'
+
+    outw = wcs.WCS(guider_header)
+    CDmatrix = outw.pixel_scale_matrix
+    posangrad = -1 * np.arctan(CDmatrix[1, 0] / CDmatrix[0, 0])
+    IFUcencoords = outw.pixel_to_world(2500, 1000)
+
+    ra_obs = IFUcencoords.ra.value
+    dec_obs = IFUcencoords.dec.value
+    pa_obs = posangrad * 180 / np.pi
+    return ra_obs, dec_obs, pa_obs, 'GDR coadd'
+
+
 def set_telescope_astrometry(telescope, guider_header, img):
     """Sets observed RA, DEC, PA for a given telescope from guider coadd or commanded position
 
@@ -106,12 +151,8 @@ def set_telescope_astrometry(telescope, guider_header, img):
     fiberid = slitmap["fiberid"].data[ifucen_selection][0]
 
     label = telescope.upper()
-    if guider_header is None:
-        ra_obs = img._header.get(f'PO{label}RA'.capitalize(), 0.0) or 0.0
-        dec_obs = img._header.get(f'PO{label}DE'.capitalize(), 0.0) or 0.0
-        pa_obs = img._header.get(f'PO{label}PA'.capitalize(), 0.0) or 0.0
-        if -999.0 in [ra_obs, dec_obs]:
-            ra_obs, dec_obs, pa_obs = 0.0, 0.0, 0.0
+    ra_obs, dec_obs, pa_obs, source = telescope_center(telescope, guider_header, hdr)
+    if source == 'CMD position':
         if np.any([ra_obs, dec_obs, pa_obs]) == 0.0:
             warn(f"some astrometry keywords for telescope '{telescope}' are missing: {ra_obs = }, {dec_obs = }, {pa_obs = }")
             img.add_header_comment(f"no astromentry keywords '{telescope}': {ra_obs = }, {dec_obs = }, {pa_obs = }, using commanded")
@@ -122,15 +163,6 @@ def set_telescope_astrometry(telescope, guider_header, img):
         img.setHdrValue(f"{label}PA", pa_obs, "PA [deg]")
         img.setHdrValue(f'{label}ASRC', 'CMD position', comment=f'{telescope} source of astrometry: commanded position')
         return ra_obs, dec_obs, pa_obs
-
-    outw = wcs.WCS(guider_header)
-    CDmatrix = outw.pixel_scale_matrix
-    posangrad = -1 * np.arctan(CDmatrix[1, 0] / CDmatrix[0, 0])
-    IFUcencoords = outw.pixel_to_world(2500, 1000)
-
-    ra_obs = IFUcencoords.ra.value
-    dec_obs = IFUcencoords.dec.value
-    pa_obs = posangrad * 180 / np.pi
 
     img.setHdrValue(f"{label}RA", ra_obs, f"{telescope} center, fiberid={fiberid}, RA [deg]")
     img.setHdrValue(f"{label}DEC", dec_obs, f"{telescope} center, fiberid={fiberid}, Dec [deg]")

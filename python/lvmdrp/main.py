@@ -24,6 +24,7 @@ from lvmdrp.core.constants import (CAMERAS, SPEC_CHANNELS, get_masters_dir, set_
                                     get_lvmdrp_version)
 from lvmdrp.core.rss import RSS, lvmCFrame
 from lvmdrp.functions.astrometryMethod import add_astrometry
+from lvmdrp.core.astrometry import load_guider_header, telescope_center
 from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame,
                                           create_pixelmask, detrend_frame,
                                           subtract_straylight,
@@ -2229,9 +2230,15 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
                     if total_acquired >= min_acquired:
                         log.info(f"{expnum = } has standard stars metadata and {total_acquired} were acquired, skipping")
                         continue
-                # get exposure parameters
-                ra = header.get("POSCIRA", header.get("TESCIRA"))
-                dec = header.get("POSCIDE", header.get("TESCIDE"))
+                # IFU centre (fibre 975) as the run computes it: Sci guider coadd, else commanded
+                agcsci_path = path.full('lvm_agcam_coadd', mjd=exposure["mjd"], specframe=expnum, tel='sci')
+                guider_header = load_guider_header(agcsci_path)
+                ra, dec, _, source = telescope_center("Sci", guider_header, header)
+                if ra == 0.0 and dec == 0.0:
+                    log.error(f"no Sci position for {expnum = } (no solved guider coadd, no POSCIRA/POSCIDE), skipping")
+                    failed_expnums.append(expnum)
+                    continue
+                log.info(f"{expnum = }: field centre {ra:.5f}, {dec:.5f} from {source}")
 
             # cache corresponding gaia spectra
             if not dry_run:
