@@ -38,9 +38,9 @@ def test_fetch_from_utah_needs_utah_path(monkeypatch, tmp_path):
     cache = tmp_path / 'elsewhere'
     cache.mkdir()
     (cache / 'gaia_spec_11.csv').write_text('x')
-    copied, not_copied = gaiacache.fetch_from_utah(['gaia_spec_11.csv', 'gaia_spec_12.csv'], cache_dir=cache)
+    copied, not_copied, error = gaiacache.fetch_from_utah(['gaia_spec_11.csv', 'gaia_spec_12.csv'], cache_dir=cache)
     # a file already here is not asked for; nothing is copied into a cache that is not at Utah's path
-    assert copied == [] and not_copied == ['gaia_spec_12.csv']
+    assert copied == [] and not_copied == ['gaia_spec_12.csv'] and 'is not $SAS_BASE_DIR' in error
 
 
 # Utah is asked until it has nothing more to give (here one copy, then none), then Gaia
@@ -49,7 +49,8 @@ def test_fetch_from_utah_needs_utah_path(monkeypatch, tmp_path):
     ('gaia', ['check', 'gaia', 'check']),
     ('utah', ['check', 'utah', 'check', 'utah', 'check']),
 ])
-def test_fetch_order(monkeypatch, sources, expected):
+def test_fetch_order(monkeypatch, tmp_path, sources, expected):
+    monkeypatch.chdir(tmp_path)
     calls = []
     copies = iter([['2_ids.ecsv'], []])
 
@@ -59,7 +60,7 @@ def test_fetch_order(monkeypatch, sources, expected):
 
     def utah(names, cache_dir=None):
         calls.append('utah')
-        return next(copies), []
+        return next(copies), [], None
 
     def gaia(ids, cache_dir=None, failed_csv=None):
         calls.append('gaia')
@@ -69,10 +70,80 @@ def test_fetch_order(monkeypatch, sources, expected):
     monkeypatch.setattr(gaiacache, 'check_gaia_cache', check)
     monkeypatch.setattr(gaiacache, 'fetch_from_utah', utah)
     monkeypatch.setattr(gaiacache, 'fetch_missing', gaia)
+    monkeypatch.setattr(gaiacache, 'at_utah', lambda: False)
     gaiacache.main(['60502', '--fetch', '--sources', sources])
     assert calls == expected
+
+
+def test_at_utah_skips_utah(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    # at Utah the cache is Utah's: nothing is copied from Utah, Gaia is asked directly
+    calls = []
+    monkeypatch.setattr(gaiacache, 'check_gaia_cache', lambda *a, **k: (calls.append('check'), (_exposures(), None))[1])
+    monkeypatch.setattr(gaiacache, 'fetch_from_utah', lambda *a, **k: calls.append('utah'))
+    monkeypatch.setattr(gaiacache, 'fetch_missing', lambda ids, **k: (calls.append('gaia'), (ids, pd.DataFrame()))[1])
+    monkeypatch.setattr(gaiacache, 'at_utah', lambda: True)
+    gaiacache.check_or_fetch([60502], fetch=True, fetch_from=['utah', 'gaia'])
+    assert calls == ['check', 'gaia', 'check']
+
+
+@pytest.mark.parametrize('sas, expected', [
+    ('/uufs/chpc.utah.edu/common/home/sdss', True),
+    ('/Users/someone/sas', False),
+    ('', False),
+])
+def test_at_utah(monkeypatch, sas, expected):
+    monkeypatch.setenv('SAS_BASE_DIR', sas)
+    monkeypatch.setattr(gaiacache.pathlib.Path, 'resolve', lambda self: self)
+    assert gaiacache.at_utah() is expected
 
 
 def test_unknown_source():
     with pytest.raises(SystemExit):
         gaiacache.main(['60502', '--fetch', '--sources', 'mast'])
+
+
+# the summary: one row per source, how it did, and what is still missing
+def _fetch(monkeypatch, tmp_path, utah, gaia, after):
+    # the checks: before, after each Utah copy that brought something, and at the end
+    monkeypatch.chdir(tmp_path)
+    checks = iter([_exposures()] * (len(after) - 1) + [after[-1]])
+    monkeypatch.setattr(gaiacache, 'check_gaia_cache', lambda *a, **k: (next(checks), None))
+    monkeypatch.setattr(gaiacache, 'fetch_from_utah', utah)
+    monkeypatch.setattr(gaiacache, 'fetch_missing', gaia)
+    monkeypatch.setattr(gaiacache, 'at_utah', lambda: False)
+    gaiacache.check_or_fetch([61389, 61391], fetch=True, table_prefix='t')
+    return pd.read_csv(tmp_path / 't_fetch_summary.csv', keep_default_na=False).set_index('source')
+
+
+def test_summary_all_failed(monkeypatch, tmp_path):
+    table = _fetch(monkeypatch, tmp_path,
+                   utah=lambda names, cache_dir=None: ([], names, 'no netrc'),
+                   gaia=lambda ids, **k: ([], pd.DataFrame({'source_id': ids, 'reason': ['service: HTTP 503'] * 3})),
+                   after=[_exposures(), _exposures()])
+    assert table.loc['utah', 'status'] == 'failed' and table.loc['utah', 'detail'] == 'no netrc'
+    assert table.loc['utah', 'asked'] == '7' and table.loc['utah', 'got'] == '0'
+    assert table.loc['gaia', 'status'] == 'failed' and table.loc['gaia', 'detail'] == 'HTTP 503'
+    assert table.loc['still missing', 'status'] == 'incomplete'
+    assert table.loc['still missing', 'detail'] == '3 spectra, 1 field lists'
+    assert set(table['nights']) == {'61389-61391'} and table['host'].iloc[0]
+
+
+def test_summary_complete(monkeypatch, tmp_path):
+    done = _exposures().assign(field_list=True, std_missing='', field_missing='')
+    table = _fetch(monkeypatch, tmp_path,
+                   utah=lambda names, cache_dir=None: (['2_ids.ecsv'], names[1:], None),
+                   gaia=lambda ids, **k: (ids[:2], pd.DataFrame({'source_id': ids[2:],
+                                                                'reason': ['no XP spectrum in Gaia']})),
+                   after=[_exposures(), _exposures(), _exposures(), done])
+    assert table.loc['utah', 'status'] == 'partly' and table.loc['utah', 'got'] == '2'  # one file a pass
+    assert table.loc['gaia', 'status'] == 'partly' and table.loc['gaia', 'detail'] == '1 have no XP spectrum in Gaia'
+    assert table.loc['still missing', 'status'] == 'complete'
+
+
+@pytest.mark.parametrize('asked, got, error, expected', [
+    (0, 0, None, 'nothing to ask'), (5, 5, None, 'ok'), (5, 2, None, 'partly'), (5, 0, None, 'none'),
+    (5, 0, 'down', 'failed'), (5, 2, 'down', 'partly'),
+])
+def test_status(asked, got, error, expected):
+    assert gaiacache._status(asked, got, error) == expected

@@ -39,9 +39,17 @@ in order (default ``utah,gaia``):
   asked for from Gaia@AIP in batches (with retries); what could not be fetched is listed in
   ``gaia_cache_fetch_failed.csv``.
 
-It then checks again. Field-star lists are not created from Gaia: a list fixes which stars
-the exposure is calibrated with, and is made by ``drp cache-sci-xp`` or by the run. At Utah,
-use ``--sources gaia``.
+It then checks again, and ends with a summary, in the log and in ``gaia_cache_fetch_summary.csv``:
+one row per source (how many files or spectra were asked for and obtained; ``ok``, ``partly``,
+``none``, ``failed`` with the error, ``skipped`` or ``nothing to ask``) and one with what is
+still missing. It shows at once whether a source answered, which a run that obtains nothing
+would otherwise leave to the log.
+
+Field-star lists are not created from Gaia: a list fixes which stars the exposure is
+calibrated with, and is made by ``drp cache-sci-xp`` or by the run. At Utah
+(``$SAS_BASE_DIR`` under ``/uufs/chpc.utah.edu``) the cache is Utah's, so ``utah`` is left out.
+
+The same check and fetch are available as ``drp gaia-cache --check`` and ``drp gaia-cache --fetch``.
 """
 
 import argparse
@@ -49,6 +57,7 @@ import contextlib
 import logging
 import os
 import pathlib
+import platform
 import time
 
 import pandas as pd
@@ -552,16 +561,18 @@ def fetch_from_utah(names, cache_dir=None):
 
     Returns
     -------
-    tuple[list[str], list[str]]
-        the files now in the cache, and those Utah did not provide
+    tuple[list[str], list[str], str or None]
+        the files now in the cache, those Utah did not provide, and why the copy failed
+        (None if it ran: a file Utah does not have is not a failure)
     """
     cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else default_cache_dir()
     names = [n for n in dict.fromkeys(names) if not (cache_dir / n).exists()]
     if not names:
-        return [], []
+        return [], [], None
     if not utah_cache_path(cache_dir):
-        log.warning(f"{cache_dir} is not $SAS_BASE_DIR/{UTAH_CACHE}: not copying from Utah")
-        return [], names
+        error = f"{cache_dir} is not $SAS_BASE_DIR/{UTAH_CACHE}"
+        log.warning(f"{error}: not copying from Utah")
+        return [], names, error
     from sdss_access import Access
 
     class NamedFilesAccess(Access):
@@ -580,6 +591,7 @@ def fetch_from_utah(names, cache_dir=None):
     log.info(f"copying {len(names)} files from Utah's Gaia cache")
     cache_dir.mkdir(parents=True, exist_ok=True)
     environ = dict(os.environ)  # Access() sets the sdss tree up again, which changes $LVM_* variables
+    error = None
     try:
         access = NamedFilesAccess()
         access.remote()
@@ -588,7 +600,8 @@ def fetch_from_utah(names, cache_dir=None):
         access.set_stream()
         access.commit()
     except Exception as e:
-        log.warning(f"copying from Utah stopped: {e}")
+        error = " ".join(str(e).split()) or type(e).__name__
+        log.warning(f"copying from Utah stopped: {error}")
     finally:
         os.environ.clear()
         os.environ.update(environ)
@@ -598,7 +611,7 @@ def fetch_from_utah(names, cache_dir=None):
             (cache_dir / n).unlink()
     not_found = [n for n in names if n not in copied]
     log.info(f"copied {len(copied)} files from Utah, {len(not_found)} not there")
-    return copied, not_found
+    return copied, not_found, error
 
 
 def nights_with_data(first, last):
@@ -619,6 +632,143 @@ def nights_with_data(first, last):
                   if p.is_dir() and p.name.isdigit() and first <= int(p.name) <= last)
 
 
+def at_utah():
+    """Whether this runs at Utah, where the SAS root is the one the "utah" source copies from."""
+    sas = os.getenv("SAS_BASE_DIR", "")
+    return bool(sas) and str(pathlib.Path(sas).resolve()).startswith("/uufs/chpc.utah.edu/")
+
+
+def _status(asked, got, error):
+    """One word for how a source did: ok, partly, none (it had none of them), failed, or
+    nothing to ask."""
+    if asked == 0:
+        return "nothing to ask"
+    if error and got == 0:
+        return "failed"
+    if got == asked:
+        return "ok"
+    return "partly" if got else "none"
+
+
+def still_missing(exposures):
+    """The XP spectra and field lists the exposures still lack: (spectra, field lists)."""
+    lists = 0
+    if exposures is not None and "field_list" in exposures:
+        lists = int((exposures["field_list"].eq(False) & exposures["note"].fillna("").eq("")).sum())
+    return (len(missing_ids(exposures)) if exposures is not None else 0), lists
+
+
+def report_fetch(rows, mjds, summary_csv=None):
+    """Log one line per source tried, and the result; write them to `summary_csv` if given.
+
+    Parameters
+    ----------
+    rows : list[dict]
+        one per source (``source``, ``asked``, ``got``, ``status``, ``detail``), the last one the
+        result (``source`` 'still missing')
+    mjds : list[int]
+        the nights, recorded in the CSV
+    summary_csv : str, optional
+        the CSV file, with the date, time, host and nights added to each row
+    """
+    log.info("fetch summary:")
+    for r in rows:
+        if r["source"] == "still missing":
+            log.info(f"  still missing: {r['detail']}")
+        else:
+            counts = "" if r["asked"] == "" else f"asked {r['asked']}, got {r['got']}: "
+            text = f"  {r['source']}: {counts}{r['status'].upper() if r['status'] == 'failed' else r['status']}"
+            log.info(text + (f" - {r['detail']}" if r["detail"] else ""))
+    if summary_csv:
+        table = pd.DataFrame(rows, columns=["source", "asked", "got", "status", "detail"])
+        nights = f"{min(mjds)}-{max(mjds)}" if len(mjds) > 1 else " ".join(str(m) for m in mjds)
+        table.insert(0, "nights", nights)
+        table.insert(0, "host", platform.node())
+        table.insert(0, "time", time.strftime("%Y-%m-%d %H:%M:%S %Z"))
+        table.to_csv(summary_csv, index=False)
+        log.info(f"wrote {summary_csv}")
+
+
+def check_or_fetch(mjds, fetch=False, fetch_from=("utah", "gaia"), cache_dir=None, table_prefix="gaia_cache"):
+    """Check the Gaia cache for the nights given and, with `fetch`, fill the gaps.
+
+    Parameters
+    ----------
+    mjds : list[int]
+        the nights
+    fetch : bool, optional
+        fetch what is missing, then check again; by default only check
+    fetch_from : sequence of str, optional
+        where to fetch from, in this order: "utah" (field lists and spectra from Utah's cache)
+        and "gaia" (spectra from Gaia@AIP); at Utah "utah" is left out
+    cache_dir : str, optional
+        the Gaia cache, by default :func:`default_cache_dir`
+    table_prefix : str, optional
+        prefix of the CSV tables written in the current directory
+
+    Returns
+    -------
+    tuple(pandas.DataFrame, pandas.DataFrame)
+        the exposure and night tables of the last check
+    """
+    if not fetch:
+        return check_gaia_cache(mjds, cache_dir=cache_dir, exposures_csv=f"{table_prefix}_exposures.csv",
+                                nights_csv=f"{table_prefix}_nights.csv")
+
+    fetch_from = list(fetch_from)
+    unknown = set(fetch_from) - {"utah", "gaia"}
+    if unknown:
+        raise ValueError(f"unknown source {', '.join(sorted(unknown))}: use utah, gaia")
+    rows = []
+    if "utah" in fetch_from and at_utah():
+        log.info("at Utah: the cache here is Utah's, so nothing is copied from Utah")
+        fetch_from.remove("utah")
+        rows.append({"source": "utah", "asked": "", "got": "", "status": "skipped", "detail": "at Utah"})
+    elif "utah" not in fetch_from:
+        rows.append({"source": "utah", "asked": "", "got": "", "status": "skipped", "detail": "not asked"})
+
+    exposures, _ = check_gaia_cache(mjds, cache_dir=cache_dir, exposures_csv=f"{table_prefix}_exposures_before.csv",
+                                    nights_csv=f"{table_prefix}_nights_before.csv")
+    if "utah" in fetch_from:
+        # a field list copied from Utah names stars whose spectra may be missing too: a second pass
+        asked, got, error = set(), 0, None
+        for _ in range(2):
+            names = missing_files(exposures)
+            if not names:
+                break
+            copied, _, error = fetch_from_utah(names, cache_dir=cache_dir)
+            asked |= set(names)
+            got += len(copied)
+            if not copied:
+                break
+            exposures, _ = check_gaia_cache(mjds, cache_dir=cache_dir)
+        status = _status(len(asked), got, error)
+        detail = error or ("files Utah does not have" if status in ("partly", "none") else "")
+        rows.append({"source": "utah", "asked": len(asked), "got": got, "status": status, "detail": detail})
+
+    ids = missing_ids(exposures)
+    if "gaia" in fetch_from:
+        fetched, failed = fetch_missing(ids, cache_dir=cache_dir, failed_csv=f"{table_prefix}_fetch_failed.csv") \
+            if ids else ([], pd.DataFrame(columns=["source_id", "reason"]))
+        service = failed[failed["reason"].str.startswith("service:")]["reason"] if len(failed) else pd.Series(dtype=str)
+        error = service.iloc[0][len("service: "):] if len(service) else None
+        status = _status(len(ids), len(fetched), error)
+        no_xp = int(failed["reason"].eq("no XP spectrum in Gaia").sum()) if len(failed) else 0
+        detail = error or (f"{no_xp} have no XP spectrum in Gaia" if no_xp else "")
+        rows.append({"source": "gaia", "asked": len(ids), "got": len(fetched), "status": status, "detail": detail})
+    else:
+        rows.append({"source": "gaia", "asked": "", "got": "", "status": "skipped", "detail": "not asked"})
+
+    result = check_gaia_cache(mjds, cache_dir=cache_dir, exposures_csv=f"{table_prefix}_exposures.csv",
+                              nights_csv=f"{table_prefix}_nights.csv")
+    spectra, lists = still_missing(result[0])
+    rows.append({"source": "still missing", "asked": "", "got": "",
+                 "status": "complete" if not (spectra or lists) else "incomplete",
+                 "detail": f"{spectra} spectra, {lists} field lists"})
+    report_fetch(rows, mjds, summary_csv=f"{table_prefix}_fetch_summary.csv")
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Check the Gaia cache against what each night's flux calibration needs")
     parser.add_argument("mjds", help="one MJD, or a range FIRST-LAST (nights with raw data only)")
@@ -629,7 +779,7 @@ def main(argv=None):
                         help="fetch what is missing (see --sources), then check again")
     parser.add_argument("--sources", default="utah,gaia",
                         help="with --fetch, where to fetch from, in this order: utah (field lists and spectra "
-                             "from Utah's cache), gaia (spectra from Gaia@AIP); at Utah use --sources gaia")
+                             "from Utah's cache; left out at Utah), gaia (spectra from Gaia@AIP)")
     args = parser.parse_args(argv)
 
     if "-" in args.mjds:
@@ -638,32 +788,11 @@ def main(argv=None):
     else:
         mjds = [int(args.mjds)]
 
-    if not args.fetch:
-        check_gaia_cache(mjds, cache_dir=args.cache_dir,
-                         exposures_csv=f"{args.out}_exposures.csv", nights_csv=f"{args.out}_nights.csv")
-        return
-
     sources = [v.strip() for v in args.sources.split(",") if v.strip()]
-    unknown = set(sources) - {"utah", "gaia"}
-    if unknown:
-        parser.error(f"unknown --sources {', '.join(sorted(unknown))}: use utah, gaia")
-    exposures, _ = check_gaia_cache(mjds, cache_dir=args.cache_dir, exposures_csv=f"{args.out}_exposures_before.csv",
-                                    nights_csv=f"{args.out}_nights_before.csv")
-    if "utah" in sources:
-        # a field list copied from Utah names stars whose spectra may be missing too: a second pass
-        for _ in range(2):
-            names = missing_files(exposures)
-            if not names:
-                break
-            copied, _ = fetch_from_utah(names, cache_dir=args.cache_dir)
-            if not copied:
-                break
-            exposures, _ = check_gaia_cache(mjds, cache_dir=args.cache_dir)
-    ids = missing_ids(exposures)
-    if ids and "gaia" in sources:
-        fetch_missing(ids, cache_dir=args.cache_dir, failed_csv=f"{args.out}_fetch_failed.csv")
-    check_gaia_cache(mjds, cache_dir=args.cache_dir,
-                     exposures_csv=f"{args.out}_exposures.csv", nights_csv=f"{args.out}_nights.csv")
+    try:
+        check_or_fetch(mjds, fetch=args.fetch, fetch_from=sources, cache_dir=args.cache_dir, table_prefix=args.out)
+    except ValueError as e:
+        parser.error(str(e))
 
 
 if __name__ == "__main__":
