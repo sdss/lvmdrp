@@ -115,6 +115,23 @@ def weighted_biweight_scale(data, weights, c=9.0):
     return np.sqrt(n) * np.sqrt(num) / np.abs(den) if den != 0 else 0.0
 
 
+def _gaia_status(error):
+    """Header value (GAIA_MOD, GAIA_STD, GAIA_SCI) for a method whose Gaia data could not be retrieved."""
+    return f"unavailable ({error.service})" if error.service else "unavailable"
+
+
+def _require_gaia(header, method):
+    """Stop if the Gaia data that `method` needs could not be retrieved (header GAIA_<method>).
+
+    A Gaia outage must not change the calibration of an exposure: if the method applied (first or
+    as a fallback) lacks its Gaia data, the exposure stops, to be reduced again later.
+    """
+    status = str(header.get(f"GAIA_{method}", "ok"))
+    if status.startswith("unavailable"):
+        raise fluxcal.GaiaUnavailable(f"{method} flux calibration needs Gaia data that could not be retrieved "
+                                      f"(GAIA_{method} = '{status}'); reduce this exposure again later")
+
+
 def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plots: bool = False):
     """applies flux calibration to spectrograph-combined data
 
@@ -198,6 +215,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
 
     # if instructed, use standard stars
     if method == 'STD':
+        _require_gaia(fframe._header, 'STD')
         log.info("calculating sensitivity using STD standard stars")
 
         sens_arr = fframe._fluxcal_std.to_pandas().values[:, :-2]
@@ -216,6 +234,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             method = "SCI"
 
     if method == 'MOD':
+        _require_gaia(fframe._header, 'MOD')
         log.info("calculating sensitivity using model stellar spectra")
 
         sens_arr = fframe._fluxcal_mod.to_pandas().values[:, :-2]
@@ -278,6 +297,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
 
     # fall back to science ifu field stars if above failed or if instructed to use this method
     if method == 'SCI':
+        _require_gaia(fframe._header, 'SCI')
         log.info("calculating sensitivity using SCI field stars")
 
         sens_arr = fframe._fluxcal_sci.to_pandas().values[:, :-2]
@@ -293,12 +313,14 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
 
     # final check on sensitivities
     if method == "STD" and np.nanmean(fframe._fluxcal_std["mean"]) > 1e-12:
+        _require_gaia(fframe._header, 'SCI')
         method = "SCI"
         sens_arr = fframe._fluxcal_sci.to_pandas().values[:, :-2]
         sens_ave = fframe._fluxcal_sci["mean"].value
         log.warning("standard calibration has average sensitivity > 1e-12, falling back to science field calibration")
         rss.add_header_comment("standard calibration has average sensitivity > 1e-12, falling back to science field calibration")
     if method == "SCI" and np.nanmean(fframe._fluxcal_sci["mean"]) > 1e-12:
+        _require_gaia(fframe._header, 'STD')
         method = "STD"
         sens_arr = fframe._fluxcal_std.to_pandas().values[:, :-2]
         sens_ave = fframe._fluxcal_std["mean"].value
@@ -968,8 +990,24 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
 
     # download or load from cache Gaia stellar parameters
     stellar_params = fluxcal.get_stellar_params(source_ids=gaia_ids)
-    # load Gaia BP-RP spectrum from cache, or download from webapp
-    wave_xp, spectra_xp = fluxcal.get_xp_spectra_from_ids(source_ids=gaia_ids, cache_dir=GAIA_CACHE_DIR)
+    # load Gaia BP-RP spectrum from cache, or download from webapp; if Gaia does not answer,
+    # write empty MOD tables and say so in the headers (apply_fluxcal stops if MOD is then needed)
+    try:
+        wave_xp, spectra_xp = fluxcal.get_xp_spectra_from_ids(source_ids=gaia_ids, cache_dir=GAIA_CACHE_DIR)
+    except fluxcal.GaiaUnavailable as e:
+        log.warning(f"model (MOD) sensitivity not measured: {e}")
+        for path in in_rss:
+            rss = RSS.from_file(path)
+            label = rss._header['CCD']
+            colnames = [f"{std_fib[:-3]}SEN" for std_fib in rss._header["STD*FIB"]] or [f"STD{i}SEN" for i in range(1, 16)]
+            res_mod = Table(np.full(rss._wave.size, np.nan, dtype=list(zip(colnames, ["f8"] * len(colnames)))))
+            rss.setHdrValue("GAIA_MOD", _gaia_status(e), "Gaia data for MOD: ok or unavailable")
+            rss.setHdrValue("GAIAPAR", stellar_params.attrs.get("source", "table"), "source of the standards' Gaia parameters")
+            rss.setHdrValue(f"MODSENM{label}", -999.9, f"Mean model sensitivity in {label.lower()}")
+            rss.setHdrValue(f"MODSENR{label}", -999.9, f"Mean model sensitivity rms in {label.lower()}")
+            rss.set_fluxcal(fluxcal=res_mod, source='mod')
+            rss.writeFitsData(path)
+        return
 
     # Stitch wavelength arrays in brz together
     wave_b = np.round(w[0],1)
@@ -1263,6 +1301,8 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
         # load input RSS
         log.info(f"loading input RSS file '{os.path.basename(in_rss[n_chan])}'")
         rss = RSS.from_file(in_rss[n_chan])
+        rss.setHdrValue("GAIA_MOD", "ok", "Gaia data for MOD: ok or unavailable")
+        rss.setHdrValue("GAIAPAR", stellar_params.attrs.get("source", "table"), "source of the standards' Gaia parameters")
 
         # define dummy sensitivity array in (ergs/s/cm^2/A) / (e-/s/A) for standard star fibers
         colnames = [f"{std_fib[:-3]}SEN" for std_fib in rss._header["STD*FIB"]]
@@ -2071,7 +2111,20 @@ def fluxcal_standard_stars(in_rss, plot=True, GAIA_CACHE_DIR=None):
         frame1.set_xticklabels([])
 
     # standard fibers sensitivity curves
-    rss, res_std = standard_sensitivity(stds, rss, GAIA_CACHE_DIR, ext, res_std, plot=plot)
+    try:
+        rss, res_std = standard_sensitivity(stds, rss, GAIA_CACHE_DIR, ext, res_std, plot=plot)
+    except fluxcal.GaiaUnavailable as e:
+        # no standard-star sensitivities; apply_fluxcal stops if STD is then needed
+        log.warning(f"standard-star (STD) sensitivity not measured: {e}")
+        if plot:
+            plt.close(fig1)
+        rss.setHdrValue("GAIA_STD", _gaia_status(e), "Gaia data for STD: ok or unavailable")
+        rss.setHdrValue(f"STDSENM{label}", -999.9, f"mean stdstar sensitivity in {channel}")
+        rss.setHdrValue(f"STDSENR{label}", -999.9, f"mean stdstar sensitivity rms in {channel}")
+        rss.set_fluxcal(fluxcal=res_std, source='std')
+        rss.writeFitsData(in_rss)
+        return res_std, mean_std, rms_std, rss
+    rss.setHdrValue("GAIA_STD", "ok", "Gaia data for STD: ok or unavailable")
     res_std_pd = res_std.to_pandas().values
 
     rms_std = biweight_scale(res_std_pd, axis=1, ignore_nan=True)
@@ -2147,7 +2200,21 @@ def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15):
         frame1.set_xticklabels([])
 
     # science fibers with Gaia stars sensitivity curves
-    rss, res_sci = science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=NSCI_MAX, plot=plot)
+    try:
+        rss, res_sci = science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=NSCI_MAX, plot=plot)
+    except fluxcal.GaiaUnavailable as e:
+        # no field-star sensitivities; apply_fluxcal stops if SCI is then needed
+        log.warning(f"field-star (SCI) sensitivity not measured: {e}")
+        if plot:
+            plt.close(fig1)
+        label = rss._header['CCD']
+        rss.setHdrValue("GAIA_SCI", _gaia_status(e), "Gaia data for SCI: ok or unavailable")
+        rss.setHdrValue(f"SCISENM{label}", -999.9, f"mean scistar sensitivity in {label.lower()}")
+        rss.setHdrValue(f"SCISENR{label}", -999.9, f"mean scistar sensitivity rms in {label.lower()}")
+        rss.set_fluxcal(fluxcal=res_sci, source='sci')
+        rss.writeFitsData(in_rss)
+        return res_sci, mean_sci, rms_sci, rss
+    rss.setHdrValue("GAIA_SCI", "ok", "Gaia data for SCI: ok or unavailable")
     rms_sci = biweight_scale(res_sci.to_pandas().values, axis=1, ignore_nan=True)
     mean_sci = biweight_location(res_sci.to_pandas().values, axis=1, ignore_nan=True)
 
