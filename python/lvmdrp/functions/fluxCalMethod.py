@@ -25,6 +25,7 @@ from plotly.subplots import make_subplots
 import plotly.graph_objects as go
 
 from astropy import units as u
+from astropy.coordinates import SkyCoord
 from astropy.stats import biweight_location, biweight_scale
 from astropy.table import Table
 from astropy.io import fits
@@ -1847,6 +1848,23 @@ def standard_sensitivity(stds, rss, GAIA_CACHE_DIR, ext, res, plot=False, width=
     return rss, res
 
 
+def star_fiber_distance(ra, dec, fiber_ra, fiber_dec):
+    """Angular distance on the sky between a star and each fiber centre.
+
+    Args:
+        ra (float): right ascension of the star, in degrees.
+        dec (float): declination of the star, in degrees.
+        fiber_ra (array-like): right ascensions of the fiber centres, in degrees.
+        fiber_dec (array-like): declinations of the fiber centres, in degrees.
+
+    Returns:
+        numpy.ndarray: the distances, in degrees.
+    """
+    star = SkyCoord(ra, dec, unit='deg')
+    fibers = SkyCoord(np.asarray(fiber_ra, dtype=float), np.asarray(fiber_dec, dtype=float), unit='deg')
+    return star.separation(fibers).deg
+
+
 def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel=(32.0/2)/3600.0, width=3, plot=False):
     '''
     Scale the (assumed known) average sensitivity function of LVMi using GAIA XP spectra of
@@ -1901,7 +1919,7 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
     fibs = np.zeros(len(calibrated_spectra)) - 1
     for i in range(len(calibrated_spectra)):
         data = r.loc[i]
-        d = np.sqrt((data['ra']-scifibs['ra'])**2 + (data['dec']-scifibs['dec'])**2) # in degrees
+        d = star_fiber_distance(data['ra'], data['dec'], scifibs['ra'], scifibs['dec'])  # in degrees
         fib = np.where(d<r_spaxel)[0] # there can only be zero or one fiber with a distance cut smaller than a fiber diameter
         if fib.size > 0:
             fibs[i] = fib[0]
@@ -1909,7 +1927,7 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
     # locate the science ifu fibers the stars are in
     for i in range(len(calibrated_spectra)):
         data = r.loc[i]
-        d = np.sqrt((data['ra']-scifibs['ra'])**2 + (data['dec']-scifibs['dec'])**2) # in degrees
+        d = star_fiber_distance(data['ra'], data['dec'], scifibs['ra'], scifibs['dec'])  # in degrees
         fib = np.where(d<r_spaxel)[0] # there can only be zero or one fiber with a distance cut smaller than a fiber diameter
         if fib.size > 0:
             # skip if the there are multiple stars in this fiber
