@@ -30,7 +30,7 @@ These are set automatically based on the SDSS tree configuration.
      - Sandbox directory: ``$SAS_BASE_DIR/sdsswork/lvm/sandbox``
    * - ``LVM_GAIA_CACHE_DIR``
      - (Optional) Gaia cache for flux calibration; default
-       ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``
+       ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache`` (see :ref:`gaia-data`)
 
 Input Data Structure
 --------------------

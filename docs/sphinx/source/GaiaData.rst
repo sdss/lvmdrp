@@ -1,0 +1,84 @@
+.. _gaia-data:
+
+Gaia Data for Flux Calibration
+==============================
+
+Flux calibration uses Gaia DR3 stars as references:
+
+- **Standard stars**, observed with the spec telescope during each exposure. Their Gaia XP
+  spectra are the reference for the ``STD`` method, and, with their Gaia stellar
+  parameters (:math:`T_\mathrm{eff}`, :math:`\log g`, [M/H]), select the stellar models
+  used by the ``MOD`` method.
+- **Field stars** in the science IFU: the brightest Gaia stars with XP spectra in the
+  field, up to 15. Their XP spectra are the reference for the ``SCI`` method. The stars
+  chosen for an exposure are kept in a list, ``<expnum>_ids.ecsv``.
+
+Normally nothing needs to be done: ``drp run`` retrieves what an exposure needs from the
+Gaia archives as it reduces it (the field-star list and stellar parameters from the ESA
+Gaia archive, the XP spectra from Gaia@AIP), and stores it in the Gaia cache, where later
+reductions find it. The cache is ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``,
+or ``$LVM_GAIA_CACHE_DIR`` if it is set, whichever calibration directory is used;
+``envcheck`` shows where it is.
+
+Retrieving the Gaia Data in Advance
+-----------------------------------
+
+The Gaia archives are not always available. ``drp run`` tries each query three times; if
+the data are still missing for the flux-calibration method that is applied, the exposure
+stops with a message saying so, and has to be reduced again later. To avoid this, the
+Gaia data can be retrieved before reducing.
+
+The Gaia cache at Utah holds the Gaia data of the exposures reduced there, and copying
+from it is quicker and more reliable than asking the Gaia archives. First download the
+raw data of the nights (the command reads the raw headers to find the exposures and their
+standard stars), then check what is missing:
+
+.. code-block:: bash
+
+    drp gaia-cache --check --mjd 60255
+
+This changes nothing. It writes two tables in the current directory,
+``gaia_cache_exposures.csv`` (one row per good science exposure: its standard stars and
+field stars, how many of their spectra are missing, and whether its field-star list is
+there) and ``gaia_cache_nights.csv`` (one row per night). To retrieve what is missing:
+
+.. code-block:: bash
+
+    drp gaia-cache --fetch --mjd 60255
+
+This copies the missing files from the cache at Utah, as ``drp get-calibs`` copies the
+calibrations (only the files these nights need), then asks Gaia@AIP for the spectra
+still missing, and checks again. Nights are given as with the other ``drp`` commands:
+``--mjd 60255``, ``--mjd-list 60255,60256`` or ``--mjd-range 60255-60260`` (the nights
+in the range that have raw data). Other options:
+
+- ``--skip-utah``: with ``--fetch``, ask Gaia only, without copying from Utah;
+- ``--gaia-cache-dir``: another cache than the default;
+- ``--table-prefix``: the start of the names of the tables written (default ``gaia_cache``).
+
+Copying from Utah needs the cache at the same path below ``$SAS_BASE_DIR`` as at Utah,
+which the default is. Field-star lists are only ever copied, never made by this command:
+a list fixes which stars an exposure is calibrated with, and is made by ``drp run`` or
+by ``drp cache-sci-xp``.
+
+Each ``--fetch`` ends with a summary, in the log and in ``gaia_cache_fetch_summary.csv``:
+one row for Utah and one for Gaia, with how many files or spectra were asked for and
+obtained and a status (``ok``, ``partly``, ``none``, ``failed`` with the error,
+``skipped`` or ``nothing to ask``), and a last row with what is still missing. Stars
+that could not be fetched from Gaia are listed, with the reason, in
+``gaia_cache_fetch_failed.csv``. A star that Gaia has no XP spectrum for is left out of
+the calibration; it is not an error.
+
+At Utah the cache is the one other machines copy from, so ``--fetch`` asks Gaia
+directly. ``drp cache-std-xp`` and ``drp cache-sci-xp`` also retrieve Gaia data in
+advance, from the Gaia archives only; ``drp cache-sci-xp`` makes the field-star lists of
+new exposures.
+
+What the Headers Record
+-----------------------
+
+The headers of the reduced frames record what Gaia data were available: ``GAIA_MOD``,
+``GAIA_STD`` and ``GAIA_SCI`` are ``ok``, or ``unavailable`` with the archive that did
+not answer, for each flux-calibration method, and ``GAIAPAR`` says where the parameters
+of the standard stars came from. Data missing for a method that is not applied change
+nothing in the result.
