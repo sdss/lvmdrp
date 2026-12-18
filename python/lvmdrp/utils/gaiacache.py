@@ -545,6 +545,41 @@ def utah_cache_path(cache_dir):
     return pathlib.Path(cache_dir).resolve() == expected.resolve()
 
 
+def transfer_error(access):
+    """Why an sdss_access transfer failed, from its rsync error logs; None if it did not.
+
+    sdss_access does not raise when rsync fails: it prints "Failed!" and leaves the reason in
+    ``<stream>.err`` files. A file that Utah does not have also makes rsync end with an error
+    (code 23); that is not a failure here, so those lines are left out.
+
+    Parameters
+    ----------
+    access : sdss_access.Access
+        the access object, after ``commit()``
+
+    Returns
+    -------
+    str or None
+        the first rsync error line, or None
+    """
+    stream = getattr(access, "stream", None)
+    codes = getattr(getattr(stream, "cli", None), "returncode", None)
+    if not codes or not any(codes):
+        return None
+    for streamlet in getattr(stream, "streamlet", None) or []:
+        err = pathlib.Path(f"{streamlet.get('path', '')}.err")
+        if not err.is_file():
+            continue
+        for line in err.read_text(errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("***") or line.startswith("rsync error: some files"):
+                continue
+            if "link_stat" in line and "No such file or directory" in line:
+                continue
+            return line
+    return None
+
+
 def fetch_from_utah(names, cache_dir=None):
     """Copy cache files from Utah's Gaia cache over the SAS (as ``drp get-calibs`` does).
 
@@ -599,6 +634,9 @@ def fetch_from_utah(names, cache_dir=None):
             access.add_file(str(cache_dir / name), input_type="filepath")
         access.set_stream()
         access.commit()
+        error = transfer_error(access)
+        if error:
+            log.warning(f"copying from Utah failed: {error}")
     except Exception as e:
         error = " ".join(str(e).split()) or type(e).__name__
         log.warning(f"copying from Utah stopped: {error}")

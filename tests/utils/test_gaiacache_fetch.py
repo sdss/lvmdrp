@@ -147,3 +147,28 @@ def test_summary_complete(monkeypatch, tmp_path):
 ])
 def test_status(asked, got, error, expected):
     assert gaiacache._status(asked, got, error) == expected
+
+
+# sdss_access does not raise when rsync fails: the reason is read from its error logs
+class _Access:
+    def __init__(self, codes, logs, tmp_path):
+        streamlets = []
+        for i, text in enumerate(logs):
+            path = tmp_path / f'sdss_access_{i:02d}'
+            (tmp_path / f'sdss_access_{i:02d}.err').write_text(text)
+            streamlets.append({'path': str(path)})
+        self.stream = type('S', (), {'cli': type('C', (), {'returncode': codes})(), 'streamlet': streamlets})()
+
+
+@pytest.mark.parametrize('codes, logs, expected', [
+    ((0, 0), ['', ''], None),
+    ((23, 23), ['rsync: [generator] recv_generator: mkdir "/x/gaia_cache" failed: Too many levels of symbolic '
+                'links (40)\n*** Skipping any contents from this failed directory ***\nrsync error: some '
+                'files/attrs were not transferred (see previous errors) (code 23)\n', ''],
+     'rsync: [generator] recv_generator: mkdir "/x/gaia_cache" failed: Too many levels of symbolic links (40)'),
+    # a file Utah does not have: not a failure
+    ((0, 23), ['', 'rsync: [sender] link_stat "/sas/gaia_spec_1.csv" failed: No such file or directory (2)\n'
+                   'rsync error: some files/attrs were not transferred (see previous errors) (code 23)\n'], None),
+])
+def test_transfer_error(tmp_path, codes, logs, expected):
+    assert gaiacache.transfer_error(_Access(codes, logs, tmp_path)) == expected
