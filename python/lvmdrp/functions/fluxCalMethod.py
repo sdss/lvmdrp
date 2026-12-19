@@ -34,6 +34,7 @@ from lmfit import minimize, Parameters
 from lvmdrp.core.rss import RSS, loadRSS, lvmFFrame
 from lvmdrp.core.spectrum1d import Spectrum1D
 import lvmdrp.core.fluxcal as fluxcal
+from lvmdrp.core import extinction
 from lvmdrp.core.sky import get_sky_mask_uves, get_z_continuum_mask
 from lvmdrp import log
 
@@ -332,12 +333,12 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         fig.tight_layout()
         save_fig(fig, product_path=out_fframe, to_display=display_plots, figure_path="qa", label="fluxcal")
 
-    # flux-calibrate and extinction correct data
+    # flux-calibrate and extinction correct data, each row at the airmass of its own telescope
     # Note that we assume a constant extinction curve here!
     log.info(f"Extinction correcting science and sky spectra, curve {os.getenv('LVMCORE_DIR')+'/etc/lco_extinction.txt'}")
-    txt = np.genfromtxt(os.getenv("LVMCORE_DIR") + "/etc/lco_extinction.txt")
-    lext, ext = txt[:, 0], txt[:, 1]
-    ext = np.interp(fframe._wave, lext, ext)
+    ext = extinction.extinction_curve(fframe._wave)
+    standards = extinction.standard_airmasses(fframe._header, slitmap)
+    secz = extinction.row_airmasses(fframe._header, slitmap, standards=standards)
 
     # define exposure time factors
     exptimes = np.zeros(len(slitmap))
@@ -366,14 +367,26 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
         fframe.setHdrValue("BUNIT", "electron / (Angstrom s)", "physical units of the array values")
     else:
-        log.info("flux-calibrating data science and sky spectra")
-        fframe._data *= sens_ave_sci * 10 ** (0.4 * ext * (sci_secz)) / exptimes[:, None]
-        fframe._error *= sens_ave_sci * 10 ** (0.4 * ext * (sci_secz)) / exptimes[:, None]
+        log.info("flux-calibrating data science and sky spectra, each row at the airmass of its own telescope "
+                 f"(Sci {sci_secz:.3f}; all rows: {', '.join(f'{a:.3f}' for a in np.unique(secz))})")
+        factor = sens_ave_sci[None, :] * 10 ** (0.4 * ext[None, :] * secz[:, None]) / exptimes[:, None]
+        if method == 'MOD':
+            # the telluric transmission of each row's own airmass instead of the Science one
+            transmissions = extinction.telluric_transmissions(fframe._wave, lsf_median, fframe._header, secz,
+                                                             telluric_corrector=telluric_corrector)
+            for airmass, transmission in transmissions.items():
+                if airmass != sci_secz:
+                    factor[secz == airmass] *= telluric_trans_sci / transmission
+        # each row and its sky get the same factor, so that the sky stays in the units of its row
+        fframe._data *= factor
+        fframe._error *= factor
         if fframe._sky is not None:
-            # TODO: NEED TO UNDERSTAND: what sensetivity curve and airmass (secz) should be used for sky frame
-            fframe._sky *= sens_ave_sci * 10 ** (0.4 * ext * (sci_secz)) / exptimes[:, None]
+            fframe._sky *= factor
         if fframe._sky_error is not None:
-            fframe._sky_error *= sens_ave_sci * 10 ** (0.4 * ext * (sci_secz)) / exptimes[:, None]
+            fframe._sky_error *= factor
+        for slot, airmass in standards.items():
+            fframe.setHdrValue(f"STD{slot}AM", round(airmass, 5), f"airmass of standard STD{slot} at STD{slot}T0")
+        fframe.setHdrValue(extinction.CONVENTION_KEY, extinction.CONVENTION_ROW, extinction.CONVENTION_COMMENT)
         fframe.setHdrValue("BUNIT", "erg / (Angstrom s cm2)", "physical units of the array values")
 
     log.info(f"writing output file in {os.path.basename(out_fframe)}")
