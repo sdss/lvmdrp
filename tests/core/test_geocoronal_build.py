@@ -190,3 +190,10 @@ def test_build_from_measurements(tmp_path):
                     output_name='geo.fits', calib_dir=str(tmp_path / 'calib'))
     assert path == str(tmp_path / 'calib' / 'geocoronal' / 'geo.fits')
     assert len(fits.getdata(path, 'HALFNIGHTS')) == 26
+
+
+def test_wham_fields_in_package():
+    fields = gb.read_wham_fields(gb.wham_fields_path())
+    assert len(fields) == 14
+    assert {'name', 'ra[deg]', 'dec[deg]'} <= set(fields.colnames)
+    assert all(n.startswith('WHAM_') for n in fields['name'])

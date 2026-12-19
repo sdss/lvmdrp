@@ -322,7 +322,7 @@ A table is built from the CFrames of one DRP version with
 
 It measures Hα in the sky-fiber spectra of every 900 s exposure whose SkyE or SkyW
 telescope points within 1° of one of the darkest WHAM fields
-(``$LVMCORE_DIR/etc/darkest_WHAM_list.csv``), fits ``h0``, ``n`` and ``alpha`` for all
+(``python/lvmdrp/etc/darkest_WHAM_list.csv``, or another list with ``--wham-fields``), fits ``h0``, ``n`` and ``alpha`` for all
 nights and ``r0`` and ``rbg`` for each half-night with at least six measurements, and
 writes the table into ``geocoronal/`` of the calibration directory. An existing table of
 the same name is moved to ``<name>.old.fits``. By default the nights are 60177 to 61229,

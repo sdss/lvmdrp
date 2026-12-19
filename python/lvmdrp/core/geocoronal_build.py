@@ -585,8 +585,9 @@ def read_measurements(path: str) -> Table:
 
 
 def wham_fields_path() -> str:
-    """The list of dark WHAM fields in lvmcore (``etc/darkest_WHAM_list.csv``)."""
-    return os.path.join(os.getenv('LVMCORE_DIR', ''), 'etc', 'darkest_WHAM_list.csv')
+    """The list of dark WHAM fields of the measurements, ``etc/darkest_WHAM_list.csv`` in lvmdrp."""
+    from lvmdrp.core.constants import CONFIG_PATH
+    return os.path.join(CONFIG_PATH, 'darkest_WHAM_list.csv')
 
 
 def build(drpver: str, first_mjd: int = FIRST_MJD, last_mjd: int = LAST_MJD,
@@ -602,7 +603,7 @@ def build(drpver: str, first_mjd: int = FIRST_MJD, last_mjd: int = LAST_MJD,
         drpall_file: the drpall file; by default that of `drpver` (FITS, else HDF5).
         measurements_file: measurements made before (a measurement file written by this
             function, or a table): refit them instead of measuring the CFrames.
-        fields_file: the dark WHAM fields; by default the list in lvmcore.
+        fields_file: the dark WHAM fields; by default the list in lvmdrp (:func:`wham_fields_path`).
         output_name: the table's file name; by default
             ``lvm-geocoronal-drp<drpver>-<YYMMDD>.fits``.
         calib_dir: the calibration directory; by default the one in use.

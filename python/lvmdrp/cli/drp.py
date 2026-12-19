@@ -1911,7 +1911,7 @@ def geocoronal_cli():
 @click.option('--measurements', 'measurements_file', type=str, default=None,
               help='refit measurements made before (a measurement file or a table) instead of measuring')
 @click.option('--wham-fields', 'fields_file', type=str, default=None,
-              help='the dark WHAM fields; default: $LVMCORE_DIR/etc/darkest_WHAM_list.csv')
+              help="the dark WHAM fields; default: lvmdrp's etc/darkest_WHAM_list.csv")
 @click.option('--output-name', type=str, default=None,
               help='file name of the table; default: lvm-geocoronal-drp<DRPVER>-<YYMMDD>.fits')
 @click.option('--calib-dir', type=str, default=None,
