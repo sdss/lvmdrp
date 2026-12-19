@@ -45,8 +45,7 @@ FIELD_RADIUS = 1.0                    # deg, sky telescope to WHAM field
 SKY_TELESCOPES = {'skye': 'SkyE', 'skyw': 'SkyW'}
 
 # line fit
-FIBER_DIAMETER = 35.3                 # arcsec
-FIBER_AREA = np.pi * (FIBER_DIAMETER / 2) ** 2
+FIBER_AREA = geocoronal.FIBER_AREA    # arcsec2
 LINE_WINDOW = (6559.0, 6566.0)
 LINE_CENTER, LINE_SIGMA = 6562.79, 0.65
 CONTINUUM_WINDOW = (6530.0, 6600.0)

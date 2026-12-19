@@ -274,8 +274,10 @@ Geocoronal Hα Estimate
 
 The geocoronal Hα that each telescope's spectrum contains, from a model of its
 dependence on the height of the Earth's shadow ``h`` and the airmass ``X``:
-``f = X^alpha (r0 (1 + h/h0)^-n + rbg)``. The values are in Rayleigh
-(1 R = 5.661e-18 erg/s/cm²/arcsec² at Hα), in the convention of the spectra:
+``f = X^alpha (r0 (1 + h/h0)^-n + rbg)``. The values are in Rayleigh. As Hα line flux
+in one fiber (35.3″ across, 978.7 arcsec²), the units of the spectra, 1 R is
+5.540e-15 erg/s/cm², as the header comments give it; as surface brightness it is
+5.661e-18 erg/s/cm²/arcsec². The values are in the convention of the spectra:
 corrected for extinction at the telescope's own airmass, as if the emission were
 celestial. ``<t>`` is ``sci``, ``skye`` or ``skyw`` and ``<T>`` the same in capitals.
 
