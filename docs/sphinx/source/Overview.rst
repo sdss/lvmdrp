@@ -73,20 +73,39 @@ The 2D reduction stage (:func:`~lvmdrp.main.reduce_2d`) processes the raw CCD im
   ``SKYWRA``/``SKYWDEC`` keywords (plus ``ALT``/airmass via
   :func:`~lvmdrp.core.astrometry.set_altaz_params`) that the rest of the DRP
   and the drpall summary file rely on (see :doc:`SummaryFile`). These are
-  derived one of two ways, recorded in the ``<TEL>ASRC`` keyword
+  derived in one of three ways, recorded in the ``<TEL>ASRC`` keyword
   (``SCIASRC``/``SKYEASRC``/``SKYWASRC``):
 
   - ``'GDR coadd'`` — fit independently from that telescope's own guide
     camera coadd WCS solution (used whenever the coadd has ``SOLVED=True``).
-  - ``'CMD position'`` — a fallback that copies the *commanded* pointing
-    straight from the raw header (``POSCIRA``/``POSKYERA``/``POSKYWRA``,
-    etc.) when no guider astrometric solution is available. This path does
-    not independently verify telescope identity — if the commanded
-    coordinates for SkyE/SkyW were already swapped upstream (e.g. by the
-    telescope-control/scheduling system, before the file reaches lvmdrp),
-    this fallback will silently propagate that swap into ``SKYERA``/``SKYWRA``
-    and everything derived from them. Checking ``<TEL>ASRC`` for an affected
-    exposure shows which path was used.
+  - ``'TES position'`` — for SkyE and SkyW only, when there is no guider
+    solution: the position the telescope reported (``TESKYERA``/``TESKYEDE``,
+    ``TESKYWRA``/``TESKYWDE``), with the position angle from the commanded
+    value.
+  - ``'CMD position'`` — the *commanded* pointing from the raw header
+    (``POSCIRA``/``POSKYERA``/``POSKYWRA``, etc.), when there is no guider
+    solution (and, for SkyE/SkyW, no reported position). The commanded
+    position is what the telescope was told to point at, so it can be wrong
+    if the telescope did not move there.
+
+- Each telescope's positions carry comments in the same words: *commanded*
+  for ``PO<TEL>RA``/``PO<TEL>DE``/``PO<TEL>PA`` (for Sci the tile centre plus
+  the dither offset, for SkyE/SkyW the position of the sky field),
+  *reported* for ``TE<TEL>RA``/``TE<TEL>DE``, and *adopted* for
+  ``<TEL>RA``/``<TEL>DEC``/``<TEL>PA``/``<TEL>ASRC``. The commanded cards are
+  written at the telescope without a comment and are easily mistaken for a
+  measured position; the DRP gives them and the reported cards their
+  comments and leaves their values unchanged.
+
+- The sky fields are then named from the positions the sky telescopes
+  observed (:func:`~lvmdrp.core.astrometry.name_sky_fields`): with a guider
+  or reported position, ``SKYENAME``/``SKYWNAME`` become the name of the sky
+  field nearest that position, within 0.25°, from the list of sky fields in
+  lvmcore (``etc/sky_fields.txt``). The names in the raw header are kept in
+  ``SKYECNAM``/``SKYWCNAM``, and ``SKYENCHK``/``SKYWNCHK`` record the outcome:
+  ``confirmed`` (the same name), ``corrected`` (another name), ``unmatched``
+  (no field within 0.25°; the name is kept), or ``unchecked`` (commanded
+  position, or no field list; the name is kept). The card is always written.
 
 **Stray Light Subtraction** (:func:`~lvmdrp.functions.imageMethod.subtract_straylight`):
 
