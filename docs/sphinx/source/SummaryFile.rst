@@ -314,6 +314,23 @@ Table files are named ``lvm-geocoronal-drp<version>-<YYMMDD>.fits``: the reducti
 the measurements come from, and the date the table was built.
 Without a table the cards are not written and the columns are empty.
 
+A table is built from the CFrames of one DRP version with
+
+.. code-block:: console
+
+   drp geocoronal build --drpver <version> --calib-dir <calibration directory> --jobs 16
+
+It measures Hα in the sky-fiber spectra of every 900 s exposure whose SkyE or SkyW
+telescope points within 1° of one of the darkest WHAM fields
+(``$LVMCORE_DIR/etc/darkest_WHAM_list.csv``), fits ``h0``, ``n`` and ``alpha`` for all
+nights and ``r0`` and ``rbg`` for each half-night with at least six measurements, and
+writes the table into ``geocoronal/`` of the calibration directory. An existing table of
+the same name is moved to ``<name>.old.fits``. By default the nights are 60177 to 61229,
+the last night before the storm of July 2026; nights after the table's last night get
+the global model. The measurements are also written to the current directory;
+``--measurements <file>`` refits them, or the ``MEASUREMENTS`` extension of a table,
+without measuring again. ``drp geocoronal build --help`` lists the options.
+
 All ``HIERARCH SKY *`` values are themselves computed and written into the
 ``lvmSFrame`` header earlier in the pipeline by
 :func:`~lvmdrp.core.sky.sky_pars_header`, which is the ultimate source if

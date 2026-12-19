@@ -1896,5 +1896,48 @@ def gaia_cache(mjd, mjd_list, mjd_range, check, fetch, skip_utah, gaia_cache_dir
                              table_prefix=table_prefix)
 
 
+@click.group('geocoronal', short_help='Build the geocoronal table')
+def geocoronal_cli():
+    pass
+
+
+@geocoronal_cli.command('build', short_help='Build a geocoronal table from the CFrames of a DRP version')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose CFrames are measured')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=61229, show_default=True,
+              help='last night (SJD); the default is the last night before the storm of July 2026')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file; default: that of --drpver')
+@click.option('--measurements', 'measurements_file', type=str, default=None,
+              help='refit measurements made before (a measurement file or a table) instead of measuring')
+@click.option('--wham-fields', 'fields_file', type=str, default=None,
+              help='the dark WHAM fields; default: $LVMCORE_DIR/etc/darkest_WHAM_list.csv')
+@click.option('--output-name', type=str, default=None,
+              help='file name of the table; default: lvm-geocoronal-drp<DRPVER>-<YYMMDD>.fits')
+@click.option('--calib-dir', type=str, default=None,
+              help='calibration directory to write into; default: the one in use')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True,
+              help='processes for the measurements')
+def geocoronal_build(drpver, first_mjd, last_mjd, drpall_file, measurements_file, fields_file, output_name,
+                     calib_dir, n_jobs):
+    """Measure the geocoronal Hα at the dark WHAM fields in the CFrames of a DRP version, fit the model,
+    and write the table into the calibration directory (geocoronal/<name>).
+
+    The measurements are written to the current directory, so that a table can be refitted with
+    --measurements without measuring again. An existing table of the same name is moved to
+    <name>.old.fits.
+    """
+    from lvmdrp.core.geocoronal_build import build
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    build(drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+          measurements_file=measurements_file, fields_file=fields_file, output_name=output_name,
+          calib_dir=calib_dir, n_jobs=n_jobs)
+
+
+cli.add_command(geocoronal_cli)
+
+
 if __name__ == "__main__":
     cli()
