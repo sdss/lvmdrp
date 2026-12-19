@@ -117,16 +117,6 @@ plotMethod
    :undoc-members:
    :show-inheritance:
 
-.. _api-runMethod:
-
-runMethod
-^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.runMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-commandMethod:
 
 commandMethod
@@ -303,32 +293,12 @@ constants
    :undoc-members:
    :show-inheritance:
 
-.. _api-data_model:
-
-data_model
-^^^^^^^^^^
-
-.. automodule:: lvmdrp.core.data_model
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-dataproducts:
 
 dataproducts
 ^^^^^^^^^^^^
 
 .. automodule:: lvmdrp.core.dataproducts
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. _api-exceptions:
-
-exceptions
-^^^^^^^^^^
-
-.. automodule:: lvmdrp.core.exceptions
    :members:
    :undoc-members:
    :show-inheritance:
@@ -558,16 +528,6 @@ timer
 
 External
 --------
-
-.. _api-ancillary_func:
-
-ancillary_func
-^^^^^^^^^^^^^^
-
-.. automodule:: lvmdrp.external.ancillary_func
-   :members:
-   :undoc-members:
-   :show-inheritance:
 
 .. _api-astrolib:
 

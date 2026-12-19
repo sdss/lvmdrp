@@ -12,7 +12,7 @@ import os
 import matplotlib.pyplot as plt
 import numpy as np
 import bottleneck as bn
-from astropy.visualization import AsinhStretch, ImageNormalize, PercentileInterval, simple_norm
+from astropy.visualization import simple_norm
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 from matplotlib.gridspec import GridSpec
 import warnings
@@ -133,91 +133,6 @@ def plot_image_shift(ax, image, column_shift, xpos=None, inset_pos=(0.0,1.0-0.32
         axi.set_ylabel("Y (pixel)", fontsize=10)
         axis.append(axi)
     return axis
-
-
-def plot_image(
-    image, ax, title=None, use_mask=True, labels=True, colorbar=True, extension="data"
-):
-    """plots the given image, optionally specifying the extension of the same
-
-    Parameters
-    ----------
-    image : lvmdrp.core.image.Image
-        image from which to make a plot
-    ax : plt.Axes
-        _description_
-    title : str, optional
-        title of the axes, by default None
-    use_mask : bool, optional
-        whether to use masked arrays or not, by default True
-    labels : bool, optional
-        whether to display axes labels or not, by default True
-    colorbar : bool, optional
-        whether to show colorbar or not, by default True
-    extension : str, optional
-        image extension to plot, by default "data"
-
-    Returns
-    -------
-    plt.Axes
-        matplotlib axes containing the image
-
-    Raises
-    ------
-    ValueError
-        if the `extension` is not valid
-    """
-    if extension not in ["data", "error", "mask"]:
-        raise ValueError(
-            f"invalid value for {extension = }. Choices are: 'data', 'error' and 'mask'"
-        )
-
-    # pick the extension image to plot
-    if extension == "data":
-        data = image._data
-    elif extension == "error" and image._error is not None:
-        data = image._error
-    elif extension == "mask" and image._mask is not None:
-        data = image._mask
-    else:
-        ax.set_visible("off")
-        return
-
-    # mask data if requested
-    if use_mask and extension != "mask" and image._mask is not None:
-        data[image._mask] = np.nan
-
-    # plot image
-    im = ax.imshow(
-        data,
-        origin="lower",
-        cmap="binary_r",
-        norm=ImageNormalize(
-            data, interval=PercentileInterval(95), stretch=AsinhStretch()
-        )
-        if extension != "mask"
-        else None,
-        interpolation="none",
-        aspect="auto",
-    )
-
-    # add colorbar and labels if requested
-    fig = ax.get_figure()
-    if labels:
-        ax.set_xlabel("X (pixel)")
-        ax.set_ylabel("Y (pixel)")
-    if colorbar and extension != "mask":
-        axins = inset_axes(ax, width="50%", height="3%", loc="upper center")
-        axins.xaxis.set_ticks_position("bottom")
-        axins.tick_params(colors="tab:red", labelsize="small")
-        cb = fig.colorbar(im, cax=axins, orientation="horizontal")
-        if labels:
-            unit = image._header["BUNIT"]
-            cb.set_label(f"counts ({unit})", size="small", color="tab:red")
-    if title is not None:
-        ax.set_title(title, loc="left")
-
-    return ax
 
 
 def plot_strips(

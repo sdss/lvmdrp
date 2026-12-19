@@ -370,8 +370,13 @@ def _prepare_arc(arc, cont_niter, cont_thresh, cont_box_range):
     return arc
 
 
-def _combine_arc_lines(flux, cent, fwhm, masked):
+def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     """Combines arc line measurements from several exposures
+
+    A fiber keeps a line only if it was measured in at least ``min_fraction`` of the arcs able to
+    measure that line, that is, the largest number of arcs measuring it in any fiber (all arcs when
+    all lamps are on, fewer for arcs with single lamps). A line measured in only one or a few arcs
+    is dropped from that fiber, so that a single wrong measurement cannot pull the fit.
 
     Line centroids of each exposure are first aligned per fiber to the median
     centroids across exposures, to remove relative shifts along the dispersion
@@ -385,6 +390,9 @@ def _combine_arc_lines(flux, cent, fwhm, masked):
         Line fluxes, centroids and FWHMs with shape (narcs, nfibers, nlines)
     masked : numpy.ndarray
         Boolean mask of lines with shape (narcs, nfibers, nlines)
+    min_fraction : float, optional
+        Smallest fraction of the arcs able to measure a line in which a fiber must have measured it
+        for the line to be kept in that fiber, by default 0.5
 
     Returns
     -------
@@ -395,6 +403,16 @@ def _combine_arc_lines(flux, cent, fwhm, masked):
     offsets : numpy.ndarray
         Centroid offsets (in pixels) of each exposure and fiber with shape (narcs, nfibers)
     """
+    # drop the lines a fiber measured in fewer than min_fraction of the arcs able to measure them
+    measured = ~masked & numpy.isfinite(cent)
+    count = measured.sum(axis=0)
+    needed = numpy.maximum(numpy.ceil(min_fraction * count.max(axis=0)), 1)
+    rare = (count > 0) & (count < needed[None, :])
+    if rare.any():
+        log.info(f"dropping {rare.sum()} of {(count > 0).sum()} fiber lines, measured in fewer than {min_fraction:.0%} "
+                 f"of the arcs able to measure them")
+    masked = masked | rare[None, :, :]
+
     flux = numpy.where(masked, numpy.nan, flux)
     cent = numpy.where(masked, numpy.nan, cent)
     fwhm = numpy.where(masked, numpy.nan, fwhm)
@@ -1686,37 +1704,6 @@ def match_resolution(in_rss, out_rss, target_fwhm=None, min_fwhm=0.1, plot_fiber
         save_fig(fig, to_display=display_plots, product_path=out_rss, figure_path="qa", label="match_res")
 
     return new_rss
-
-
-def splitFibers_drp(in_rss, splitted_out, contains):
-    """
-    Subtracts a (sky) spectrum, which was stored as a FITS file, from the whole RSS.
-    The error will be propagated if the spectrum AND the RSS contain error information.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file including a position table as an extension
-    splitted_out : string
-        Comma-separated list of output RSS FITS files
-    contains : string
-        Comma-Separated list of fiber "types" included in the respective output
-        RSS file. Available fiber types are OBJ, SKY and CAL, corresponding to
-        target fibers, dedicated sky fibers and calibration fibers,
-        respectively. If more than one type of fibers should be contained in
-        one of the splitted RSS, they need to be ";" separated.
-
-    Examples
-    ----------------
-    user:> lvmdrp rss splitFibers RSS_IN.fits RSS_OBJ.fits,RSS_SKY.fits SKY,OBJ
-    user:> lvmdrp rss splitFibers RSS_IN.fits RSS_OBJ_SKY.fits,RSS_CAL.fits SKY;OBJ,SKY
-    """
-    contains = contains.split(",")
-    splitted_out = splitted_out.split(",")
-    rss = RSS.from_file(in_rss)
-    splitted_rss = rss.splitFiberType(contains)
-    for i in range(len(splitted_rss)):
-        splitted_rss[i].writeFitsData(splitted_out[i])
 
 
 # TODO: for twilight fiber flats, normalize the individual flats before combining to

@@ -1836,5 +1836,51 @@ def cache_sci_xp(mjd, mjd_list, mjd_range, min_acquired, ignore_cache, dry_run):
     cache_sci_xp_spectra(mjds=mjd or mjd_list or mjd_range, min_acquired=min_acquired, ignore_cache=ignore_cache, dry_run=dry_run)
 
 
+@cli.command('gaia-cache', short_help='Check the Gaia cache for the nights given, or fetch what is missing')
+@click.option('-m', '--mjd', type=int, help='an MJD')
+@click.option('-l', '--mjd-list', type=IntListType(), help='a list of MJDs, comma-separated')
+@click.option('-r', '--mjd-range', type=str, help="a range of MJDs, as 'MJD1-MJD2' (nights with raw data only)")
+@click.option('--check', is_flag=True, default=False, help='report what is missing; change nothing')
+@click.option('--fetch', is_flag=True, default=False,
+              help="fetch what is missing, from Utah's cache first, then from Gaia@AIP; then check again")
+@click.option('--skip-utah', is_flag=True, default=False,
+              help="with --fetch, ask Gaia only, without copying from Utah's cache (for testing; at Utah the "
+                   'cache is Utah\'s and this is automatic)')
+@click.option('--gaia-cache-dir', type=str, default=None,
+              help='the Gaia cache; default: $LVM_GAIA_CACHE_DIR, else $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache')
+@click.option('--table-prefix', type=str, default='gaia_cache', show_default=True,
+              help='prefix of the CSV tables written in the current directory')
+def gaia_cache(mjd, mjd_list, mjd_range, check, fetch, skip_utah, gaia_cache_dir, table_prefix):
+    """Check the Gaia cache against what the flux calibration of each night needs, or fetch what is missing.
+
+    For each good science exposure of the nights given, --check lists the XP spectra of its standard
+    stars and its field-star list (with the spectra of the stars on it) that the cache lacks, and writes
+    one table per exposure and one per night. --fetch then copies the missing files from Utah's cache and
+    asks Gaia for the spectra still missing, and checks again. Field-star lists are never made here: they
+    come from Utah's cache, drp cache-sci-xp or the run.
+    """
+    from lvmdrp.utils import gaiacache
+
+    if check == fetch:
+        raise click.UsageError('give one of --check or --fetch')
+    if sum(v is not None and v != [] for v in (mjd, mjd_list, mjd_range)) != 1:
+        raise click.UsageError('give one of --mjd, --mjd-list or --mjd-range')
+    if mjd is not None:
+        mjds = [mjd]
+    elif mjd_list:
+        mjds = list(mjd_list)
+    else:
+        try:
+            first, last = (int(v) for v in mjd_range.split('-'))
+        except ValueError:
+            raise click.BadParameter(f"{mjd_range} is not 'MJD1-MJD2'", param_hint='--mjd-range')
+        mjds = gaiacache.nights_with_data(first, last)
+    if skip_utah and not fetch:
+        raise click.UsageError('--skip-utah goes with --fetch')
+    sources = ['gaia'] if skip_utah else ['utah', 'gaia']
+    gaiacache.check_or_fetch(mjds, fetch=fetch, fetch_from=sources, cache_dir=gaia_cache_dir,
+                             table_prefix=table_prefix)
+
+
 if __name__ == "__main__":
     cli()

@@ -101,6 +101,22 @@ def set_masters_dir(calib_dir):
     return calib_dir
 
 
+def get_gaia_cache_dir():
+    """Returns the Gaia cache: the XP spectra and field-star lists used by flux calibration.
+
+    The cache does not depend on the calibration set: it is $LVM_GAIA_CACHE_DIR when that is
+    set, and otherwise $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache, whichever
+    calibration directory a run uses.
+
+    Returns:
+        The path of the cache directory.
+    """
+    cache_dir = os.getenv("LVM_GAIA_CACHE_DIR")
+    if cache_dir:
+        return os.path.abspath(os.path.expanduser(cache_dir))
+    return os.path.join(os.getenv("SAS_BASE_DIR", ""), "sdsswork", "lvm", "sandbox", "calib", "gaia_cache")
+
+
 def configured_calib_dir(config=None):
     """Returns the calibration directory named by ``calib_dir`` in lvmdrp.yaml, or None.
 

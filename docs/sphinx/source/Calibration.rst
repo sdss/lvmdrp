@@ -180,7 +180,11 @@ to ensure adequate line coverage across the full wavelength range.
    pre-defined line list (pixel–wavelength map stored in ``lvmcore``).
 3. For each fiber, Gaussian profiles are fitted to the arc lines. This yields
    the line centroid (in wavelength, for the wavelength solution) and the line
-   FWHM (in Angstroms, for the LSF).
+   FWHM (in Angstroms, for the LSF). The measurements of all arcs are combined
+   per fiber and line by the median, after the shifts between the arcs are
+   removed. A fiber keeps a line only if it was measured in at least half of the
+   arcs able to measure that line (the most arcs measuring it in any fiber), so
+   that a line found in only one or a few arcs cannot pull the fit.
 4. A polynomial (default degree 5 in dispersion) is fitted per fiber to
    map CCD pixel position to wavelength. Polynomial coefficients are stored in
    a :class:`~lvmdrp.core.tracemask.TraceMask` object.
@@ -717,6 +721,12 @@ There are three ways to choose it. The first that applies is used:
    selects them.
 
 3. ``$LVM_MASTER_DIR``, if neither of the above is given.
+
+The Gaia cache (the XP spectra and field-star lists used by flux calibration) is
+not part of the calibration directory: every run reads
+``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``, or ``$LVM_GAIA_CACHE_DIR``
+if it is set, whichever calibration directory it uses. How to fill it is described in
+:ref:`gaia-data`.
 
 A directory named in ``lvmdrp.yaml`` that does not exist stops the command with
 an error, rather than falling back to ``$LVM_MASTER_DIR``, which would reduce the
