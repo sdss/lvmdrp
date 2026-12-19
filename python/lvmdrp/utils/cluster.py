@@ -159,6 +159,21 @@ def regenerate_metadata(mjds: list) -> None:
         get_frames_metadata(mjd=int(mjd), overwrite=True)
 
 
+def _epoch_nights(mjd: int, epochs: dict, max_nights: int, warn: bool = True) -> dict:
+    """Nights of one epoch per calibration type, as the build selects them: a type with more than
+    `max_nights` nights (a mistyped range) is left out (``run_calseq.MAX_EPOCH_NIGHTS``)"""
+    from lvmdrp.qa.calibrations import epoch_nights
+    kept = {}
+    for flavor, flavor_nights in epoch_nights(int(mjd), epochs or {}).items():
+        if len(flavor_nights) > max_nights:
+            if warn:
+                log.warning(f"epoch {mjd}: {flavor} has {len(flavor_nights)} nights in the epochs file, "
+                            f"more than {max_nights}; their metadata are not regenerated")
+            continue
+        kept[flavor] = flavor_nights
+    return kept
+
+
 def calibration_nights(mjds: list, epochs: dict = None, max_nights: int = None) -> list:
     """Returns the sorted nights a long-term build of each epoch reads, from the epochs file
 
@@ -167,17 +182,45 @@ def calibration_nights(mjds: list, epochs: dict = None, max_nights: int = None) 
     selection does (``run_calseq.MAX_EPOCH_NIGHTS``).
     """
     from lvmdrp.functions.run_calseq import MAX_EPOCH_NIGHTS
-    from lvmdrp.qa.calibrations import epoch_nights
     max_nights = MAX_EPOCH_NIGHTS if max_nights is None else max_nights
     nights = set()
     for mjd in mjds:
-        for flavor, flavor_nights in epoch_nights(int(mjd), epochs or {}).items():
-            if len(flavor_nights) > max_nights:
-                log.warning(f"epoch {mjd}: {flavor} has {len(flavor_nights)} nights in the epochs file, "
-                            f"more than {max_nights}; their metadata are not regenerated")
-                continue
+        for flavor_nights in _epoch_nights(mjd, epochs, max_nights).values():
             nights.update(flavor_nights)
     return sorted(nights)
+
+
+def shared_nights(mjds: list, epochs: dict = None, max_nights: int = None) -> dict:
+    """Nights that more than one epoch of a run reads, from the epochs file (sdss/lvmdrp#303)
+
+    Two epochs that read the same night preprocess the same frames: run at the same time they write
+    the same files, and the first to finish deletes files the other still needs (its ancillary
+    files). Types are selected as in :func:`calibration_nights`.
+
+    Returns
+    -------
+    dict[tuple[int, ...], list[int]]
+        {epochs, sorted: the nights they share, sorted}; empty if no night is shared
+    """
+    from lvmdrp.functions.run_calseq import MAX_EPOCH_NIGHTS
+    max_nights = MAX_EPOCH_NIGHTS if max_nights is None else max_nights
+    readers = {}
+    for mjd in mjds:
+        for flavor_nights in _epoch_nights(mjd, epochs, max_nights, warn=False).values():
+            for night in flavor_nights:
+                readers.setdefault(night, set()).add(int(mjd))
+    shared = {}
+    for night, by in sorted(readers.items()):
+        if len(by) > 1:
+            shared.setdefault(tuple(sorted(by)), []).append(night)
+    return shared
+
+
+def warn_shared_nights(shared: dict) -> None:
+    """Logs a warning for each group of epochs of a run that read the same nights (see :func:`shared_nights`)"""
+    for by, nights in shared.items():
+        log.warning(f"epochs {', '.join(map(str, by))} read the same nights {nights}: run the later one only "
+                    "after the earlier has finished, in a later batch (or run this batch with --local --np 1)")
 
 
 def slurm_available() -> bool:
@@ -535,6 +578,7 @@ def run_cluster_cals(mjds: list = None, from_epochs: bool = True, nodes: int = 2
     builds, the metadata of every night the epochs read (:func:`calibration_nights`, from `epochs`)
     are regenerated first, one night at a time, so that jobs reading the same night don't all
     build its metadata at once (sdss/lvmdrp#235).
+    Epochs of the run that read the same nights are reported first, as a warning (:func:`shared_nights`).
 
     Returns
     -------
@@ -551,6 +595,8 @@ def run_cluster_cals(mjds: list = None, from_epochs: bool = True, nodes: int = 2
     mode = (f"locally, {np} at a time" if local
             else f"through Slurm ({alloc}, at most {max_running} at a time, {walltime} and {mem} each)")
     nights = calibration_nights(mjds, epochs=epochs) if routine == 'long-term' and metadata else []
+    shared = shared_nights(mjds, epochs=epochs) if routine == 'long-term' else {}
+    warn_shared_nights(shared)
 
     if dry_run:
         log.info(f"would run {len(jobs)} calibration jobs {mode}:")

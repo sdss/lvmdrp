@@ -347,6 +347,31 @@ def test_calibration_nights():
     assert cluster.calibration_nights([60100]) == [60100]
 
 
+def test_shared_nights():
+    # 60150 shares its bias nights with 60100; 60200's mistyped range is left out, as in the build
+    epochs = {**EPOCHS_FILE, **{60150: {'flavors': {'bias': '60101-60102', 'trace': '60150', 'wave': '60150',
+                                                    'twilight': '60150'}},
+                                 60250: {'flavors': {'bias': '60201', 'trace': '60250', 'wave': '60250',
+                                                    'twilight': '60250'}}}}
+    assert cluster.shared_nights([60100, 60150, 60200, 60250], epochs=epochs) == {(60100, 60150): [60101, 60102],
+                                                                                 (60200, 60250): [60201]}
+    # only epochs of the run count
+    assert cluster.shared_nights([60100, 60200], epochs=epochs) == {}
+    assert cluster.shared_nights([60100]) == {}
+
+
+def test_run_cluster_cals_warns_of_shared_nights(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(cluster.log, 'warning', warnings.append)
+    epochs = {**EPOCHS_FILE, **{60150: {'flavors': {'bias': '60102', 'trace': '60150', 'wave': '60150',
+                                                    'twilight': '60150'}}}}
+    assert cluster.run_cluster_cals([60100, 60150], local=True, dry_run=True, epochs=epochs) == 0
+    assert any('epochs 60100, 60150 read the same nights [60102]' in w for w in warnings)
+    warnings.clear()
+    cluster.run_cluster_cals([60100, 60150], local=True, dry_run=True, routine='nightly', epochs=epochs)
+    assert not any('same nights' in w for w in warnings)
+
+
 def test_run_cluster_cals_regenerates_metadata(tmp_path, monkeypatch):
     calls = {}
     monkeypatch.setattr(cluster, 'regenerate_metadata', lambda mjds: calls.setdefault('metadata', mjds))
