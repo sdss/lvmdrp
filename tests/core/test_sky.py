@@ -51,7 +51,11 @@ def test_select_sky_fibers(rss):
     assert sci_data.shape == (2, 6000)
 
 
-def test_sky_pars_header(make_framefits):
+def test_sky_pars_header(make_framefits, monkeypatch):
+    from lvmdrp.core import geocoronal
+
+    # without a geocoronal table, whatever the calibration directory holds (its cards: test_geocoronal)
+    monkeypatch.setattr(geocoronal, 'configured_table', lambda: None)
 
     #create mock data and header for test
     sframe = make_framefits(tileid=1054755, mjd=60297, expnum=9532)
