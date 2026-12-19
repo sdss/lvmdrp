@@ -48,6 +48,9 @@ def sas(tmp_path, monkeypatch):
     (base / 'sdsswork' / 'lvm' / 'sandbox').mkdir(parents=True)
     monkeypatch.setenv('SAS_BASE_DIR', str(base))
     monkeypatch.setenv('LVM_MASTER_DIR', str(base / 'sdsswork' / 'lvm' / 'sandbox' / 'calib'))
+    # no geocoronal table unless a test names one
+    import lvmdrp
+    monkeypatch.setitem(lvmdrp.config, 'geocoronal_table', None)
     return base
 
 
@@ -189,3 +192,19 @@ def test_cli_sky_model_skipped_or_absent(sas, monkeypatch):
     res = _run(monkeypatch, fake, ['--calib-dir', str(target)])
     assert res.exit_code == 0, res.output
     assert fake.files == [str(target / 'sky_models' / 'v9' / cd.SKY_CHECKSUMS)]
+
+
+def test_cli_downloads_the_geocoronal_table(sas, monkeypatch):
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    monkeypatch.setitem(lvmdrp.config, 'geocoronal_table', 'geo-v1.fits')
+    path = str(target / 'geocoronal' / 'geo-v1.fits')
+    fake = FakeAccess(serve={path: 'table'})
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
+    assert res.exit_code == 0, res.output
+    assert fake.files == [path]
+    assert (target / 'geocoronal' / 'geo-v1.fits').read_text() == 'table'
+    # not at Utah: a warning, no failure
+    fake = FakeAccess()
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target / 'other'), '--skip-sky-model'])
+    assert res.exit_code == 0, res.output

@@ -269,6 +269,51 @@ Sun / Moon Geometry
      - ``HIERARCH SKY SUN_ALT``
      - Altitude above horizon [deg]
 
+Geocoronal Hα Estimate
+~~~~~~~~~~~~~~~~~~~~~~
+
+The geocoronal Hα that each telescope's spectrum contains, from a model of its
+dependence on the height of the Earth's shadow ``h`` and the airmass ``X``:
+``f = X^alpha (r0 (1 + h/h0)^-n + rbg)``. The values are in Rayleigh
+(1 R = 5.661e-18 erg/s/cm²/arcsec² at Hα), in the convention of the spectra:
+corrected for extinction at the telescope's own airmass, as if the emission were
+celestial. ``<t>`` is ``sci``, ``skye`` or ``skyw`` and ``<T>`` the same in capitals.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 35 40
+
+   * - ``drpall`` column
+     - Header keyword
+     - Notes
+   * - ``<t>_geo_best``
+     - ``HIERARCH SKY <T>_GEO_BEST``
+     - Best estimate [R]
+   * - ``<t>_geo_flag``
+     - ``HIERARCH SKY <T>_GEO_FLAG``
+     - 3 = from the half-night's own measurements; 2 = from nearby nights;
+       1 = global model; 0 = no estimate (no valid shadow height or airmass)
+   * - ``<t>_geo_err``
+     - ``HIERARCH SKY <T>_GEO_ERR``
+     - Typical error of the best estimate for its flag [R]
+   * - ``<t>_geo_glob``
+     - ``HIERARCH SKY <T>_GEO_GLOB``
+     - Global model, for comparison [R]
+   * - ``geo_model``
+     - ``HIERARCH SKY GEO_MODEL``
+     - Name of the model
+   * - ``geo_table``
+     - ``HIERARCH SKY GEO_TABLE``
+     - The table of model constants and half-night values used
+
+The constants of the model and the values of each half-night (split at 04:30 UTC)
+come from a table in the calibration directory, ``geocoronal/<name>``, where
+``<name>`` is ``geocoronal_table`` in ``lvmdrp.yaml``; ``drp get-calibs`` downloads
+it. An exposure outside the nights of the table gets the global model (flag 1).
+Table files are named ``lvm-geocoronal-drp<version>-<YYMMDD>.fits``: the reductions
+the measurements come from, and the date the table was built.
+Without a table the cards are not written and the columns are empty.
+
 All ``HIERARCH SKY *`` values are themselves computed and written into the
 ``lvmSFrame`` header earlier in the pipeline by
 :func:`~lvmdrp.core.sky.sky_pars_header`, which is the ultimate source if

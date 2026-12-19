@@ -333,6 +333,16 @@ fluxcal
    :undoc-members:
    :show-inheritance:
 
+.. _api-geocoronal:
+
+geocoronal
+^^^^^^^^^^
+
+.. automodule:: lvmdrp.core.geocoronal
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 .. _api-header:
 
 header

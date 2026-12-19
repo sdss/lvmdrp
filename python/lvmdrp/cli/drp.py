@@ -21,6 +21,7 @@ from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
 from lvmdrp.functions.skyMethod import configureSkyModel_drp, SKY_METHODS
+from lvmdrp.core.geocoronal import table_name as geocoronal_table_name
 from lvmdrp.utils.metadata import get_frames_metadata, get_master_metadata
 from lvmdrp.utils.cluster import run_cluster, run_cluster_cals
 
@@ -1685,7 +1686,8 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     pattern (b*). The pixel masks and flats (pixelmasks/) and the stellar models (stellar_models/)
     are always included, and so is the sky-model version the reductions use (sky_model_version in
     lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
-    which are then checked against it. --skip-sky-model leaves the sky model out.
+    which are then checked against it. --skip-sky-model leaves the sky model out. The geocoronal table the
+    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1721,6 +1723,18 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     version = None if skip_sky_model else cd.sky_model_version()
     if version:
         _get_sky_model(cd, target, version)
+
+    geo_table = geocoronal_table_name()
+    if geo_table:
+        a = Access()
+        a.remote()
+        path = cd.add_geocoronal_table(a, target, geo_table)
+        a.set_stream()
+        a.commit()
+        if os.path.isfile(path):
+            log.info(f'geocoronal table: {path}')
+        else:
+            log.warning(f'geocoronal table {geo_table}: not found at Utah; no geocoronal estimate in the headers')
 
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
