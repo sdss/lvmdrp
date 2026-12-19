@@ -180,7 +180,11 @@ to ensure adequate line coverage across the full wavelength range.
    pre-defined line list (pixel–wavelength map stored in ``lvmcore``).
 3. For each fiber, Gaussian profiles are fitted to the arc lines. This yields
    the line centroid (in wavelength, for the wavelength solution) and the line
-   FWHM (in Angstroms, for the LSF).
+   FWHM (in Angstroms, for the LSF). The measurements of all arcs are combined
+   per fiber and line by the median, after the shifts between the arcs are
+   removed. A fiber keeps a line only if it was measured in at least half of the
+   arcs able to measure that line (the most arcs measuring it in any fiber), so
+   that a line found in only one or a few arcs cannot pull the fit.
 4. A polynomial (default degree 5 in dispersion) is fitted per fiber to
    map CCD pixel position to wavelength. Polynomial coefficients are stored in
    a :class:`~lvmdrp.core.tracemask.TraceMask` object.
@@ -453,6 +457,17 @@ job, so the jobs use the same epochs file as the batch (without it, the default 
 lvmcore). ``drp calibrations build-status`` then tells which epochs finished, failed or are
 still to run (see above).
 
+**Epochs that read the same nights.** Some epochs share nights in the epochs file, usually bias
+nights. Two such epochs must not run at the same time: both would preprocess the same frames
+into the same files, and the first to finish would delete preprocessed frames the other still
+needs (the ancillary files, see :ref:`calibration-quality`). Run the later epoch only after the
+earlier has completely finished, in a later batch; it then preprocesses the shared frames again,
+which takes a few minutes. A local run with ``--np 1`` does this by itself, since its epochs run
+one after another. Before the jobs start (and with ``--dry-run``), ``cluster`` warns of the
+epochs of the run that share nights and names the nights. If the rule was not followed,
+``build-status`` reports the later epoch as *check* (its frame table is not complete); its
+masters are not affected.
+
 The calibrations have their own QA commands (``drp calibrations qa-wavelengths``,
 ``qa-arc-sky``, ``qa-twilights``, ``qa-domes``, ``qa-fiberflats``,
 ``qa-pixelflats``, ``qa-raw-pixelflats``), and ``long-term`` writes QA plots into
@@ -706,6 +721,12 @@ There are three ways to choose it. The first that applies is used:
    selects them.
 
 3. ``$LVM_MASTER_DIR``, if neither of the above is given.
+
+The Gaia cache (the XP spectra and field-star lists used by flux calibration) is
+not part of the calibration directory: every run reads
+``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``, or ``$LVM_GAIA_CACHE_DIR``
+if it is set, whichever calibration directory it uses. How to fill it is described in
+:ref:`gaia-data`.
 
 A directory named in ``lvmdrp.yaml`` that does not exist stops the command with
 an error, rather than falling back to ``$LVM_MASTER_DIR``, which would reduce the

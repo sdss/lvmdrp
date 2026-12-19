@@ -29,6 +29,17 @@ It waits for the jobs, usually a minute or two, and ends with "Slurm check passe
 from a directory the compute nodes can see (your home or work area, not ``/tmp``), or give
 one with ``--log-dir``. It takes the ``-a``, ``-w`` and ``--mem`` options described below.
 
+Runs at Utah share one Gaia cache, ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``.
+Before reducing new nights, check that it holds what their flux calibration needs, and
+fetch what is missing (see :doc:`GaiaData`)::
+
+    drp gaia-cache --check --mjd-range <first>-<last>
+    drp gaia-cache --fetch --mjd-range <first>-<last>
+
+At Utah ``--fetch`` asks Gaia directly: the cache there is the one other machines copy
+from. The field-star lists of new exposures are made by ``drp cache-sci-xp`` or by
+``drp run``.
+
 Slurm or One Machine
 --------------------
 

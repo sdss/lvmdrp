@@ -30,6 +30,59 @@ def test_combine_arc_lines_removes_offsets():
     np.testing.assert_allclose(fwhm_c[:5], 2.5)
 
 
+
+def _arc_lines(narcs=12, nfibers=8, nlines=6, seed=1):
+    """ line measurements of identical arcs: truth plus a little noise, all lines measured """
+    rng = np.random.default_rng(seed)
+    truth = np.linspace(50, 950, nlines)[None].repeat(nfibers, 0)
+    cent = truth[None] + rng.normal(0, 0.005, (narcs, nfibers, nlines))
+    masked = np.zeros(cent.shape, dtype=bool)
+    return np.full(cent.shape, 1e4), cent, np.full(cent.shape, 2.5), masked, truth
+
+
+def test_combine_arc_lines_drops_line_seen_in_one_arc():
+    """ a fiber keeps a line only if measured in at least half of the arcs able to measure it """
+    flux, cent, fwhm, masked, truth = _arc_lines()
+    masked[:, :5, 5] = True              # the reddest line is measured in all arcs in fibers 5-7 only ...
+    masked[3, 2, 5] = False              # ... and one arc finds it in fiber 2, off by 3 pixels
+    cent[3, 2, 5] = truth[2, 5] + 3.0
+    masked[:, 4, 1] = True               # fiber 4 measured line 1 in only 5 of the 12 arcs
+    masked[:5, 4, 1] = False
+    masked[:, 6, 2] = True               # fiber 6 measured line 2 in 6 of the 12 arcs: kept
+    masked[:6, 6, 2] = False
+
+    _, cent_c, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+
+    assert masked_c[2, 5] and masked_c[4, 1] and not masked_c[6, 2]
+    assert masked_c[:5, 5].all() and not masked_c[5:, 5].any()
+    good = ~masked_c
+    np.testing.assert_allclose(cent_c[good], truth[good], atol=0.02)
+
+    # without the rule (the earlier behaviour) the single wrong measurement is kept
+    _, cent_old, _, masked_old, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0)
+    assert not masked_old[2, 5] and abs(cent_old[2, 5] - truth[2, 5] - 3.0) < 0.1
+
+
+def test_combine_arc_lines_counts_only_arcs_able():
+    """ a line from a lamp that was on in only 4 of the 12 arcs is kept where measured in 2 of them """
+    flux, cent, fwhm, masked, truth = _arc_lines()
+    masked[4:, :, 3] = True              # lamp of line 3 on in arcs 0-3 only
+    masked[1:4, 0, 3] = True             # fiber 0: measured in 1 of the 4
+    masked[2:4, 1, 3] = True             # fiber 1: measured in 2 of the 4
+
+    _, _, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+
+    assert masked_c[0, 3] and not masked_c[1, 3] and not masked_c[2:, 3].any()
+
+
+def test_combine_arc_lines_single_arc_unchanged():
+    """ with one arc every measured line is kept """
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=1)
+    masked[0, 3, 2] = True
+    _, cent_c, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    assert masked_c.sum() == 1 and masked_c[3, 2]
+    np.testing.assert_allclose(cent_c[~masked_c], truth[~masked_c], atol=0.02)
+
 def test_exposed_std_from_header(make_arc):
     """ the exposed standard fiber is taken from CALIBFIB """
     arc = make_arc(lit_std=2)

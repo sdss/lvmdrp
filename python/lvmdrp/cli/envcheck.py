@@ -143,8 +143,16 @@ def check_environment() -> list:
     if calib_dir:
         problem = None if os.path.isdir(calib_dir) else f'calibration directory {calib_dir} not found'
         report('  calibrations', f'{calib_dir}  ({calib_source})', problem)
-        cache = os.path.join(calib_dir, 'gaia_cache')
-        report('  Gaia XP cache', f'{cache}  ({_writable(cache)})')
+    from lvmdrp.core import constants
+    if hasattr(constants, 'get_gaia_cache_dir'):
+        cache = constants.get_gaia_cache_dir()
+        cache_source = 'LVM_GAIA_CACHE_DIR' if os.getenv('LVM_GAIA_CACHE_DIR') else 'default'
+    elif calib_dir:
+        cache, cache_source = os.path.join(calib_dir, 'gaia_cache'), 'in the calibration directory'
+    else:
+        cache = None
+    if cache:
+        report('  Gaia XP cache', f'{cache}  ({cache_source}; {_writable(cache)})')
     core = os.getenv('LVMCORE_DIR')
     if core:
         excludes = os.path.join(core, 'etc', 'exclude-exposures.yaml')

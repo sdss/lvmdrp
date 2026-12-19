@@ -8,6 +8,7 @@
 
 import os
 import re
+import time
 import numpy as np
 import pathlib
 from contextlib import redirect_stdout
@@ -40,6 +41,66 @@ import warnings
 
 # pandas mute warnings about .swapaxes method
 warnings.filterwarnings("ignore", message='.*DataFrame.swapaxes.*')
+
+# Gaia services asked during a reduction: attempts and the waits before the second and third
+GAIA_RETRY_WAITS = (10, 30)
+# after a service failed all attempts, it is not asked again for this many seconds
+GAIA_DOWN_SECONDS = 300
+_gaia_down = {}
+
+
+class GaiaUnavailable(RuntimeError):
+    """A Gaia service did not answer, after all attempts."""
+
+    def __init__(self, message, service=None):
+        super().__init__(message)
+        self.service = service
+
+
+def query_gaia(service, what, query):
+    """Run a Gaia query, retrying with waits, and remember a service that is down.
+
+    Parameters
+    ----------
+    service : str
+        Name of the service (e.g. 'AIP', 'ESA'), used in messages and to remember a failure.
+    what : str
+        What is asked for, for the messages.
+    query : callable
+        Function without arguments that runs the query and returns its result.
+
+    Returns
+    -------
+    object
+        What `query` returns.
+
+    Raises
+    ------
+    GaiaUnavailable
+        If every attempt failed, or the service failed less than `GAIA_DOWN_SECONDS` ago.
+    """
+    down = _gaia_down.get(service)
+    if down is not None and time.monotonic() < down[0]:
+        raise GaiaUnavailable(f"{service} not asked for {what}: it failed {GAIA_DOWN_SECONDS} s ago or less ({down[1]})",
+                              service=service)
+
+    waits = (0,) + tuple(GAIA_RETRY_WAITS)
+    for attempt, wait in enumerate(waits, start=1):
+        if wait:
+            time.sleep(wait)
+        try:
+            result = query()
+        except Exception as e:
+            error = e
+            log.warning(f"{service}: {what}: attempt {attempt} of {len(waits)} failed: {e}")
+            continue
+        _gaia_down.pop(service, None)
+        return result
+
+    _gaia_down[service] = (time.monotonic() + GAIA_DOWN_SECONDS, str(error))
+    raise GaiaUnavailable(f"{service} did not answer for {what} after {len(waits)} attempts: {error}",
+                          service=service) from error
+
 
 def get_mean_sens_curves(sens_dir):
     return {'b':pd.read_csv(f'{sens_dir}/mean-sens-b.csv', names=['wavelength', 'sens']),
@@ -352,8 +413,8 @@ class GaiaXPSpectra(object):
         else:
             # imported here: importing astroquery.gaia prints the archive's status messages
             from astroquery.gaia import Gaia
-            job = Gaia.launch_job(TILE_GAIA_QUERY)
-            gaia_table = job.get_results()
+            gaia_table = query_gaia("ESA", f"the field stars of {label}",
+                                    lambda: Gaia.launch_job(TILE_GAIA_QUERY).get_results())
             gaia_table.write(cache_path, format="ascii.ecsv", serialize_method="data_mask", overwrite=True)
 
         # clean up columns
@@ -389,7 +450,7 @@ class GaiaXPSpectra(object):
         new_ids = source_ids if ignore_cache else self._not_in_cache(source_ids)
         if len(new_ids) != 0:
             log.info(f"downloading {len(new_ids)} new XP spectra coefficients")
-            coeffs = self.fetch_xp_coeffs(new_ids)
+            coeffs = query_gaia("AIP", f"XP spectra of {len(new_ids)} stars", lambda: self.fetch_xp_coeffs(new_ids))
             self.cache_xp_spectra(coeffs)
 
         return new_ids
@@ -511,7 +572,9 @@ def get_stellar_params(source_ids):
     -------
     pandas.DataFrame
         Stellar parameters indexed by source_id, including teff_gspspec,
-        logg_gspspec, and mh_gspspec.
+        logg_gspspec, and mh_gspspec. ``attrs['source']`` says where they came from:
+        'table', 'ESA' or 'dummy'. They are used only to label the QA figure of the
+        model selection.
     """
     # Read Calibration GAIA stars table and create index on source_id for quick
     # record retrieval
@@ -531,19 +594,24 @@ def get_stellar_params(source_ids):
     try:
         # Used indexed column source_id, See where table was read
         stellar_params = gaia_stars.loc[source_ids]
+        stellar_params.attrs["source"] = "table"
         log.info(f"found all {len(source_ids)} standard stars physical parameters in {params_path}")
     except KeyError as e:
         log.warning(e.args[0])
         # If entry not found in local table, then call external Gaia service
         try:
             from astroquery.gaia import Gaia
-            job = Gaia.launch_job(f"SELECT source_id, teff_gspspec, logg_gspspec, mh_gspspec FROM gaiadr3.astrophysical_parameters WHERE source_id IN ({SOURCE_IDS})")
-            stellar_params = job.get_results().to_pandas().set_index("source_id")
+            PARAMS_QUERY = ("SELECT source_id, teff_gspspec, logg_gspspec, mh_gspspec "
+                            f"FROM gaiadr3.astrophysical_parameters WHERE source_id IN ({SOURCE_IDS})")
+            results = query_gaia("ESA", "stellar parameters", lambda: Gaia.launch_job(PARAMS_QUERY).get_results())
+            stellar_params = results.to_pandas().set_index("source_id")
             stellar_params = stellar_params.loc[source_ids]
+            stellar_params.attrs["source"] = "ESA"
             log.info(f"fetched {len(source_ids)} standard stars stellar parameters")
         except Exception as e:
             log.warning(f"{e}, returning dummy parameters")
             stellar_params = DUMMY_TABLE.copy()
+            stellar_params.attrs["source"] = "dummy"
     return stellar_params
 
 

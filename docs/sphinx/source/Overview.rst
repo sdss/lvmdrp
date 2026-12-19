@@ -168,7 +168,8 @@ them, so the choice only changes which one is applied.
 **Model Selection** (:func:`~lvmdrp.functions.fluxCalMethod.model_selection`):
 
 - Selects appropriate stellar atmosphere models for calibration stars
-- Uses cached Gaia XP spectra (``$LVM_MASTER_DIR/gaia_cache``) and Pollux library models
+- Uses cached Gaia XP spectra (the Gaia cache, ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``
+  unless ``$LVM_GAIA_CACHE_DIR`` is set; see :ref:`gaia-data`) and Pollux library models
 - Retrieves Gaia DR3 stellar physical parameters (:math:`T_\mathrm{eff}`,
   :math:`\log g`, [M/H]) for each standard star via
   :func:`~lvmdrp.core.fluxcal.get_stellar_params`, preferring a local
