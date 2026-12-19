@@ -16,7 +16,7 @@ def write_table(path, drop_header=None, drop_column=None):
     second with values from nearby nights."""
     hdr = fits.Header()
     for k, v in dict(MODEL='C1', H0=H0, N=N, ALPHA=ALPHA, R0GLOB=10.0, RBGGLOB=1.5,
-                     ERRF1=0.127, ERRF2=0.077, ERRF3=0.040, TABVER='1').items():
+                     ERRF1=0.127, ERRF2=0.077, ERRF3=0.040).items():
         if k != drop_header:
             hdr[k] = v
     split = 4.5 / 24

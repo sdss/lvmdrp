@@ -310,6 +310,8 @@ The constants of the model and the values of each half-night (split at 04:30 UTC
 come from a table in the calibration directory, ``geocoronal/<name>``, where
 ``<name>`` is ``geocoronal_table`` in ``lvmdrp.yaml``; ``drp get-calibs`` downloads
 it. An exposure outside the nights of the table gets the global model (flag 1).
+Table files are named ``lvm-geocoronal-drp<version>-<YYMMDD>.fits``: the reductions
+the measurements come from, and the date the table was built.
 Without a table the cards are not written and the columns are empty.
 
 All ``HIERARCH SKY *`` values are themselves computed and written into the

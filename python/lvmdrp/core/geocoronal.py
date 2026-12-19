@@ -57,7 +57,6 @@ class GeocoronalTable:
 
     Attributes:
         name: the file name.
-        version: the table version (``TABVER`` in the header).
         model: the model name (``MODEL``).
         h0, n, alpha: the shape and airmass constants.
         r0_global, rbg_global: the global values, for flag 1.
@@ -67,7 +66,6 @@ class GeocoronalTable:
         flag: each row's flag (3 own half-night, 2 nearby half-nights).
     """
     name: str
-    version: str
     model: str
     h0: float
     n: float
@@ -98,7 +96,7 @@ class GeocoronalTable:
             if missing:
                 raise ValueError(f'{path}: {ROWS_EXTENSION} lacks {", ".join(missing)}')
             order = np.argsort(rows['T_START'])
-            return cls(name=os.path.basename(path), version=str(hdr.get('TABVER', '')),
+            return cls(name=os.path.basename(path),
                        model=str(hdr['MODEL']), h0=float(hdr['H0']), n=float(hdr['N']),
                        alpha=float(hdr['ALPHA']), r0_global=float(hdr['R0GLOB']),
                        rbg_global=float(hdr['RBGGLOB']),
