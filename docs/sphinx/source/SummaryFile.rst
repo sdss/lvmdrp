@@ -185,7 +185,7 @@ East Sky Telescope (``skye``)
      - Focus stage position
    * - ``skye_name``
      - ``SKYENAME``
-     - Empty values are filled with the string ``"None"``.
+     - Name of the sky field, from the observed position (see :doc:`Overview`). Empty values are filled with the string ``"None"``.
    * - ``skye_alt``
      - ``HIERARCH SKY SKYE_ALT``
      - Altitude above horizon [deg]
@@ -229,7 +229,7 @@ West Sky Telescope (``skyw``)
      - Focus stage position
    * - ``skyw_name``
      - ``SKYWNAME``
-     - Empty values are filled with the string ``"None"``.
+     - Name of the sky field, from the observed position (see :doc:`Overview`). Empty values are filled with the string ``"None"``.
    * - ``skyw_alt``
      - ``HIERARCH SKY SKYW_ALT``
      - Altitude above horizon [deg]

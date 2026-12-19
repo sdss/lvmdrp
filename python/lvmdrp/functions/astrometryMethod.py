@@ -9,7 +9,8 @@
 
 from lvmdrp import log
 from lvmdrp.core.image import loadImage
-from lvmdrp.core.astrometry import load_guider_header, set_telescope_astrometry, set_fibers_astrometry, set_altaz_params
+from lvmdrp.core.astrometry import (load_guider_header, set_telescope_astrometry, set_fibers_astrometry, set_altaz_params,
+                                    label_position_keywords, name_sky_fields, group_position_keywords)
 from lvmdrp.core.constants import FIDUCIAL_PLATESCALE
 
 
@@ -25,7 +26,9 @@ def add_astrometry(in_image: str, out_image: str, in_agcsci_image: str, in_agcsk
     """
     uses WCS in AG camera coadd image to calculate RA,DEC of
     each fiber in each telescope and adds these to SLITMAP extension
-    if AGC frames are not available it uses the POtelRA,POtelDEC,POtelPA
+    if AGC frames are not available it uses, for the sky telescopes, the
+    reported TEtelRA,TEtelDE, and otherwise the commanded POtelRA,POtelDE,POtelPA;
+    then names the sky fields from the observed positions (see name_sky_fields)
 
     Parameters
 
@@ -55,6 +58,16 @@ def add_astrometry(in_image: str, out_image: str, in_agcsci_image: str, in_agcsk
 
         set_telescope_astrometry(tel, guider_hdr, org_img)
         set_altaz_params(tel, org_img)
+
+    # say in the header which keywords are the commanded (PO*) and reported (TE*) positions
+    label_position_keywords(org_img)
+
+    # name the sky fields from the positions the sky telescopes observed
+    outcomes = name_sky_fields(org_img)
+    log.info(f"sky field names: SkyE {outcomes['SkyE']}, SkyW {outcomes['SkyW']}")
+
+    # each telescope's positions together in the header: commanded, reported, adopted
+    group_position_keywords(org_img)
 
     # add coordinates to slitmap
     log.info(f'Using Fiducial Platescale = {FIDUCIAL_PLATESCALE:.2f} "/mm')
