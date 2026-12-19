@@ -370,8 +370,13 @@ def _prepare_arc(arc, cont_niter, cont_thresh, cont_box_range):
     return arc
 
 
-def _combine_arc_lines(flux, cent, fwhm, masked):
+def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     """Combines arc line measurements from several exposures
+
+    A fiber keeps a line only if it was measured in at least ``min_fraction`` of the arcs able to
+    measure that line, that is, the largest number of arcs measuring it in any fiber (all arcs when
+    all lamps are on, fewer for arcs with single lamps). A line measured in only one or a few arcs
+    is dropped from that fiber, so that a single wrong measurement cannot pull the fit.
 
     Line centroids of each exposure are first aligned per fiber to the median
     centroids across exposures, to remove relative shifts along the dispersion
@@ -385,6 +390,9 @@ def _combine_arc_lines(flux, cent, fwhm, masked):
         Line fluxes, centroids and FWHMs with shape (narcs, nfibers, nlines)
     masked : numpy.ndarray
         Boolean mask of lines with shape (narcs, nfibers, nlines)
+    min_fraction : float, optional
+        Smallest fraction of the arcs able to measure a line in which a fiber must have measured it
+        for the line to be kept in that fiber, by default 0.5
 
     Returns
     -------
@@ -395,6 +403,16 @@ def _combine_arc_lines(flux, cent, fwhm, masked):
     offsets : numpy.ndarray
         Centroid offsets (in pixels) of each exposure and fiber with shape (narcs, nfibers)
     """
+    # drop the lines a fiber measured in fewer than min_fraction of the arcs able to measure them
+    measured = ~masked & numpy.isfinite(cent)
+    count = measured.sum(axis=0)
+    needed = numpy.maximum(numpy.ceil(min_fraction * count.max(axis=0)), 1)
+    rare = (count > 0) & (count < needed[None, :])
+    if rare.any():
+        log.info(f"dropping {rare.sum()} of {(count > 0).sum()} fiber lines, measured in fewer than {min_fraction:.0%} "
+                 f"of the arcs able to measure them")
+    masked = masked | rare[None, :, :]
+
     flux = numpy.where(masked, numpy.nan, flux)
     cent = numpy.where(masked, numpy.nan, cent)
     fwhm = numpy.where(masked, numpy.nan, fwhm)
