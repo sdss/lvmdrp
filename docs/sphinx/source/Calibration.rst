@@ -718,6 +718,12 @@ There are three ways to choose it. The first that applies is used:
 
 3. ``$LVM_MASTER_DIR``, if neither of the above is given.
 
+The Gaia cache (the XP spectra and field-star lists used by flux calibration) is
+not part of the calibration directory: every run reads
+``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``, or ``$LVM_GAIA_CACHE_DIR``
+if it is set, whichever calibration directory it uses. How to fill it is described in
+:ref:`gaia-data`.
+
 A directory named in ``lvmdrp.yaml`` that does not exist stops the command with
 an error, rather than falling back to ``$LVM_MASTER_DIR``, which would reduce the
 data with other calibrations without saying so. ``drp ... --help`` works without

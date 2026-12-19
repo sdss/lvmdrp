@@ -21,9 +21,10 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
 from lvmdrp.core.constants import (CAMERAS, SPEC_CHANNELS, get_masters_dir, set_masters_dir, get_lvmcore_version,
-                                    get_lvmdrp_version)
+                                    get_lvmdrp_version, get_gaia_cache_dir)
 from lvmdrp.core.rss import RSS, lvmCFrame
 from lvmdrp.functions.astrometryMethod import add_astrometry
+from lvmdrp.core.astrometry import load_guider_header, telescope_center
 from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame,
                                           create_pixelmask, detrend_frame,
                                           subtract_straylight,
@@ -1602,7 +1603,7 @@ def science_reduction(expnum: int,
                                 camera=channel, imagetype=sci_imagetyp, expnum=expnum) for channel in "brz"]
 
         # #The model stellar atmosphere spectra selection
-        model_selection(hsci_all_bands, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
+        model_selection(hsci_all_bands, GAIA_CACHE_DIR=get_gaia_cache_dir())
 
         for channel in "brz":
             hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
@@ -1611,8 +1612,8 @@ def science_reduction(expnum: int,
             #  and field stars found in the sci ifu
             # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
             with Timer(name='Fluxcal '+hsci_path, logger=log.info):
-                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
-                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=os.path.join(get_masters_dir(), 'gaia_cache'))
+                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
+                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
 
                 # flux-calibrate each channel
                 fframe_path = path.full("lvm_frame", mjd=sci_mjd, drpver=drpver, tileid=sci_tileid, expnum=sci_expnum, kind=f'FFrame-{channel}')
@@ -2150,21 +2151,33 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
 
 
 def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False, dry_run: bool = False) -> None:
-    log.info("start of Gaia XP spectra caching for science field flux calibration")
-    gaia_cache_dir = os.path.join(get_masters_dir(), "gaia_cache")
+    """Caches Gaia XP spectra of the standard stars
+
+    Parameters
+    ----------
+    mjds : int|str|list[int]
+        MJDs for which the caching should be run
+    ignore_cache : bool, optional
+        fetch the spectra again even when they are cached
+    dry_run : bool, optional
+        lists exposures that will be targeted
+    """
+    log.info("start of Gaia XP spectra caching for standard-star flux calibration")
+    gaia_cache_dir = get_gaia_cache_dir()
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):
         mjds = [mjds]
     log.info(f"selecting MJDs: {','.join(map(str, mjds))}")
 
+    n_exposures, n_skipped, failed_expnums = 0, 0, []
     for mjd in mjds:
         # load metadata and filter good quality science frames
         frames = get_frames_metadata(mjd=mjd)
         frames.query("imagetyp == 'object' and qaqual == 'GOOD'", inplace=True)
         frames = frames.drop_duplicates(subset=["expnum"], keep="first")
+        n_exposures += len(frames)
 
-        failed_expnums = []
         for exposure in frames.to_dict("records"):
             log.info(f"going to cache XP spectra for expnum = {exposure['expnum']}")
             raw_path = path.full("lvm_raw", camspec=exposure["camera"], **exposure)
@@ -2185,8 +2198,10 @@ def cache_std_xp_spectra(mjds: Union[int, str, list], ignore_cache: bool = False
                     failed_expnums.append(expnum)
                     continue
 
-    # summarize run
-    log.info(f"cached Gaia XP metadata for {len(frames) - len(failed_expnums)} exposures, with {len(failed_expnums)} fails, {failed_expnums = }")
+    # summarize run, over all nights
+    n_cached = n_exposures - n_skipped - len(failed_expnums)
+    log.info(f"{'would cache' if dry_run else 'cached'} Gaia XP spectra for {n_cached} exposures on {len(mjds)} nights"
+             f" ({n_skipped} skipped), with {len(failed_expnums)} fails, {failed_expnums = }")
 
 
 def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_cache: bool = False, dry_run: bool = False) -> None:
@@ -2202,20 +2217,21 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
         lists exposures that will be targeted
     """
     log.info("start of Gaia XP spectra caching for science field flux calibration")
-    gaia_cache_dir = os.path.join(get_masters_dir(), "gaia_cache")
+    gaia_cache_dir = get_gaia_cache_dir()
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):
         mjds = [mjds]
     log.info(f"selecting MJDs: {','.join(map(str, mjds))}")
 
+    n_exposures, n_skipped, failed_expnums = 0, 0, []
     for mjd in mjds:
         # load metadata and filter good quality science frames
         frames = get_frames_metadata(mjd=mjd)
         frames.query("imagetyp == 'object' and qaqual == 'GOOD'", inplace=True)
         frames = frames.drop_duplicates(subset=["expnum"], keep="first")
+        n_exposures += len(frames)
 
-        failed_expnums = []
         for exposure in frames.to_dict("records"):
             log.info(f"going to cache XP spectra for expnum = {exposure['expnum']}")
             raw_path = path.full("lvm_raw", camspec=exposure["camera"], **exposure)
@@ -2228,10 +2244,17 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
                 if total_acquired != 0:
                     if total_acquired >= min_acquired:
                         log.info(f"{expnum = } has standard stars metadata and {total_acquired} were acquired, skipping")
+                        n_skipped += 1
                         continue
-                # get exposure parameters
-                ra = header.get("POSCIRA", header.get("TESCIRA"))
-                dec = header.get("POSCIDE", header.get("TESCIDE"))
+                # IFU centre (fibre 975) as the run computes it: Sci guider coadd, else commanded
+                agcsci_path = path.full('lvm_agcam_coadd', mjd=exposure["mjd"], specframe=expnum, tel='sci')
+                guider_header = load_guider_header(agcsci_path)
+                ra, dec, _, source = telescope_center("Sci", guider_header, header)
+                if ra == 0.0 and dec == 0.0:
+                    log.error(f"no Sci position for {expnum = } (no solved guider coadd, no POSCIRA/POSCIDE), skipping")
+                    failed_expnums.append(expnum)
+                    continue
+                log.info(f"{expnum = }: field centre {ra:.5f}, {dec:.5f} from {source}")
 
             # cache corresponding gaia spectra
             if not dry_run:
@@ -2242,8 +2265,10 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
                     failed_expnums.append(expnum)
                     continue
 
-    # summarize run
-    log.info(f"cached Gaia XP metadata for {len(frames) - len(failed_expnums)} exposures, with {len(failed_expnums)} fails, {failed_expnums = }")
+    # summarize run, over all nights
+    n_cached = n_exposures - n_skipped - len(failed_expnums)
+    log.info(f"{'would cache' if dry_run else 'cached'} Gaia XP spectra for {n_cached} exposures on {len(mjds)} nights"
+             f" ({n_skipped} skipped), with {len(failed_expnums)} fails, {failed_expnums = }")
 
 
 def reduce_calib_frame(row: dict):

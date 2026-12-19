@@ -1,0 +1,213 @@
+# encoding: utf-8
+#
+# The fetch of utils.gaiacache: what is missing, where it may come from, and in which order
+
+import os
+import shutil
+
+import pandas as pd
+import pytest
+
+from lvmdrp.utils import gaiacache
+
+
+def _exposures():
+    return pd.DataFrame([
+        {'expnum': 1, 'field_list': True, 'std_missing': '11 12', 'field_missing': '', 'note': ''},
+        {'expnum': 2, 'field_list': False, 'std_missing': '', 'field_missing': '', 'note': ''},
+        {'expnum': 3, 'field_list': False, 'std_missing': '', 'field_missing': '',
+         'note': 'field list unreadable: bad'},
+        {'expnum': 4, 'field_list': True, 'std_missing': '', 'field_missing': '12 13', 'note': ''},
+    ])
+
+
+def test_missing_files():
+    names = gaiacache.missing_files(_exposures())
+    # field lists first; an unreadable list is not asked for again; each star once, two files each
+    assert names == ['2_ids.ecsv',
+                     'gaia_spec_11.csv', 'gaia_spec_11_sampling.csv',
+                     'gaia_spec_12.csv', 'gaia_spec_12_sampling.csv',
+                     'gaia_spec_13.csv', 'gaia_spec_13_sampling.csv']
+
+
+def _fake_sdss_access(monkeypatch, at_utah):
+    """An sdss_access whose commit copies, from `at_utah`, the files asked for to the same path
+    below $SAS_BASE_DIR as at Utah, as the real one does."""
+    import sys
+    import types
+
+    class Access:
+        def __init__(self):
+            self.base = os.environ['SAS_BASE_DIR']
+            self.paths = []
+
+        def remote(self):
+            pass
+
+        def add_file(self, path, input_type=None):
+            self.paths.append(path)
+
+        def set_stream(self):
+            pass
+
+        def commit(self):
+            for path in self.paths:
+                source = at_utah / os.path.relpath(path, self.base)
+                if source.is_file():
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    shutil.copy(source, path)
+
+    monkeypatch.setitem(sys.modules, 'sdss_access', types.SimpleNamespace(Access=Access))
+
+
+def test_fetch_from_utah_through_a_link(monkeypatch, tmp_path):
+    # the cache is reached through a symbolic link (refused by rsync 3.5): the files go through a
+    # temporary directory; a file already here is not asked for; $SAS_BASE_DIR is restored
+    utah = tmp_path / 'utah'
+    (utah / gaiacache.UTAH_CACHE).mkdir(parents=True)
+    (utah / gaiacache.UTAH_CACHE / 'gaia_spec_12.csv').write_text('y')
+    _fake_sdss_access(monkeypatch, utah)
+    monkeypatch.setenv('SAS_BASE_DIR', str(tmp_path / 'sas'))
+    (tmp_path / 'disk' / 'gaia_cache').mkdir(parents=True)
+    (tmp_path / 'sas').mkdir()
+    (tmp_path / 'sas' / 'calib').symlink_to(tmp_path / 'disk')
+    cache = tmp_path / 'sas' / 'calib' / 'gaia_cache'
+    (cache / 'gaia_spec_11.csv').write_text('x')
+    copied, not_copied, error = gaiacache.fetch_from_utah(
+        ['gaia_spec_11.csv', 'gaia_spec_12.csv', 'gaia_spec_13.csv'], cache_dir=cache)
+    assert copied == ['gaia_spec_12.csv'] and not_copied == ['gaia_spec_13.csv'] and error is None
+    assert (tmp_path / 'disk' / 'gaia_cache' / 'gaia_spec_12.csv').read_text() == 'y'
+    assert os.environ['SAS_BASE_DIR'] == str(tmp_path / 'sas')
+
+
+# Utah is asked until it has nothing more to give (here one copy, then none), then Gaia
+@pytest.mark.parametrize('sources, expected', [
+    ('utah,gaia', ['check', 'utah', 'check', 'utah', 'gaia', 'check']),
+    ('gaia', ['check', 'gaia', 'check']),
+    ('utah', ['check', 'utah', 'check', 'utah', 'check']),
+])
+def test_fetch_order(monkeypatch, tmp_path, sources, expected):
+    monkeypatch.chdir(tmp_path)
+    calls = []
+    copies = iter([['2_ids.ecsv'], []])
+
+    def check(mjds, cache_dir=None, exposures_csv=None, nights_csv=None):
+        calls.append('check')
+        return _exposures(), None
+
+    def utah(names, cache_dir=None):
+        calls.append('utah')
+        return next(copies), [], None
+
+    def gaia(ids, cache_dir=None, failed_csv=None):
+        calls.append('gaia')
+        assert ids == [11, 12, 13]
+        return ids, pd.DataFrame()
+
+    monkeypatch.setattr(gaiacache, 'check_gaia_cache', check)
+    monkeypatch.setattr(gaiacache, 'fetch_from_utah', utah)
+    monkeypatch.setattr(gaiacache, 'fetch_missing', gaia)
+    monkeypatch.setattr(gaiacache, 'at_utah', lambda: False)
+    gaiacache.main(['60502', '--fetch', '--sources', sources])
+    assert calls == expected
+
+
+def test_at_utah_skips_utah(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    # at Utah the cache is Utah's: nothing is copied from Utah, Gaia is asked directly
+    calls = []
+    monkeypatch.setattr(gaiacache, 'check_gaia_cache', lambda *a, **k: (calls.append('check'), (_exposures(), None))[1])
+    monkeypatch.setattr(gaiacache, 'fetch_from_utah', lambda *a, **k: calls.append('utah'))
+    monkeypatch.setattr(gaiacache, 'fetch_missing', lambda ids, **k: (calls.append('gaia'), (ids, pd.DataFrame()))[1])
+    monkeypatch.setattr(gaiacache, 'at_utah', lambda: True)
+    gaiacache.check_or_fetch([60502], fetch=True, fetch_from=['utah', 'gaia'])
+    assert calls == ['check', 'gaia', 'check']
+
+
+@pytest.mark.parametrize('sas, expected', [
+    ('/uufs/chpc.utah.edu/common/home/sdss', True),
+    ('/Users/someone/sas', False),
+    ('', False),
+])
+def test_at_utah(monkeypatch, sas, expected):
+    monkeypatch.setenv('SAS_BASE_DIR', sas)
+    monkeypatch.setattr(gaiacache.pathlib.Path, 'resolve', lambda self: self)
+    assert gaiacache.at_utah() is expected
+
+
+def test_unknown_source():
+    with pytest.raises(SystemExit):
+        gaiacache.main(['60502', '--fetch', '--sources', 'mast'])
+
+
+# the summary: one row per source, how it did, and what is still missing
+def _fetch(monkeypatch, tmp_path, utah, gaia, after):
+    # the checks: before, after each Utah copy that brought something, and at the end
+    monkeypatch.chdir(tmp_path)
+    checks = iter([_exposures()] * (len(after) - 1) + [after[-1]])
+    monkeypatch.setattr(gaiacache, 'check_gaia_cache', lambda *a, **k: (next(checks), None))
+    monkeypatch.setattr(gaiacache, 'fetch_from_utah', utah)
+    monkeypatch.setattr(gaiacache, 'fetch_missing', gaia)
+    monkeypatch.setattr(gaiacache, 'at_utah', lambda: False)
+    gaiacache.check_or_fetch([61389, 61391], fetch=True, table_prefix='t')
+    return pd.read_csv(tmp_path / 't_fetch_summary.csv', keep_default_na=False).set_index('source')
+
+
+def test_summary_all_failed(monkeypatch, tmp_path):
+    table = _fetch(monkeypatch, tmp_path,
+                   utah=lambda names, cache_dir=None: ([], names, 'no netrc'),
+                   gaia=lambda ids, **k: ([], pd.DataFrame({'source_id': ids, 'reason': ['service: HTTP 503'] * 3})),
+                   after=[_exposures(), _exposures()])
+    assert table.loc['utah', 'status'] == 'failed' and table.loc['utah', 'detail'] == 'no netrc'
+    assert table.loc['utah', 'asked'] == '7' and table.loc['utah', 'got'] == '0'
+    assert table.loc['gaia', 'status'] == 'failed' and table.loc['gaia', 'detail'] == 'HTTP 503'
+    assert table.loc['still missing', 'status'] == 'incomplete'
+    assert table.loc['still missing', 'detail'] == '3 spectra, 1 field lists'
+    assert set(table['nights']) == {'61389-61391'} and table['host'].iloc[0]
+
+
+def test_summary_complete(monkeypatch, tmp_path):
+    done = _exposures().assign(field_list=True, std_missing='', field_missing='')
+    table = _fetch(monkeypatch, tmp_path,
+                   utah=lambda names, cache_dir=None: (['2_ids.ecsv'], names[1:], None),
+                   gaia=lambda ids, **k: (ids[:2], pd.DataFrame({'source_id': ids[2:],
+                                                                'reason': ['no XP spectrum in Gaia']})),
+                   after=[_exposures(), _exposures(), _exposures(), done])
+    assert table.loc['utah', 'status'] == 'partly' and table.loc['utah', 'got'] == '2'  # one file a pass
+    assert table.loc['gaia', 'status'] == 'partly' and table.loc['gaia', 'detail'] == '1 have no XP spectrum in Gaia'
+    assert table.loc['still missing', 'status'] == 'complete'
+
+
+@pytest.mark.parametrize('asked, got, error, expected', [
+    (0, 0, None, 'nothing to ask'), (5, 5, None, 'ok'), (5, 2, None, 'partly'), (5, 0, None, 'none'),
+    (5, 0, 'down', 'failed'), (5, 2, 'down', 'partly'),
+])
+def test_status(asked, got, error, expected):
+    assert gaiacache._status(asked, got, error) == expected
+
+
+# sdss_access does not raise when rsync fails: the reason is read from its error logs
+class _Access:
+    def __init__(self, codes, logs, tmp_path):
+        streamlets = []
+        for i, text in enumerate(logs):
+            path = tmp_path / f'sdss_access_{i:02d}'
+            (tmp_path / f'sdss_access_{i:02d}.err').write_text(text)
+            streamlets.append({'path': str(path)})
+        self.stream = type('S', (), {'cli': type('C', (), {'returncode': codes})(), 'streamlet': streamlets})()
+
+
+@pytest.mark.parametrize('codes, logs, expected', [
+    ((0, 0), ['', ''], None),
+    ((23, 23), ['rsync: [generator] recv_generator: mkdir "/x/gaia_cache" failed: Too many levels of symbolic '
+                'links (40)\n*** Skipping any contents from this failed directory ***\nrsync error: some '
+                'files/attrs were not transferred (see previous errors) (code 23)\n', ''],
+     'rsync: [generator] recv_generator: mkdir "/x/gaia_cache" failed: Too many levels of symbolic links (40)'),
+    # a file Utah does not have: not a failure
+    ((0, 23), ['', 'rsync: [sender] link_stat "/sas/gaia_spec_1.csv" failed: No such file or directory (2)\n'
+                   'rsync error: some files/attrs were not transferred (see previous errors) (code 23)\n'], None),
+    # a stream of files Utah does not have
+    ((0, 23), ['', 'rsync(60255): warning: receiver has empty file list: exiting\n'], None),
+])
+def test_transfer_error(tmp_path, codes, logs, expected):
+    assert gaiacache.transfer_error(_Access(codes, logs, tmp_path)) == expected
