@@ -1805,9 +1805,15 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
 
 
 def _get_sky_model(cd, target, version):
-    """ Downloads a sky-model version into the calibration directory `target` and checks it (get-calibs) """
+    """ Downloads a sky-model version into the calibration directory `target` and checks it (get-calibs)
+
+    The sky-model folders at Utah are read-only, and rsync -a copies that: with several rsync streams
+    at once, a folder one stream has finished and made read-only refuses the files of the others. So
+    the sky model is downloaded by a single stream, into folders made writable first.
+    """
     top = cd.sky_model_dir(target, version)
-    a = Access()
+    cd.make_dirs_writable(top)
+    a = Access(stream_count=1)
     a.remote()
     cd.add_sky_model_files(a, target, version)
     a.set_stream()
@@ -1817,7 +1823,8 @@ def _get_sky_model(cd, target, version):
     except FileNotFoundError:
         log.warning(f'sky model {version}: no {cd.SKY_CHECKSUMS} at Utah or here ({top}); not downloaded')
         return
-    a = Access()
+    cd.make_dirs_writable(top)
+    a = Access(stream_count=1)
     a.remote()
     cd.add_sky_model_files(a, target, version, sums)
     a.set_stream()
