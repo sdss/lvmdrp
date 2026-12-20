@@ -702,6 +702,30 @@ def build_calib_set(out_dir, source_dir, masters_from, flats_from, epoch, dry_ru
         raise click.ClickException(f'no masters in {masters_from or flats_from} for epochs {result["missing"]}')
 
 
+@cli.command('copy-calib-set', short_help='Copy a calibration set into a new set of real files', context_settings=dict(show_default=True))
+@click.option('--out', 'out_dir', type=str, required=True, help='the new calibration set (e.g. $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_<version>); must not exist')
+@click.option('--from', 'source_dir', type=str, default=None, help='the set to copy; default: the calibration directory in use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR)')
+@click.option('--checksum', is_flag=True, default=False, help='record the MD5 checksum of every file in MANIFEST.csv (reads every file once)')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the source set differs from its MANIFEST.csv')
+@click.option('--dry-run', is_flag=True, default=False, help='report the number and size of the files, copy nothing')
+def copy_calib_set(out_dir, source_dir, checksum, accept_changes, dry_run):
+    """Copy a calibration set into a new set of real files, e.g. a release set from the development set
+
+    Every file is copied, links followed, so the new set depends on no other set; only gaia_cache is a
+    link, to the shared Gaia cache. The new set gets a README.txt and a MANIFEST.csv, against which drp
+    calibrations check-calib-set compares it later.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged, copy_calibration_set
+    try:
+        copy_calibration_set(out_dir, source_dir=source_dir, checksum=checksum, dry_run=dry_run,
+                             accept_changes=accept_changes)
+    except CalibrationSetChanged as err:
+        raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                   'give --accept-changes to go ahead') from err
+    except (ValueError, FileNotFoundError, FileExistsError) as err:
+        raise click.ClickException(str(err)) from err
+
+
 @cli.command('check-calib-set', short_help='Check a calibration set against its MANIFEST.csv', context_settings=dict(show_default=True))
 @click.option('--set', 'set_dir', type=str, default=None, help='the calibration set; default: the calibration directory in use (lvmdrp.yaml calib_dir, else $LVM_MASTER_DIR)')
 @click.option('--checksum', is_flag=True, default=False, help='compare checksums too, where the manifest has them (reads every file)')
@@ -1669,6 +1693,7 @@ calibrations.add_command(ffactors_experiment)
 calibrations.add_command(fit_fiberflat_gradient)
 calibrations.add_command(build_calib_set)
 calibrations.add_command(check_calib_set)
+calibrations.add_command(copy_calib_set)
 calibrations.add_command(cluster_calibs)
 calibrations.add_command(build_status)
 calibrations.add_command(create_pixelflats_tag)

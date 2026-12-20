@@ -448,7 +448,8 @@ unless ``--into-sandbox-calib`` is given. If the set has a ``MANIFEST.csv`` (mad
 anything changed underneath (``--accept-changes`` goes ahead), then updates the
 manifest and adds a note to the set's ``README.txt``. ``--dry-run`` lists what
 would be copied. ``drp calibrations tag-pixelflats`` copies pixel flats into
-``pixelmasks/`` of the set in use in the same way.
+``pixelmasks/`` of the set in use in the same way. The calibration set of a release is a copy
+of the development set made with ``drp calibrations copy-calib-set`` (see :ref:`release-run`).
 
 Several epochs can be run as a batch, one job per epoch, through Slurm at Utah or on the
 current machine with ``--local`` (see :doc:`RunningAtUtah` and Batch Runs in :doc:`Overview`)::
@@ -550,7 +551,7 @@ which table was used.
 **A table of the masters**, one row per epoch, kind and camera, measured from the masters
 themselves, so it works on any calibration set, including those whose ancillary files are gone::
 
-    drp calibrations qa-calib-masters                     # the calibration set ($LVM_MASTER_DIR)
+    drp calibrations qa-calib-masters                     # the calibration set in use
     drp calibrations qa-calib-masters --calib-dir <dir>   # another calibration set
     drp calibrations qa-calib-masters -d <drpver>         # the masters in the reductions of a version
 

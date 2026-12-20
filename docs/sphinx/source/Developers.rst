@@ -169,7 +169,8 @@ A branch that is tested with one calibration set, by several people or at Utah, 
 branch selects the set, ``drp get-calibs`` downloads it, and the change is easy to see and
 to leave out when the branch is merged. A release can name its set the same way, e.g.
 ``calib_dir: sandbox/calib_<version>``, a set that is not changed once its reductions
-start; ``drp calibrations check-calib-set`` compares the set with its ``MANIFEST.csv``.
+start; ``drp calibrations check-calib-set`` compares the set with its ``MANIFEST.csv``
+(see :ref:`release-run`).
 Every product records the directory it was reduced with in its ``CALIBDIR`` header card.
 
 Where the calibration directory is applied

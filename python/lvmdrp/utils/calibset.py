@@ -598,3 +598,88 @@ def tag_epoch_masters(calib_dir: str, masters_from: str, epoch: int, kinds: Sequ
     record_tagging(calib_dir, 'create-tag', [f'epoch {epoch}: copied from {masters_from}: {", ".join(result["kinds"])}'],
                    result['copied'], check)
     return result
+
+
+def copy_calibration_set(out_dir: str, source_dir: Optional[str] = None, checksum: bool = False,
+                         dry_run: bool = False, accept_changes: bool = False) -> Dict:
+    """Copies a calibration set into a new set of real files (``drp calibrations copy-calib-set``).
+
+    Every file of `source_dir` is copied into `out_dir`, links followed, so that the new set
+    depends on no other set: a file rewritten at its source later does not change it. The
+    Gaia cache is the exception: ``gaia_cache`` becomes a link to the shared cache. This makes
+    a release set from the development set. The new set gets a README.txt and a MANIFEST.csv.
+
+    Args:
+        out_dir: the new set; must not exist.
+        source_dir: the set to copy; default: the calibration directory in use.
+        checksum: record the MD5 checksum of every file in the manifest (reads every file once).
+        dry_run: report the number and size of the files, copy nothing.
+        accept_changes: go ahead although `source_dir` differs from its manifest.
+
+    Returns:
+        A dict with 'files' (number of files), 'bytes' (their size), 'check' (the comparison of
+        `source_dir` with its manifest, None without one).
+
+    Raises:
+        FileNotFoundError: if `source_dir` does not exist, or one of its links is broken.
+        FileExistsError: if `out_dir` exists.
+        ValueError: if `out_dir` is inside `source_dir`.
+        CalibrationSetChanged: if `source_dir` differs from its manifest and not `accept_changes`.
+    """
+    from lvmdrp.core.constants import get_lvmcore_version, get_lvmdrp_version, get_masters_dir
+
+    source_dir = os.path.abspath(os.path.expanduser(source_dir or get_masters_dir()))
+    out_dir = os.path.abspath(os.path.expanduser(out_dir))
+    if not os.path.isdir(source_dir):
+        raise FileNotFoundError(f'calibration set {source_dir} not found')
+    if os.path.lexists(out_dir):
+        raise FileExistsError(f'{out_dir} exists; a copy is made into a new set only')
+    real_src = os.path.realpath(source_dir)
+    if os.path.realpath(os.path.dirname(out_dir)).startswith(real_src + os.sep) or \
+            os.path.realpath(os.path.dirname(out_dir)) == real_src:
+        raise ValueError(f'the new set {out_dir} must not be inside {source_dir}')
+    check = check_before_tagging(source_dir, accept_changes=accept_changes)
+
+    files, size, broken = [], 0, []
+    for dirpath, dirnames, filenames in os.walk(source_dir, followlinks=True):
+        rel_dir = os.path.relpath(dirpath, source_dir)
+        if rel_dir == os.curdir:
+            dirnames[:] = [d for d in dirnames if d != 'gaia_cache']
+        for name in filenames:
+            rel = os.path.normpath(os.path.join(rel_dir, name))
+            if rel in MANIFEST_SKIP:
+                continue
+            full = os.path.join(dirpath, name)
+            if not os.path.exists(full):
+                broken.append(rel)
+                continue
+            files.append(rel)
+            size += os.path.getsize(full)
+    if broken:
+        raise FileNotFoundError(f'{len(broken)} broken links in {source_dir}: {", ".join(broken[:5])}')
+    result = {'files': len(files), 'bytes': size, 'check': check}
+    log.info(f'{"would copy" if dry_run else "copying"} {len(files)} files ({size / 1e9:.1f} GB) '
+             f'from {source_dir} into {out_dir}')
+    if dry_run:
+        return result
+
+    for rel in files:
+        dst = os.path.join(out_dir, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(os.path.join(source_dir, rel), dst)
+    cache = os.path.join(source_dir, 'gaia_cache')
+    if os.path.isdir(cache):
+        os.symlink(os.path.realpath(cache), os.path.join(out_dir, 'gaia_cache'))
+    stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    with open(os.path.join(out_dir, README), 'w') as f:
+        f.write('Calibration set copied with lvmdrp (drp calibrations copy-calib-set).\n'
+                'Every file is a copy, except gaia_cache, a link to the shared Gaia cache.\n'
+                f'\n{stamp}  lvmdrp {get_lvmdrp_version()}  lvmcore {get_lvmcore_version()}\n'
+                f'  copied from: {source_dir} ({len(files)} files)\n')
+        if check and any(check.values()):
+            f.write('  accepted changes in the source set: '
+                    + '; '.join(f'{k} {len(v)}' for k, v in check.items() if v) + '\n')
+    nrows = write_manifest(out_dir, checksum=checksum)
+    log.info(f'{len(files)} files copied into {out_dir}; {MANIFEST}: {nrows} files recorded'
+             f'{" with checksums" if checksum else ""}')
+    return result

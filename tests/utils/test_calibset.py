@@ -362,3 +362,45 @@ def test_create_tag_cli_refuses_sandbox_calib(source_set, monkeypatch):
                                           '--calib-dir', str(source_set)])
     assert result.exit_code != 0 and 'into-sandbox-calib' in result.output
     assert (source_set / '60465' / 'lvm-mwave-z3.fits').read_text() == 'master'
+
+
+def test_copy_calibration_set_makes_real_files(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path)
+    _reduction_masters('cscopy1', 60465, kinds=calibset.TAG_MASTERS)
+    calibset.tag_epoch_masters(str(out), 'cscopy1', 60465)
+    release = tmp_path / 'calib_release'
+    res = calibset.copy_calibration_set(str(release), source_dir=str(out), checksum=True)
+    # every file a copy (the linked epoch, the pixel masks and the tagged masters), the Gaia cache shared
+    for rel in ('60511/lvm-mwave-z3.fits', '60465/lvm-mwave-z3.fits', 'pixelmasks/lvm-mpixmask-b1.fits'):
+        assert (release / rel).is_file() and not os.path.islink(release / rel)
+    assert (release / '60465' / 'lvm-mwave-z3.fits').read_text() == 'rebuilt wave z3'
+    assert os.path.islink(release / 'gaia_cache')
+    assert os.path.realpath(release / 'gaia_cache') == os.path.realpath(source_set / 'gaia_cache')
+    rows = calibset.read_manifest(str(release))
+    assert {r['type'] for r in rows.values()} == {'file'} and all(r['md5'] for r in rows.values())
+    assert res['files'] == len(rows)
+    assert 'copy-calib-set' in (release / 'README.txt').read_text()
+    # later changes in the sets it came from do not reach it
+    (source_set / '60511' / 'lvm-mwave-z3.fits').write_text('changed')
+    assert (release / '60511' / 'lvm-mwave-z3.fits').read_text() == 'master'
+    assert not any(calibset.check_calibration_set(str(release), checksum=True).values())
+
+
+def test_copy_calibration_set_checks(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path)
+    with pytest.raises(FileExistsError):
+        calibset.copy_calibration_set(str(out), source_dir=str(source_set))
+    with pytest.raises(ValueError, match='inside'):
+        calibset.copy_calibration_set(str(out / 'release'), source_dir=str(out))
+    res = calibset.copy_calibration_set(str(tmp_path / 'dry'), source_dir=str(out), dry_run=True)
+    assert res['files'] > 0 and not (tmp_path / 'dry').exists()
+    # a set changed underneath its manifest is not copied unless accepted
+    (source_set / '60511' / 'lvm-mbias-b1.fits').write_text('replaced in the source')
+    with pytest.raises(calibset.CalibrationSetChanged):
+        calibset.copy_calibration_set(str(tmp_path / 'c1'), source_dir=str(out))
+    calibset.copy_calibration_set(str(tmp_path / 'c2'), source_dir=str(out), accept_changes=True)
+    assert 'accepted changes' in (tmp_path / 'c2' / 'README.txt').read_text()
+    # a broken link stops the copy
+    os.remove(source_set / '60511' / 'lvm-mbias-b2.fits')
+    with pytest.raises(FileNotFoundError, match='broken'):
+        calibset.copy_calibration_set(str(tmp_path / 'c3'), source_dir=str(out), accept_changes=True)
