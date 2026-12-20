@@ -250,6 +250,35 @@ def config_section(config, section):
     return config or {}
 
 
+def make_dirs_writable(top):
+    """Makes `top` and the folders below it writable by their owner (for the sky-model download).
+
+    The sky-model folders at Utah are read-only, and the download (rsync -a) copies that; a
+    folder made read-only here by an earlier download could not take an updated file. Folders
+    that are not one's own, or that cannot be changed, are left as they are.
+
+    Args:
+        top: the local folder of a sky-model version; nothing is done if it does not exist.
+
+    Returns:
+        The number of folders changed.
+    """
+    import stat
+    changed = 0
+    if not os.path.isdir(top):
+        return changed
+    for root, dirs, _ in os.walk(top):
+        for d in [root] + [os.path.join(root, x) for x in dirs]:
+            try:
+                st = os.stat(d)
+                if st.st_uid == os.getuid() and not st.st_mode & stat.S_IWUSR:
+                    os.chmod(d, st.st_mode | stat.S_IWUSR)
+                    changed += 1
+            except OSError:
+                pass
+    return changed
+
+
 def sky_model_dir(calib_dir, version):
     """Returns the directory of a sky-model version in a calibration directory."""
     return os.path.join(calib_dir, SKY_MODELS, version)

@@ -109,7 +109,10 @@ def test_compare_and_remove_epochs(tmp_path):
 
 def _run(monkeypatch, fake, args, input=None):
     from lvmdrp.cli import drp
-    monkeypatch.setattr(drp, 'Access', lambda: fake)
+    def make(**kwargs):
+        fake.made_with = getattr(fake, 'made_with', []) + [kwargs]
+        return fake
+    monkeypatch.setattr(drp, 'Access', make)
     return CliRunner().invoke(drp.cli, ['get-calibs', *args], input=input)
 
 
@@ -266,3 +269,38 @@ def test_cli_reports_source_and_counts(sas, monkeypatch):
     states = cd.compare_states(cd.file_states([str(old)]), cd.file_states([str(old)]))
     assert states['unchanged'] == [str(old)]
     assert cd.compare_states({'a': None}, {'a': None})['missing'] == ['a']
+
+
+def test_make_dirs_writable(tmp_path):
+    top = tmp_path / 'v9'
+    (top / 'data' / 'lsf').mkdir(parents=True)
+    for d in (top / 'data' / 'lsf', top / 'data', top):
+        os.chmod(d, 0o555)
+    try:
+        assert cd.make_dirs_writable(str(top)) == 3
+        assert all(os.access(d, os.W_OK) for d in (top, top / 'data', top / 'data' / 'lsf'))
+        assert cd.make_dirs_writable(str(top)) == 0
+    finally:
+        for d in (top, top / 'data', top / 'data' / 'lsf'):
+            os.chmod(d, 0o755)
+    assert cd.make_dirs_writable(str(tmp_path / 'absent')) == 0
+
+
+def test_cli_sky_model_one_stream_into_writable_folders(sas, monkeypatch):
+    """ the sky model is downloaded by one rsync stream, into folders made writable first """
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    monkeypatch.setitem(lvmdrp.config['reduction_steps'], 'science_reduction', {'sky_model_version': 'v9'})
+    top = target / 'sky_models' / 'v9'
+    fake = FakeAccess(serve=_sky_version(str(top), {'model.pt': 'w', 'data/lsf/coverage.csv': 'lsf'}))
+    (top / 'data').mkdir(parents=True)
+    os.chmod(top / 'data', 0o555)
+    os.chmod(top, 0o555)
+    try:
+        res = _run(monkeypatch, fake, ['--calib-dir', str(target), '-m', '60465'])
+    finally:
+        os.chmod(top, 0o755)
+        os.chmod(top / 'data', 0o755)
+    assert res.exit_code == 0, res.output
+    assert fake.made_with == [{}, {'stream_count': 1}, {'stream_count': 1}]
+    assert (top / 'model.pt').read_text() == 'w'
