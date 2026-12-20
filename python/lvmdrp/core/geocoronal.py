@@ -9,7 +9,10 @@ with airmass. The model (C1) is
 
 with ``h`` the shadow height (km) and ``X`` the airmass of the telescope. ``h0``, ``n`` and
 ``alpha`` are fixed for the survey; ``r0`` and ``rbg`` are fitted for each half-night from
-the Hα that the sky telescopes measure at the darkest WHAM fields.
+the Hα that the sky telescopes measure at the darkest WHAM fields. Each telescope gets its
+own estimate, from its shadow height (``SKY <T>_SH_HGHT``) and its airmass (``SCIAM``,
+``SKYEAM``, ``SKYWAM``); ``OBSTIME`` picks the half-night. The time of night enters only
+through ``h`` and ``X``; the field observed is not part of the model.
 
 The estimate is in the convention of the DRP products: the geocoronal Hα that the
 telescope's spectrum contains, corrected for extinction at that telescope's own airmass,
@@ -20,8 +23,10 @@ in one fiber (``RAYLEIGH_FIBER``, erg/s/cm2), the units of the spectra.
 The constants and the per-half-night values come from a table file in the calibration
 directory (``geocoronal/<name>``, ``geocoronal_table`` in lvmdrp.yaml). Each row covers
 one half-night (split at 04:30 UTC) and holds the half-night's own values (flag 3) or the
-median of nearby half-nights (flag 2). An exposure outside the table's rows gets the
-global values of the table header (flag 1). Without a table no estimate is written.
+median of the fitted half-nights within 2, 5 or 50 nights (flag 2). An exposure outside the
+table's rows gets the global values of the table header (flag 1). The error is the estimate
+times the table's typical fractional error for the flag (``ERRF1`` to ``ERRF3``). Without a
+table no estimate is written.
 """
 
 import functools
