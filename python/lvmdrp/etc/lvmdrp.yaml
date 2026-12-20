@@ -9,7 +9,7 @@ drpver: null
 # estimate of the geocoronal Halpha of each telescope in the headers (SKY <T>_GEO_*): the table of
 # model constants and per-half-night values, geocoronal/<geocoronal_table> in the calibration directory
 # (drp get-calibs downloads it). Empty, or a file that is missing: no estimate
-geocoronal_table: lvm-geocoronal-drp1.4.0-alpha-261219.fits
+geocoronal_table: lvm-geocoronal-drp1.4.0-alpha-261220.fits
 quick: false
 reduction_steps:
   preproc_raw_frame:

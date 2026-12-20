@@ -274,7 +274,13 @@ Geocoronal Hα Estimate
 
 The geocoronal Hα that each telescope's spectrum contains, from a model of its
 dependence on the height of the Earth's shadow ``h`` and the airmass ``X``:
-``f = X^alpha (r0 (1 + h/h0)^-n + rbg)``. The values are in Rayleigh. As Hα line flux
+``f = X^alpha (r0 (1 + h/h0)^-n + rbg)``. ``h0``, ``n`` and ``alpha`` are fixed for all
+nights; ``r0`` (the geocoronal scale) and ``rbg`` (the faint level that does not fall with
+the shadow height) belong to the half-night of the exposure. Each telescope gets its own
+estimate, from its own shadow height (``HIERARCH SKY <T>_SH_HGHT``) and airmass (``SCIAM``,
+``SKYEAM``, ``SKYWAM``); the half-night comes from ``OBSTIME``. The time of night enters
+only through ``h`` and ``X``; the field observed is not part of the model. The values are
+in Rayleigh. As Hα line flux
 in one fiber (35.3″ across, 978.7 arcsec²), the units of the spectra, 1 R is
 5.540e-15 erg/s/cm², as the header comments give it; as surface brightness it is
 5.661e-18 erg/s/cm²/arcsec². The values are in the convention of the spectra:
@@ -293,11 +299,14 @@ celestial. ``<t>`` is ``sci``, ``skye`` or ``skyw`` and ``<T>`` the same in capi
      - Best estimate [R]
    * - ``<t>_geo_flag``
      - ``HIERARCH SKY <T>_GEO_FLAG``
-     - 3 = from the half-night's own measurements; 2 = from nearby nights;
-       1 = global model; 0 = no estimate (no valid shadow height or airmass)
+     - Where ``r0`` and ``rbg`` come from: 3 = fitted to the half-night's own
+       measurements; 2 = median of the fitted half-nights within 2, 5 or 50 nights (the
+       first window that has any); 1 = the global values; 0 = no estimate (no valid
+       shadow height or airmass)
    * - ``<t>_geo_err``
      - ``HIERARCH SKY <T>_GEO_ERR``
-     - Typical error of the best estimate for its flag [R]
+     - Typical error: the best estimate times the typical fractional error for its
+       flag (from tests that leave measurements out) [R]
    * - ``<t>_geo_glob``
      - ``HIERARCH SKY <T>_GEO_GLOB``
      - Global model, for comparison [R]
@@ -309,7 +318,9 @@ celestial. ``<t>`` is ``sci``, ``skye`` or ``skyw`` and ``<T>`` the same in capi
      - The table of model constants and half-night values used
 
 The constants of the model and the values of each half-night (split at 04:30 UTC)
-come from a table in the calibration directory, ``geocoronal/<name>``, where
+come from a table in the calibration directory; its header holds ``H0``, ``N``,
+``ALPHA``, the global ``R0GLOB`` and ``RBGGLOB``, and the fractional errors ``ERRF1`` to
+``ERRF3`` by flag. The table is ``geocoronal/<name>``, where
 ``<name>`` is ``geocoronal_table`` in ``lvmdrp.yaml``; ``drp get-calibs`` downloads
 it. An exposure outside the nights of the table gets the global model (flag 1).
 Table files are named ``lvm-geocoronal-drp<version>-<YYMMDD>.fits``: the reductions
@@ -325,7 +336,9 @@ A table is built from the CFrames of one DRP version with
 It measures Hα in the sky-fiber spectra of every 900 s exposure whose SkyE or SkyW
 telescope points within 1° of one of the darkest WHAM fields
 (``python/lvmdrp/etc/darkest_WHAM_list.csv``, or another list with ``--wham-fields``), fits ``h0``, ``n`` and ``alpha`` for all
-nights and ``r0`` and ``rbg`` for each half-night with at least six measurements, and
+nights and ``r0`` and ``rbg`` for each half-night with at least six measurements (for a
+half-night whose shadow heights span less than 2000 km, ``rbg`` is set to the median of the
+others and only ``r0`` is fitted), and
 writes the table into ``geocoronal/`` of the calibration directory. An existing table of
 the same name is moved to ``<name>.old.fits``. By default the nights are 60177 to 61229,
 the last night before the storm of July 2026; nights after the table's last night get
