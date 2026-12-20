@@ -1753,15 +1753,22 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     if (check or prune) and (kind, mjd, camera) != ('*', '*', '*'):
         raise click.UsageError('--check and --prune compare all epochs: do not combine them with -k, -m or -c')
     try:
-        target = cd.download_dir(calib_dir)
+        target, how = cd.choose_download_dir(calib_dir)
     except ValueError as err:
         raise click.ClickException(str(err)) from err
-    log.info(f'calibration directory: {target}')
 
     a = Access()
     a.remote()
     cd.add_calib_files(a, target, kind=kind, mjd=mjd, camera=camera)
     a.set_stream()
+    version = None if skip_sky_model else cd.sky_model_version()
+    click.echo(f'calibration directory: {target}   ({how})')
+    click.echo(f'downloading from:      {cd.remote_dir(a.stream.source, target)}   (the same path at Utah)')
+    if version:
+        click.echo(f'sky model:             {version}   (sky_model_version in '
+                   f'{cd.configuration_source("sky_model_version", section=cd.SKY_CONFIG_SECTION)})')
+    elif not skip_sky_model:
+        click.echo('sky model:             none (sky_model_version is empty)')
 
     only_here = []
     if check or prune:
@@ -1773,9 +1780,19 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
         if check:
             return
 
+    listed = [task['destination'] for task in a.stream.task]
+    before = cd.file_states(listed)
     a.commit()
+    done = cd.compare_states(before, cd.file_states(listed))
+    nepochs = len(cd.remote_epochs(task['location'] for task in a.stream.task))
+    click.echo(f'{len(listed)} files at Utah for this selection ({nepochs} epoch folders): '
+               f'{len(done["new"])} downloaded, {len(done["updated"])} updated, '
+               f'{len(done["unchanged"])} already up to date')
+    if done['missing']:
+        log.warning(f'{len(done["missing"])} files listed at Utah are not here after the download '
+                    f'(e.g. {", ".join(os.path.relpath(p, target) for p in done["missing"][:3])}); '
+                    'run get-calibs again, or check them at Utah (a link there whose target cannot be read)')
 
-    version = None if skip_sky_model else cd.sky_model_version()
     if version:
         _get_sky_model(cd, target, version)
 

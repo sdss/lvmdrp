@@ -155,7 +155,10 @@ This command downloads the files using ``sdss-access`` into the calibration dire
 otherwise ``$LVM_MASTER_DIR`` (see :ref:`calib-dir`). The files come from the same path
 below the SAS root at Utah, so the directory must be inside ``$SAS_BASE_DIR``. By default
 this is the set named in ``lvmdrp.yaml`` (``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_<name>/``).
-The directory is created if needed.
+The directory is created if needed. It first prints the calibration directory and the setting
+that chose it, the directory at Utah it downloads from, and the sky-model version; at the end
+it says how many files Utah lists for the selection, how many were downloaded or updated, and
+warns about any listed file that did not arrive.
 
 To download all calibration epochs:
 
