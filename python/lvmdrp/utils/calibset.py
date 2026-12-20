@@ -397,3 +397,289 @@ def build_calibration_set(out_dir: str, source_dir: Optional[str] = None, master
     nrows = write_manifest(out_dir, checksum=checksum)
     log.info(f'{MANIFEST}: {nrows} files recorded{" with checksums" if checksum else ""}')
     return result
+
+
+# the masters drp calibrations create-tag copies into the calibration set in use: those of
+# drp calibrations long-term, without the flux counts and the dome flats
+TAG_MASTERS = ('bias', 'centroids', 'sigmas', 'model', 'wave', 'lsf', 'fiberflat_twilight')
+
+
+def is_sandbox_calib(calib_dir: str) -> bool:
+    """Whether `calib_dir` is the shared ``sandbox/calib`` (:func:`default_source_dir`), links resolved."""
+    return os.path.realpath(calib_dir) == os.path.realpath(default_source_dir())
+
+
+def tag_target(calib_dir: str, into_sandbox_calib: bool = False) -> str:
+    """Checks the calibration set that create-tag or tag-pixelflats is to write into.
+
+    The shared ``sandbox/calib`` is refused unless `into_sandbox_calib`: development and
+    tests write into a set of their own (sdss/lvmdrp#327).
+
+    Args:
+        calib_dir: the calibration set.
+        into_sandbox_calib: allow ``sandbox/calib``.
+
+    Returns:
+        The absolute path of the set.
+
+    Raises:
+        FileNotFoundError: if `calib_dir` is not a directory.
+        ValueError: if `calib_dir` is ``sandbox/calib`` and not `into_sandbox_calib`.
+    """
+    calib_dir = os.path.abspath(os.path.expanduser(calib_dir))
+    if not os.path.isdir(calib_dir):
+        raise FileNotFoundError(f'calibration set {calib_dir} not found')
+    if is_sandbox_calib(calib_dir) and not into_sandbox_calib:
+        raise ValueError(f'{calib_dir} is the shared sandbox/calib: name the set to write into '
+                         '(--calib-dir, or calib_dir in lvmdrp.yaml), or give --into-sandbox-calib '
+                         'to write into sandbox/calib on purpose')
+    return calib_dir
+
+
+def copy_into_set(src: str, dst: str) -> str:
+    """Copies `src` to `dst` in a calibration set and says what `dst` was.
+
+    A symbolic link at `dst` is removed first, so that the file it points to (in another
+    set) is never written.
+
+    Returns:
+        'link' if `dst` was a link, 'file' if a file, 'new' if it did not exist.
+    """
+    was = 'link' if os.path.islink(dst) else 'file' if os.path.exists(dst) else 'new'
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if was == 'link':
+        os.remove(dst)
+    shutil.copy2(src, dst)
+    return was
+
+
+def check_before_tagging(calib_dir: str, accept_changes: bool = False) -> Optional[Dict[str, List[str]]]:
+    """Compares a set with its manifest before files are copied into it.
+
+    Returns:
+        The comparison (:func:`check_calibration_set`), None if the set has no manifest.
+
+    Raises:
+        CalibrationSetChanged: if the set differs from its manifest and not `accept_changes`.
+    """
+    check = check_calibration_set(calib_dir)
+    if check and any(check.values()):
+        err = CalibrationSetChanged(calib_dir, check)
+        if not accept_changes:
+            raise err
+        log.warning(f'{err}; going ahead (accept_changes)')
+    return check
+
+
+def update_manifest(set_dir: str, copied: Sequence[str]) -> Optional[int]:
+    """Brings MANIFEST.csv of a set up to date after files were copied into it.
+
+    Only the copied files are read again for a checksum (when the manifest has checksums);
+    the checksums of the other files are kept. A set without a manifest gets none.
+
+    Args:
+        set_dir: the calibration set.
+        copied: the paths copied into the set.
+
+    Returns:
+        The number of rows written, None if the set has no manifest.
+    """
+    recorded = read_manifest(set_dir)
+    if recorded is None:
+        return None
+    with_md5 = any(e['md5'] for e in recorded.values())
+    entries = manifest_entries(set_dir)
+    redo = {os.path.relpath(os.path.abspath(p), os.path.abspath(set_dir)) for p in copied}
+    for rel, entry in entries.items():
+        if not with_md5 or not os.path.isfile(os.path.join(set_dir, rel)):
+            continue
+        old = recorded.get(rel)
+        if rel in redo or old is None or not old['md5'] or any(old[k] != entry[k] for k in ('type', 'target', 'size', 'mtime')):
+            entry['md5'] = _md5(os.path.join(set_dir, rel))
+        else:
+            entry['md5'] = old['md5']
+    with open(os.path.join(set_dir, MANIFEST), 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(MANIFEST_COLUMNS)
+        for rel in sorted(entries):
+            writer.writerow([rel] + [entries[rel][c] for c in MANIFEST_COLUMNS[1:]])
+    return len(entries)
+
+
+def record_tagging(set_dir: str, command: str, lines: Sequence[str], copied: Sequence[str],
+                   check: Optional[Dict[str, List[str]]] = None) -> None:
+    """Records files copied into a set: a note in README.txt and the manifest updated, where the set has them.
+
+    Args:
+        set_dir: the calibration set.
+        command: the command that copied them (e.g. ``create-tag``).
+        lines: what was copied, one line each.
+        copied: the paths copied.
+        check: the comparison with the manifest made before copying (:func:`check_before_tagging`).
+    """
+    from lvmdrp.core.constants import get_lvmcore_version, get_lvmdrp_version
+    readme = os.path.join(set_dir, README)
+    if os.path.isfile(readme):
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        with open(readme, 'a') as f:
+            f.write(f'\n{stamp}  lvmdrp {get_lvmdrp_version()}  lvmcore {get_lvmcore_version()}\n'
+                    f'  drp calibrations {command}\n')
+            for line in lines:
+                f.write(f'  {line}\n')
+            if check and any(check.values()):
+                f.write('  accepted changes underneath the set: '
+                        + '; '.join(f'{k} {len(v)}' for k, v in check.items() if v) + '\n')
+    nrows = update_manifest(set_dir, copied)
+    if nrows is not None:
+        log.info(f'{MANIFEST} of {set_dir} updated: {nrows} files')
+
+
+def tag_epoch_masters(calib_dir: str, masters_from: str, epoch: int, kinds: Sequence[str] = TAG_MASTERS,
+                      into_sandbox_calib: bool = False, dry_run: bool = False,
+                      accept_changes: bool = False) -> Dict:
+    """Copies the masters a reduction made for an epoch into a calibration set (``drp calibrations create-tag``).
+
+    The masters (:func:`epoch_masters`, in ``redux/<masters_from>/0011XX/11111/<epoch>/calib``)
+    replace the files of the same name in ``calib_dir/<epoch>/``; a symbolic link there is
+    removed first, so the set it points to is never written. The shared ``sandbox/calib`` is
+    refused unless `into_sandbox_calib` (:func:`tag_target`). A set with a manifest is checked
+    against it first, and its manifest and README.txt are updated afterwards.
+
+    Args:
+        calib_dir: the calibration set to copy into.
+        masters_from: the version label of the reduction that made the masters.
+        epoch: the calibration epoch.
+        kinds: the kinds of master to copy; default: :data:`TAG_MASTERS`.
+        into_sandbox_calib: allow writing into ``sandbox/calib``.
+        dry_run: report what would be done, change nothing.
+        accept_changes: go ahead although the set differs from its manifest.
+
+    Returns:
+        A dict with 'copied' (the paths written), 'replaced' ({path: 'link', 'file' or 'new'}),
+        'kinds' (the kinds found) and 'check' (the comparison with the manifest, None without one).
+
+    Raises:
+        FileNotFoundError: if the set does not exist, or the reduction has none of the masters.
+        ValueError: for ``sandbox/calib`` without `into_sandbox_calib`, or if a kind lacks some
+            cameras or channels (nothing is copied then).
+        CalibrationSetChanged: if the set differs from its manifest and not `accept_changes`.
+    """
+    calib_dir = tag_target(calib_dir, into_sandbox_calib=into_sandbox_calib)
+    found = epoch_masters(masters_from, epoch, kinds)
+    if not found:
+        raise FileNotFoundError(f'no masters of {", ".join(kinds)} in {stage1_calib_dir(masters_from, epoch)}')
+    bad = incomplete_masters(found)
+    if bad:
+        raise ValueError(f'masters incomplete in {stage1_calib_dir(masters_from, epoch)}: '
+                         + ', '.join(f'{k} {n} files' for k, n in bad.items())
+                         + ' (each kind needs all 9 cameras, or b, r, z for the twilight flats)')
+    check = check_before_tagging(calib_dir, accept_changes=accept_changes)
+    result = {'copied': [], 'replaced': {}, 'kinds': sorted(found), 'check': check}
+    log.info(f'epoch {epoch}: {"would copy" if dry_run else "copying"} {", ".join(result["kinds"])} '
+             f'from {stage1_calib_dir(masters_from, epoch)} into {calib_dir}')
+    for src in (p for paths in found.values() for p in paths):
+        dst = os.path.join(calib_dir, str(epoch), os.path.basename(src))
+        if dry_run:
+            was = 'link' if os.path.islink(dst) else 'file' if os.path.exists(dst) else 'new'
+            log.info(f'   {os.path.basename(src)}: would replace a {was}' if was != 'new'
+                     else f'   {os.path.basename(src)}: new')
+        else:
+            was = copy_into_set(src, dst)
+            result['copied'].append(dst)
+        result['replaced'][dst] = was
+    missing = sorted(set(kinds) - set(found))
+    if missing:
+        log.warning(f'epoch {epoch}: no masters of {", ".join(missing)} in {masters_from}; the set keeps its own')
+    if dry_run:
+        return result
+    links = sum(1 for w in result['replaced'].values() if w == 'link')
+    log.info(f'epoch {epoch}: {len(result["copied"])} masters copied into {calib_dir}'
+             + (f' ({links} in place of links)' if links else ''))
+    record_tagging(calib_dir, 'create-tag', [f'epoch {epoch}: copied from {masters_from}: {", ".join(result["kinds"])}'],
+                   result['copied'], check)
+    return result
+
+
+def copy_calibration_set(out_dir: str, source_dir: Optional[str] = None, checksum: bool = False,
+                         dry_run: bool = False, accept_changes: bool = False) -> Dict:
+    """Copies a calibration set into a new set of real files (``drp calibrations copy-calib-set``).
+
+    Every file of `source_dir` is copied into `out_dir`, links followed, so that the new set
+    depends on no other set: a file rewritten at its source later does not change it. The
+    Gaia cache is the exception: ``gaia_cache`` becomes a link to the shared cache. This makes
+    a release set from the development set. The new set gets a README.txt and a MANIFEST.csv.
+
+    Args:
+        out_dir: the new set; must not exist.
+        source_dir: the set to copy; default: the calibration directory in use.
+        checksum: record the MD5 checksum of every file in the manifest (reads every file once).
+        dry_run: report the number and size of the files, copy nothing.
+        accept_changes: go ahead although `source_dir` differs from its manifest.
+
+    Returns:
+        A dict with 'files' (number of files), 'bytes' (their size), 'check' (the comparison of
+        `source_dir` with its manifest, None without one).
+
+    Raises:
+        FileNotFoundError: if `source_dir` does not exist, or one of its links is broken.
+        FileExistsError: if `out_dir` exists.
+        ValueError: if `out_dir` is inside `source_dir`.
+        CalibrationSetChanged: if `source_dir` differs from its manifest and not `accept_changes`.
+    """
+    from lvmdrp.core.constants import get_lvmcore_version, get_lvmdrp_version, get_masters_dir
+
+    source_dir = os.path.abspath(os.path.expanduser(source_dir or get_masters_dir()))
+    out_dir = os.path.abspath(os.path.expanduser(out_dir))
+    if not os.path.isdir(source_dir):
+        raise FileNotFoundError(f'calibration set {source_dir} not found')
+    if os.path.lexists(out_dir):
+        raise FileExistsError(f'{out_dir} exists; a copy is made into a new set only')
+    real_src = os.path.realpath(source_dir)
+    if os.path.realpath(os.path.dirname(out_dir)).startswith(real_src + os.sep) or \
+            os.path.realpath(os.path.dirname(out_dir)) == real_src:
+        raise ValueError(f'the new set {out_dir} must not be inside {source_dir}')
+    check = check_before_tagging(source_dir, accept_changes=accept_changes)
+
+    files, size, broken = [], 0, []
+    for dirpath, dirnames, filenames in os.walk(source_dir, followlinks=True):
+        rel_dir = os.path.relpath(dirpath, source_dir)
+        if rel_dir == os.curdir:
+            dirnames[:] = [d for d in dirnames if d != 'gaia_cache']
+        for name in filenames:
+            rel = os.path.normpath(os.path.join(rel_dir, name))
+            if rel in MANIFEST_SKIP:
+                continue
+            full = os.path.join(dirpath, name)
+            if not os.path.exists(full):
+                broken.append(rel)
+                continue
+            files.append(rel)
+            size += os.path.getsize(full)
+    if broken:
+        raise FileNotFoundError(f'{len(broken)} broken links in {source_dir}: {", ".join(broken[:5])}')
+    result = {'files': len(files), 'bytes': size, 'check': check}
+    log.info(f'{"would copy" if dry_run else "copying"} {len(files)} files ({size / 1e9:.1f} GB) '
+             f'from {source_dir} into {out_dir}')
+    if dry_run:
+        return result
+
+    for rel in files:
+        dst = os.path.join(out_dir, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(os.path.join(source_dir, rel), dst)
+    cache = os.path.join(source_dir, 'gaia_cache')
+    if os.path.isdir(cache):
+        os.symlink(os.path.realpath(cache), os.path.join(out_dir, 'gaia_cache'))
+    stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    with open(os.path.join(out_dir, README), 'w') as f:
+        f.write('Calibration set copied with lvmdrp (drp calibrations copy-calib-set).\n'
+                'Every file is a copy, except gaia_cache, a link to the shared Gaia cache.\n'
+                f'\n{stamp}  lvmdrp {get_lvmdrp_version()}  lvmcore {get_lvmcore_version()}\n'
+                f'  copied from: {source_dir} ({len(files)} files)\n')
+        if check and any(check.values()):
+            f.write('  accepted changes in the source set: '
+                    + '; '.join(f'{k} {len(v)}' for k, v in check.items() if v) + '\n')
+    nrows = write_manifest(out_dir, checksum=checksum)
+    log.info(f'{len(files)} files copied into {out_dir}; {MANIFEST}: {nrows} files recorded'
+             f'{" with checksums" if checksum else ""}')
+    return result

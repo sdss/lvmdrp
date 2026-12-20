@@ -238,3 +238,169 @@ def test_sky_models_are_part_of_the_set(source_set, tmp_path):
     (version / 'model.pt').write_text('WEIGHTS')
     diff = calibset.check_calibration_set(str(out), checksum=True)
     assert diff['changed'] == [os.path.join('sky_models', 'drp1.3.2-v3', 'model.pt')]
+
+
+# drp calibrations create-tag and tag-pixelflats write into the set in use (sdss/lvmdrp#327)
+
+def _linked_set(source_set, tmp_path, checksum=False):
+    """ a set of links to the source set, with its manifest, as build-calib-set makes it """
+    out = tmp_path / 'calib_dev'
+    calibset.build_calibration_set(str(out), source_dir=str(source_set), checksum=checksum)
+    return out
+
+
+def test_tag_epoch_masters_replaces_links(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path)
+    _reduction_masters('cstag1', 60465, kinds=calibset.TAG_MASTERS)
+    res = calibset.tag_epoch_masters(str(out), 'cstag1', 60465)
+    assert len(res['copied']) == 6 * 9 + 3 and res['kinds'] == sorted(calibset.TAG_MASTERS)
+    assert set(res['replaced'].values()) == {'link'}
+    wave = out / '60465' / 'lvm-mwave-z3.fits'
+    assert not os.path.islink(wave) and wave.read_text() == 'rebuilt wave z3'
+    # the set the links pointed to is not written, and the other epoch stays links
+    assert (source_set / '60465' / 'lvm-mwave-z3.fits').read_text() == 'master'
+    assert os.path.islink(out / '60511' / 'lvm-mwave-z3.fits')
+    # recorded in README.txt, and the manifest agrees with the set afterwards
+    assert 'drp calibrations create-tag' in (out / 'README.txt').read_text()
+    assert 'epoch 60465: copied from cstag1: bias, centroids' in (out / 'README.txt').read_text()
+    assert not any(calibset.check_calibration_set(str(out)).values())
+    assert calibset.read_manifest(str(out))[os.path.join('60465', 'lvm-mwave-z3.fits')]['type'] == 'file'
+
+
+def test_tag_epoch_masters_refuses_sandbox_calib(source_set, monkeypatch):
+    monkeypatch.setattr(calibset, 'default_source_dir', lambda: str(source_set))
+    _reduction_masters('cstag2', 60465, kinds=calibset.TAG_MASTERS)
+    assert calibset.is_sandbox_calib(str(source_set))
+    with pytest.raises(ValueError, match='into-sandbox-calib'):
+        calibset.tag_epoch_masters(str(source_set), 'cstag2', 60465)
+    assert (source_set / '60465' / 'lvm-mwave-z3.fits').read_text() == 'master'
+    # on purpose: the files are replaced, and no manifest or README is added
+    res = calibset.tag_epoch_masters(str(source_set), 'cstag2', 60465, into_sandbox_calib=True)
+    assert set(res['replaced'].values()) == {'file'}
+    assert (source_set / '60465' / 'lvm-mwave-z3.fits').read_text() == 'rebuilt wave z3'
+    assert not (source_set / calibset.MANIFEST).exists() and not (source_set / calibset.README).exists()
+
+
+def test_tag_epoch_masters_checks(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path)
+    with pytest.raises(FileNotFoundError):
+        calibset.tag_epoch_masters(str(tmp_path / 'nothere'), 'cstag3', 60465)
+    with pytest.raises(FileNotFoundError, match='no masters'):
+        calibset.tag_epoch_masters(str(out), 'cstag3', 60465)
+    _reduction_masters('cstag3', 60465, kinds=calibset.TAG_MASTERS, skip=('lvm-mlsf-r2.fits',))
+    with pytest.raises(ValueError, match='lsf 8 files'):
+        calibset.tag_epoch_masters(str(out), 'cstag3', 60465)
+    assert os.path.islink(out / '60465' / 'lvm-mwave-z3.fits')
+    # a dry run copies nothing
+    _reduction_masters('cstag4', 60465, kinds=calibset.TAG_MASTERS)
+    res = calibset.tag_epoch_masters(str(out), 'cstag4', 60465, dry_run=True)
+    assert not res['copied'] and len(res['replaced']) == 57
+    assert os.path.islink(out / '60465' / 'lvm-mwave-z3.fits')
+    # something changed underneath the set: stop, unless accepted
+    (source_set / '60511' / 'lvm-mbias-b1.fits').write_text('replaced in the source')
+    with pytest.raises(calibset.CalibrationSetChanged):
+        calibset.tag_epoch_masters(str(out), 'cstag4', 60465)
+    res = calibset.tag_epoch_masters(str(out), 'cstag4', 60465, accept_changes=True)
+    assert len(res['copied']) == 57
+    assert 'accepted changes underneath the set' in (out / 'README.txt').read_text()
+
+
+def test_tag_keeps_checksums_of_the_other_files(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path, checksum=True)
+    before = calibset.read_manifest(str(out))
+    _reduction_masters('cstag5', 60465, kinds=calibset.TAG_MASTERS)
+    calibset.tag_epoch_masters(str(out), 'cstag5', 60465)
+    after = calibset.read_manifest(str(out))
+    rel = os.path.join('60465', 'lvm-mwave-z3.fits')
+    assert after[rel]['md5'] and after[rel]['md5'] != before[rel]['md5']
+    other = os.path.join('60511', 'lvm-mwave-z3.fits')
+    assert after[other]['md5'] == before[other]['md5']
+    assert not any(calibset.check_calibration_set(str(out), checksum=True).values())
+
+
+def test_tag_longterm_calibrations_uses_the_set_in_use(source_set, tmp_path, monkeypatch):
+    from lvmdrp.functions import run_calseq
+    out = _linked_set(source_set, tmp_path)
+    _reduction_masters('cstag6', 60465, kinds=calibset.TAG_MASTERS)
+    monkeypatch.setattr(run_calseq, 'drpver', 'cstag6')
+    monkeypatch.setenv('LVM_MASTER_DIR', str(out))
+    res = run_calseq.tag_longterm_calibrations(60465, flavors=['wave', 'lsf', 'pixmask'])
+    assert res['kinds'] == ['lsf', 'wave'] and len(res['copied']) == 18
+    assert not os.path.islink(out / '60465' / 'lvm-mlsf-b1.fits')
+    assert os.path.islink(out / '60465' / 'lvm-mbias-b1.fits')
+    with pytest.raises(ValueError, match='no kind of master'):
+        run_calseq.tag_longterm_calibrations(60465, flavors='pixmask')
+
+
+def test_tag_pixelflats_into_the_set_in_use(source_set, tmp_path, monkeypatch):
+    from lvmdrp import path
+    from lvmdrp.functions import pixelflats
+    out = _linked_set(source_set, tmp_path)
+    (source_set / 'pixelmasks' / 'lvm-mpixflat-b1.fits').write_text('old pixflat')
+    calibset.build_calibration_set(str(out), source_dir=str(source_set))
+    src = path.full('lvm_master', drpver='cstag7', tileid=11111, mjd=60200, kind='mpixflat', camera='b1')
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    with open(src, 'w') as f:
+        f.write('new pixflat')
+    monkeypatch.setenv('LVM_MASTER_DIR', str(out))
+    pixelflats.tag_pixelflats(60200, version='cstag7')
+    dst = out / 'pixelmasks' / 'lvm-mpixflat-b1.fits'
+    assert not os.path.islink(dst) and dst.read_text() == 'new pixflat'
+    assert (source_set / 'pixelmasks' / 'lvm-mpixflat-b1.fits').read_text() == 'old pixflat'
+    assert 'drp calibrations tag-pixelflats' in (out / 'README.txt').read_text()
+    monkeypatch.setattr(calibset, 'default_source_dir', lambda: str(source_set))
+    with pytest.raises(ValueError, match='into-sandbox-calib'):
+        pixelflats.tag_pixelflats(60200, version='cstag7', calib_dir=str(source_set))
+
+
+def test_create_tag_cli_refuses_sandbox_calib(source_set, monkeypatch):
+    from click.testing import CliRunner
+    from lvmdrp.cli import drp
+    monkeypatch.setattr(calibset, 'default_source_dir', lambda: str(source_set))
+    _reduction_masters('cstag8', 60465, kinds=calibset.TAG_MASTERS)
+    result = CliRunner().invoke(drp.cli, ['calibrations', 'create-tag', '-m', '60465',
+                                          '--calib-dir', str(source_set)])
+    assert result.exit_code != 0 and 'into-sandbox-calib' in result.output
+    assert (source_set / '60465' / 'lvm-mwave-z3.fits').read_text() == 'master'
+
+
+def test_copy_calibration_set_makes_real_files(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path)
+    _reduction_masters('cscopy1', 60465, kinds=calibset.TAG_MASTERS)
+    calibset.tag_epoch_masters(str(out), 'cscopy1', 60465)
+    release = tmp_path / 'calib_release'
+    res = calibset.copy_calibration_set(str(release), source_dir=str(out), checksum=True)
+    # every file a copy (the linked epoch, the pixel masks and the tagged masters), the Gaia cache shared
+    for rel in ('60511/lvm-mwave-z3.fits', '60465/lvm-mwave-z3.fits', 'pixelmasks/lvm-mpixmask-b1.fits'):
+        assert (release / rel).is_file() and not os.path.islink(release / rel)
+    assert (release / '60465' / 'lvm-mwave-z3.fits').read_text() == 'rebuilt wave z3'
+    assert os.path.islink(release / 'gaia_cache')
+    assert os.path.realpath(release / 'gaia_cache') == os.path.realpath(source_set / 'gaia_cache')
+    rows = calibset.read_manifest(str(release))
+    assert {r['type'] for r in rows.values()} == {'file'} and all(r['md5'] for r in rows.values())
+    assert res['files'] == len(rows)
+    assert 'copy-calib-set' in (release / 'README.txt').read_text()
+    # later changes in the sets it came from do not reach it
+    (source_set / '60511' / 'lvm-mwave-z3.fits').write_text('changed')
+    assert (release / '60511' / 'lvm-mwave-z3.fits').read_text() == 'master'
+    assert not any(calibset.check_calibration_set(str(release), checksum=True).values())
+
+
+def test_copy_calibration_set_checks(source_set, tmp_path):
+    out = _linked_set(source_set, tmp_path)
+    with pytest.raises(FileExistsError):
+        calibset.copy_calibration_set(str(out), source_dir=str(source_set))
+    with pytest.raises(ValueError, match='inside'):
+        calibset.copy_calibration_set(str(out / 'release'), source_dir=str(out))
+    res = calibset.copy_calibration_set(str(tmp_path / 'dry'), source_dir=str(out), dry_run=True)
+    assert res['files'] > 0 and not (tmp_path / 'dry').exists()
+    # a set changed underneath its manifest is not copied unless accepted
+    (source_set / '60511' / 'lvm-mbias-b1.fits').write_text('replaced in the source')
+    with pytest.raises(calibset.CalibrationSetChanged):
+        calibset.copy_calibration_set(str(tmp_path / 'c1'), source_dir=str(out))
+    calibset.copy_calibration_set(str(tmp_path / 'c2'), source_dir=str(out), accept_changes=True)
+    assert 'accepted changes' in (tmp_path / 'c2' / 'README.txt').read_text()
+    # a broken link stops the copy
+    os.remove(source_set / '60511' / 'lvm-mbias-b2.fits')
+    with pytest.raises(FileNotFoundError, match='broken'):
+        calibset.copy_calibration_set(str(tmp_path / 'c3'), source_dir=str(out), accept_changes=True)

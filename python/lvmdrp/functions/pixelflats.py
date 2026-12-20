@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from plotly.colors import qualitative
 
-from lvmdrp.core.constants import CAMERAS
+from lvmdrp.core.constants import CAMERAS, get_masters_dir
 from lvmdrp import log, path, __version__ as drpver
 from lvmdrp.functions import imageMethod as image_tasks
 from lvmdrp.external.fast_median import fast_median_filter_2d
@@ -1399,8 +1399,13 @@ def create_super_pixflats(pixflat_epochs, mjd_epoch, size=31, min_flatfield=0.01
     return output_paths
 
 
-def tag_pixelflats(epoch_mjd, version=drpver, dry_run=False):
-    """Copy master pixel flats for an epoch into the sandbox calibration directory.
+def tag_pixelflats(epoch_mjd, version=drpver, dry_run=False, calib_dir=None, into_sandbox_calib=False,
+                   accept_changes=False):
+    """Copy master pixel flats for an epoch into the calibration set in use.
+
+    The pixel flats replace those in ``<calib_dir>/pixelmasks/``. A symbolic link there is
+    replaced by the file, so the set it points to is never written. The shared
+    ``sandbox/calib`` is refused unless `into_sandbox_calib` (sdss/lvmdrp#327).
 
     Parameters
     ----------
@@ -1412,17 +1417,33 @@ def tag_pixelflats(epoch_mjd, version=drpver, dry_run=False):
     dry_run : bool, optional
         Log source and destination paths without copying files. Default is
         False.
+    calib_dir : str, optional
+        Calibration set to copy into. Default is the calibration directory in
+        use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR).
+    into_sandbox_calib : bool, optional
+        Allow copying into the shared sandbox/calib. Default is False.
+    accept_changes : bool, optional
+        Go ahead although the set differs from its MANIFEST.csv. Default is
+        False.
 
     Returns
     -------
     dict
         Mapping of camera names to source and destination paths.
 
-    Notes
-    -----
-    Existing sandbox products are replaced by the source product, matching the
-    behavior of :func:`tag_longterm_calibrations`.
+    Raises
+    ------
+    FileNotFoundError
+        If the calibration set does not exist.
+    ValueError
+        If the set is sandbox/calib and `into_sandbox_calib` is False.
+    lvmdrp.utils.calibset.CalibrationSetChanged
+        If the set differs from its manifest and `accept_changes` is False.
     """
+    from lvmdrp.utils.calibset import check_before_tagging, copy_into_set, record_tagging, tag_target
+
+    calib_dir = tag_target(calib_dir or get_masters_dir(), into_sandbox_calib=into_sandbox_calib)
+    check = check_before_tagging(calib_dir, accept_changes=accept_changes)
     source_paths = sorted(
         path.expand(
             "lvm_master",
@@ -1435,9 +1456,10 @@ def tag_pixelflats(epoch_mjd, version=drpver, dry_run=False):
     )
 
     copied_paths = {}
+    copied = []
     for source_path in source_paths:
         camera = os.path.basename(source_path).split(".")[0].split("-")[-1]
-        destination_path = path.full("lvm_calib", mjd="pixelmasks", kind="pixflat", camera=camera)
+        destination_path = os.path.join(calib_dir, "pixelmasks", f"lvm-mpixflat-{camera}.fits")
         copied_paths[camera] = {"source": source_path, "destination": destination_path}
 
         destination_exists = os.path.isfile(destination_path)
@@ -1451,6 +1473,8 @@ def tag_pixelflats(epoch_mjd, version=drpver, dry_run=False):
             log.info(f"source/destination for pixel flat, {camera = }:")
             log.info(f"   {source_mtime.strftime('%a %d %b %Y, %I:%M:%S%p')} {source_path}")
             log.info(f"   {destination_mtime.strftime('%a %d %b %Y, %I:%M:%S%p') if destination_mtime else None} {destination_path}")
+            if os.path.islink(destination_path):
+                log.info("   the destination is a link: it will be replaced by the file")
             if destination_mtime is None:
                 log.info("   - source will create a new path on destination")
             elif source_mtime > destination_mtime:
@@ -1466,12 +1490,15 @@ def tag_pixelflats(epoch_mjd, version=drpver, dry_run=False):
             continue
 
         try:
-            os.makedirs(os.path.dirname(destination_path), exist_ok=True)
-            copy2(source_path, destination_path)
+            copy_into_set(source_path, destination_path)
+            copied.append(destination_path)
             log.info(f"copied {source_path} into {destination_path}")
         except PermissionError as error:
             log.error(f"error while copying {source_path}: {error}")
 
+    if copied:
+        record_tagging(calib_dir, "tag-pixelflats",
+                       [f"pixelmasks: {len(copied)} pixel flats of epoch {epoch_mjd} copied from {version}"], copied, check)
     return copied_paths
 
 
