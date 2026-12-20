@@ -100,11 +100,15 @@ def check_environment() -> list:
         report('  git checkout', 'none (installed package)')
     report('  python', f'{sys.version.split()[0]} in {sys.prefix}')
 
-    # required variables
+    # required variables; with calib_dir set in lvmdrp.yaml, drp replaces $LVM_MASTER_DIR by that directory
+    calib_dir, calib_source = calibration_dir()
+    replaced = calib_source.startswith('calib_dir')
     log.info('required environment variables')
     for var in REQUIRED_VARS:
         value = os.getenv(var)
-        if value is None:
+        if var == 'LVM_MASTER_DIR' and replaced:
+            report(f'  {var}', f'{value or "NOT SET"}  (not used by drp: calib_dir in lvmdrp.yaml is set)')
+        elif value is None:
             report(f'  {var}', 'NOT SET', f'missing: {var}')
         elif not os.path.isdir(value):
             report(f'  {var}', value, f'{var} is not a directory')
@@ -139,7 +143,6 @@ def check_environment() -> list:
         report('  raw data (LVM_DATA_S)', raw)
     else:
         report('  raw data (LVM_DATA_S)', raw or 'NOT SET', 'no raw data directory')
-    calib_dir, calib_source = calibration_dir()
     if calib_dir:
         problem = None if os.path.isdir(calib_dir) else f'calibration directory {calib_dir} not found'
         report('  calibrations', f'{calib_dir}  ({calib_source})', problem)
