@@ -23,7 +23,7 @@ For each exposure, :func:`~lvmdrp.main.science_reduction` first:
   the exposure's MJD (``get_master_mjd``; the epochs are defined in
   ``$LVMCORE_DIR/calibrations/calibration-epochs.yaml``): pixel mask, pixel flat, bias,
   fiber traces (centroids, sigmas, model), wavelength and LSF, and the twilight fiberflat,
-  read from ``$LVM_MASTER_DIR``
+  read from the calibration directory (see :ref:`calib-dir`)
 
 How the master calibrations are made, selected and applied is described in
 :doc:`Calibration`.

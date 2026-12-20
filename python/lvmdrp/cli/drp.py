@@ -16,7 +16,7 @@ from cloup.constraints import mutually_exclusive, RequireExactly
 import bottleneck as bn
 from astropy.stats import biweight_location
 
-from lvmdrp.core.constants import CAMERAS, CALIBRATION_MAPPINGS, CALIBRATION_TYPES, LVM_REFERENCE_COLUMN, SKYLINES_FIBERFLAT
+from lvmdrp.core.constants import CAMERAS, CALIBRATION_TYPES, LVM_REFERENCE_COLUMN, SKYLINES_FIBERFLAT
 from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
@@ -926,17 +926,29 @@ def super_pixelflats(mjd_epoch, mjd, mjd_list, mjd_range, epochs_file, cameras, 
         dry_run=dry_run)
 
 
-@click.command('create-tag', short_help='Create a tag for long-term calibrations', context_settings=dict(show_default=True))
+@click.command('create-tag', short_help='Copy the masters of epochs into the calibration set in use', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='an MJD to reduce')
 @click.option('-l', '--mjd-list', type=IntListType(), help='a list of specific MJDs to reduce')
 @click.option('-r', '--mjd-range', type=str, help='a range of MJDs to reduce')
 @click.option('--from-epochs', is_flag=True, default=False, help="Use fiducial or given epochs file to produce long-term calibrations")
 @click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file")
-@click.option('--version', type=str, default=drpver, help='Version of the calibration set')
-@click.option("--dry-run", is_flag=True, default=False, help="Shows useful information about the current setup without actually running reductions")
+@click.option('--calib-dir', type=str, default=None, help='the calibration set to copy into; default: the calibration directory in use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR)')
+@click.option('--into-sandbox-calib', is_flag=True, default=False, help='allow copying into the shared sandbox/calib, which is refused otherwise')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the set differs from its MANIFEST.csv (something changed underneath it)')
+@click.option("--dry-run", is_flag=True, default=False, help="Shows what would be copied, without copying")
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
-def create_longterm_tag(mjd, mjd_list, mjd_range, from_epochs, epochs_file, version, dry_run):
+def create_longterm_tag(mjd, mjd_list, mjd_range, from_epochs, epochs_file, calib_dir, into_sandbox_calib,
+                        accept_changes, dry_run):
+    """Copy the masters of epochs from the reduction tree into the calibration set in use (sdss/lvmdrp#327)
+
+    The masters drp calibrations long-term made for each epoch (redux/<label>/0011XX/11111/<epoch>/calib:
+    bias, traces, wavelength and LSF, twilight flats) replace those of the same name in <set>/<epoch>/. A
+    symbolic link in the set is replaced by the file, so the set it points to is never written. The shared
+    sandbox/calib is refused unless --into-sandbox-calib. A set with a MANIFEST.csv (drp calibrations
+    build-calib-set) is checked against it first, and its manifest and README.txt are updated afterwards.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged
 
     # parse calibration MJDs
     epochs = {}
@@ -949,18 +961,38 @@ def create_longterm_tag(mjd, mjd_list, mjd_range, from_epochs, epochs_file, vers
         mjds = sorted(list(epochs.keys()))
 
     for mjd in mjds:
-        flavors = []
-        [flavors.extend(CALIBRATION_MAPPINGS.get(calname, [calname])) for calname in CALIBRATION_TYPES]
-        tag_longterm_calibrations(mjd=mjd, version=version, flavors=flavors, dry_run=dry_run)
+        try:
+            tag_longterm_calibrations(mjd=mjd, calib_dir=calib_dir, into_sandbox_calib=into_sandbox_calib,
+                                      dry_run=dry_run, accept_changes=accept_changes)
+        except CalibrationSetChanged as err:
+            raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                       'give --accept-changes to go ahead') from err
+        except (ValueError, FileNotFoundError) as err:
+            raise click.ClickException(f'epoch {mjd}: {err}') from err
 
 
-@cli.command('tag-pixelflats', short_help='Tag pixel flats for a pipeline version', context_settings=dict(show_default=True))
+@cli.command('tag-pixelflats', short_help='Copy the pixel flats of an epoch into the calibration set in use', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, required=True, help='Pixel-flat epoch MJD to tag')
-@click.option('--version', type=str, default=drpver, help='Version of the calibration set')
+@click.option('--version', type=str, default=drpver, help='Version label of the reduction that made the pixel flats')
+@click.option('--calib-dir', type=str, default=None, help='the calibration set to copy into; default: the calibration directory in use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR)')
+@click.option('--into-sandbox-calib', is_flag=True, default=False, help='allow copying into the shared sandbox/calib, which is refused otherwise')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the set differs from its MANIFEST.csv (something changed underneath it)')
 @click.option("--dry-run", is_flag=True, default=False, help="Show source and destination paths without copying files")
-def create_pixelflats_tag(mjd, version, dry_run):
-    """Copy the single pixel-flat epoch into the sandbox calibration directory."""
-    tag_pixelflats(epoch_mjd=mjd, version=version, dry_run=dry_run)
+def create_pixelflats_tag(mjd, version, calib_dir, into_sandbox_calib, accept_changes, dry_run):
+    """Copy the pixel flats of an epoch into pixelmasks/ of the calibration set in use (sdss/lvmdrp#327).
+
+    A symbolic link in the set is replaced by the file, so the set it points to is never written. The
+    shared sandbox/calib is refused unless --into-sandbox-calib.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged
+    try:
+        tag_pixelflats(epoch_mjd=mjd, version=version, dry_run=dry_run, calib_dir=calib_dir,
+                       into_sandbox_calib=into_sandbox_calib, accept_changes=accept_changes)
+    except CalibrationSetChanged as err:
+        raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                   'give --accept-changes to go ahead') from err
+    except (ValueError, FileNotFoundError) as err:
+        raise click.ClickException(str(err)) from err
 
 
 def _parse_artifact_bins(ctx, param, value):

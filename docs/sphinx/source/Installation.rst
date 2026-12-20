@@ -154,7 +154,8 @@ This command downloads the files using ``sdss-access`` into the calibration dire
 ``drp run`` uses: ``--calib-dir`` if given, otherwise ``calib_dir`` in ``lvmdrp.yaml``,
 otherwise ``$LVM_MASTER_DIR`` (see :ref:`calib-dir`). The files come from the same path
 below the SAS root at Utah, so the directory must be inside ``$SAS_BASE_DIR``. By default
-this is ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``. The directory is created if needed.
+this is the set named in ``lvmdrp.yaml`` (``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_<name>/``).
+The directory is created if needed.
 
 To download all calibration epochs:
 

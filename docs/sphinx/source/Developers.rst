@@ -29,8 +29,8 @@ The version label, not the code version, decides where the DRP writes:
 - the drpall, ``$LVM_SPECTRO_REDUX/<label>/drpall-<label>.fits`` (and ``.h5``).
 
 It is also written into the products as the header keyword ``DRPVER``. The master
-calibrations are read from the calibration directory (``$LVM_MASTER_DIR`` unless another
-is chosen, see :ref:`calib-dir`) and do not depend on the version.
+calibrations are read from the calibration directory (the set named by ``calib_dir`` in
+``lvmdrp.yaml``, see :ref:`calib-dir`), which does not depend on the label.
 
 When the code version changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -130,7 +130,8 @@ Entries
    * - ``calib_dir``
      - The calibration directory, in place of ``$LVM_MASTER_DIR`` (same layout). A relative
        path is taken from ``$SAS_BASE_DIR/sdsswork/lvm/``, e.g. ``sandbox/calib_<version>``.
-       Empty (the default): ``$LVM_MASTER_DIR``. See :ref:`calib-dir`.
+       The development branch names its own set, ``sandbox/calib_<version>dev``. Empty:
+       ``$LVM_MASTER_DIR``. See :ref:`calib-dir`.
      - Every ``drp`` command, when it starts (``--calib-dir`` takes precedence);
        ``drp get-calibs``, which downloads that directory; ``envcheck``.
    * - ``drpver``
@@ -150,10 +151,15 @@ Entries
 Choosing the calibration directory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``calib_dir`` is empty by default, so the calibration directory is ``$LVM_MASTER_DIR``
-(``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib`` unless it is set in the shell), and
-``drp get-calibs`` downloads that directory. To work with another calibration set, set
-``$LVM_MASTER_DIR`` in the shell, or give ``--calib-dir`` to each command. Tools that
+The development branch names its calibration set in ``lvmdrp.yaml``,
+``calib_dir: sandbox/calib_<version>dev``, with the matching ``drpver: <version>dev``, so
+that development and tests do not read or write the shared ``sandbox/calib``;
+``drp get-calibs`` downloads that set. To work with another calibration set, give
+``--calib-dir`` to each command, or set ``calib_dir`` in a personal configuration file
+(``$LVM_MASTER_DIR`` in the shell is used only when ``calib_dir`` is empty). A test of new
+calibrations gets a set of its own: make it with ``drp calibrations build-calib-set`` from
+the development set, copy the new masters into it with ``drp calibrations create-tag
+--calib-dir <set>``, and reduce with ``--calib-dir <set>``. Tools that
 use ``sdss_access`` (an ``Access`` or ``Path``) reset ``$LVM_MASTER_DIR`` to
 ``sandbox/calib`` for themselves and for every program they start, so a launcher that
 uses ``sdss_access`` should pass ``--calib-dir`` to the ``drp`` commands it runs.

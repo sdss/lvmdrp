@@ -27,10 +27,10 @@ makes them::
 
     $SAS_BASE_DIR/sdsswork/lvm/spectro/redux/<drpver>/0011XX/11111/<epoch>/calib/
 
-and are copied by ``drp calibrations create-tag`` into the calibration directory
-the science reductions read, ``$LVM_MASTER_DIR/<epoch>/`` (by default
-``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/<epoch>/``; see
-`Running the Calibration Pipeline`_). They are selected at science-reduction time
+and are copied by ``drp calibrations create-tag`` into the calibration set the
+science reductions read, ``<calibration directory>/<epoch>/`` (the set named by
+``calib_dir`` in ``lvmdrp.yaml``; see `Running the Calibration Pipeline`_ and
+:ref:`calib-dir`). They are selected at science-reduction time
 by :func:`~lvmdrp.utils.paths.get_calib_paths`, which searches for the most
 appropriate epoch given the science MJD.
 
@@ -432,15 +432,23 @@ commands::
     # Undo a previously applied correction
     drp calibrations fiberflat-corrections -m <mjd> --undo-correction
 
-The masters are then copied into the calibration directory that science
-reductions read::
+The masters are then copied into the calibration set that science reductions
+read::
 
-    drp calibrations create-tag -m <epoch> --version <version>
+    drp calibrations create-tag -m <epoch>
+    drp calibrations create-tag -m <epoch> --calib-dir $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_<name>
 
-``create-tag`` copies the masters of the epoch from the reduction tree into
-``$LVM_MASTER_DIR/<epoch>/``, **replacing the files of the same name there**, and
-then snapshots that epoch into ``sandbox/calib_<version>/<epoch>/``. Science
-reductions read ``$LVM_MASTER_DIR``, not the snapshot.
+``create-tag`` copies the masters of the epoch (bias, traces, wavelength and LSF,
+twilight flats) from the reduction tree into ``<set>/<epoch>/`` of the calibration
+set in use (``--calib-dir``, else ``calib_dir`` in ``lvmdrp.yaml``), **replacing the
+files of the same name there**. A symbolic link in the set is replaced by the file,
+so the set it points to is not changed. The shared ``sandbox/calib`` is refused
+unless ``--into-sandbox-calib`` is given. If the set has a ``MANIFEST.csv`` (made by
+``build-calib-set``), ``create-tag`` first checks the set against it and stops if
+anything changed underneath (``--accept-changes`` goes ahead), then updates the
+manifest and adds a note to the set's ``README.txt``. ``--dry-run`` lists what
+would be copied. ``drp calibrations tag-pixelflats`` copies pixel flats into
+``pixelmasks/`` of the set in use in the same way.
 
 Several epochs can be run as a batch, one job per epoch, through Slurm at Utah or on the
 current machine with ``--local`` (see :doc:`RunningAtUtah` and Batch Runs in :doc:`Overview`)::
@@ -698,8 +706,9 @@ calibrations are derived from the science frames themselves.
 Choosing the Calibration Directory
 ----------------------------------
 
-By default the DRP reads its master calibrations from ``$LVM_MASTER_DIR``
-(``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib``). Another directory can be used
+By default the DRP reads its master calibrations from the set named by
+``calib_dir`` in ``lvmdrp.yaml``, or from ``$LVM_MASTER_DIR``
+(``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib``) if it names none. Another directory can be used
 instead, for example a copy of the calibrations, or a tree of links to them in
 which some files have been replaced. It must have the same layout as
 ``$LVM_MASTER_DIR``: ``<mjd>/lvm-m<kind>-<camera>.fits``, ``pixelmasks/``,
