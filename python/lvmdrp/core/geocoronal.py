@@ -14,7 +14,8 @@ the Hα that the sky telescopes measure at the darkest WHAM fields.
 The estimate is in the convention of the DRP products: the geocoronal Hα that the
 telescope's spectrum contains, corrected for extinction at that telescope's own airmass,
 as if it were celestial. It includes the faint level that does not fall with the shadow
-height (``rbg``).
+height (``rbg``). The values are in Rayleigh; the header comments give 1 R as Hα line flux
+in one fiber (``RAYLEIGH_FIBER``, erg/s/cm2), the units of the spectra.
 
 The constants and the per-half-night values come from a table file in the calibration
 directory (``geocoronal/<name>``, ``geocoronal_table`` in lvmdrp.yaml). Each row covers
@@ -36,7 +37,12 @@ from lvmdrp import log
 
 # 1 Rayleigh in erg/s/cm2/arcsec2 at Hα
 RAYLEIGH_CGS = 5.661e-18
-UNIT_COMMENT = f'[R={RAYLEIGH_CGS:.3e} erg/s/cm2/arcsec2]'
+# a fiber on the sky (35.3 arcsec across), and 1 Rayleigh as Hα line flux in one fiber (erg/s/cm2), the
+# units of the spectra
+FIBER_DIAMETER = 35.3
+FIBER_AREA = np.pi * (FIBER_DIAMETER / 2) ** 2
+RAYLEIGH_FIBER = RAYLEIGH_CGS * FIBER_AREA
+UNIT_COMMENT = f'[R={RAYLEIGH_FIBER:.3e} erg/s/cm2/fiber]'
 
 TELESCOPES = ('SCI', 'SKYE', 'SKYW')
 AIRMASS_KEYS = {'SCI': 'SCIAM', 'SKYE': 'SKYEAM', 'SKYW': 'SKYWAM'}

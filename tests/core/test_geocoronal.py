@@ -100,6 +100,18 @@ def test_header_cards(table):
         assert card.comment in card.image
     # the values are rounded to 3 decimals
     assert cards['HIERARCH SKY SCI_GEO_BEST'][0] == round(cards['HIERARCH SKY SCI_GEO_BEST'][0], 3)
+    # the comments give 1 R as Halpha line flux in one fiber, the units of the spectra
+    assert G.RAYLEIGH_FIBER == pytest.approx(5.540e-15, rel=1e-3)
+    assert cards['HIERARCH SKY SCI_GEO_BEST'][1] == 'Ha best [R=5.540e-15 erg/s/cm2/fiber]'
+    # without an estimate (-999) the cards fit too
+    none = G.header_cards(table, iso(SJD), {'SCI': -999.0, 'SKYE': None, 'SKYW': 500.0},
+                          {'SCI': 1.2, 'SKYE': 1.1, 'SKYW': 0.5})
+    assert none['HIERARCH SKY SKYW_GEO_FLAG'][0] == G.FLAG_NONE
+    hdr = fits.Header()
+    for key, (value, comment) in none.items():
+        hdr[key] = (value, comment)
+    for card in hdr.cards:
+        assert len(card.image) == 80 and card.comment in card.image
 
 
 @pytest.mark.parametrize('drop', [dict(drop_header='ALPHA'), dict(drop_column='RBG')])

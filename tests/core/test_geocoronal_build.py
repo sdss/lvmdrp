@@ -190,6 +190,8 @@ def test_build_from_measurements(tmp_path):
                     output_name='geo.fits', calib_dir=str(tmp_path / 'calib'))
     assert path == str(tmp_path / 'calib' / 'geocoronal' / 'geo.fits')
     assert len(fits.getdata(path, 'HALFNIGHTS')) == 26
+    # CALIBDIR names the directory written into, not the calibration directory in use
+    assert fits.getheader(path)['CALIBDIR'] == str(tmp_path / 'calib')
 
 
 def test_wham_fields_in_package():

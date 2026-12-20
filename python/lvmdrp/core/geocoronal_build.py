@@ -45,8 +45,7 @@ FIELD_RADIUS = 1.0                    # deg, sky telescope to WHAM field
 SKY_TELESCOPES = {'skye': 'SkyE', 'skyw': 'SkyW'}
 
 # line fit
-FIBER_DIAMETER = 35.3                 # arcsec
-FIBER_AREA = np.pi * (FIBER_DIAMETER / 2) ** 2
+FIBER_AREA = geocoronal.FIBER_AREA    # arcsec2
 LINE_WINDOW = (6559.0, 6566.0)
 LINE_CENTER, LINE_SIGMA = 6562.79, 0.65
 CONTINUUM_WINDOW = (6530.0, 6600.0)
@@ -515,8 +514,13 @@ def fit_table(meas: Table, first_mjd: int, last_mjd: int, constants=None):
                 rbg_global=float(rbg_global), err_fraction=errors, rows=rows, used=used)
 
 
-def table_header(result: dict, drpver: str, first_mjd: int, last_mjd: int, built: str) -> fits.Header:
-    """The primary header of a table: model, constants, global values, errors and provenance."""
+def table_header(result: dict, drpver: str, first_mjd: int, last_mjd: int, built: str,
+                 calib_dir: Optional[str] = None) -> fits.Header:
+    """The primary header of a table: model, constants, global values, errors and provenance.
+
+    ``CALIBDIR`` is `calib_dir`, the calibration directory the table is written into, if given;
+    otherwise the calibration directory in use.
+    """
     from lvmdrp.core.constants import add_provenance
 
     ext = os.path.join(os.getenv('LVMCORE_DIR', ''), 'etc', 'lco_extinction.txt')
@@ -545,12 +549,17 @@ def table_header(result: dict, drpver: str, first_mjd: int, last_mjd: int, built
             ('BUILT', built, 'date built'),
             ('CODE', 'drp geocoronal build', 'built by')):
         hdr[key] = (value, comment)
-    return add_provenance(hdr)
+    add_provenance(hdr)
+    if calib_dir:
+        hdr['CALIBDIR'] = (calib_dir, 'calibration directory')
+    return hdr
 
 
 def write_table(path: str, result: dict, drpver: str, first_mjd: int, last_mjd: int,
-                built: Optional[str] = None) -> str:
+                built: Optional[str] = None, calib_dir: Optional[str] = None) -> str:
     """Writes a table; an existing file of the same name is moved to ``<name>.old.fits``.
+
+    `calib_dir` is recorded as ``CALIBDIR`` (:func:`table_header`).
 
     Returns:
         the path written.
@@ -558,7 +567,7 @@ def write_table(path: str, result: dict, drpver: str, first_mjd: int, last_mjd: 
     built = built or datetime.date.today().isoformat()
     used = result['used']
     meas = Table({c: used[c] for c in ('EXPNUM', 'SJD', 'HALF', 'TEL', 'FIELD', 'H', 'X', 'FLUX', 'ERR')})
-    hdus = fits.HDUList([fits.PrimaryHDU(header=table_header(result, drpver, first_mjd, last_mjd, built)),
+    hdus = fits.HDUList([fits.PrimaryHDU(header=table_header(result, drpver, first_mjd, last_mjd, built, calib_dir)),
                          fits.BinTableHDU(result['rows'], name=geocoronal.ROWS_EXTENSION),
                          fits.BinTableHDU(meas, name='MEASUREMENTS')])
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
@@ -637,5 +646,8 @@ def build(drpver: str, first_mjd: int = FIRST_MJD, last_mjd: int = LAST_MJD,
 
     result = fit_table(meas, first_mjd, last_mjd)
     name = output_name or table_file_name(drpver, today)
+    if calib_dir is None:
+        from lvmdrp.core.constants import get_masters_dir
+        calib_dir = get_masters_dir()
     path = geocoronal.table_path(name, calib_dir=calib_dir)
-    return write_table(path, result, drpver, first_mjd, last_mjd, built=today.isoformat())
+    return write_table(path, result, drpver, first_mjd, last_mjd, built=today.isoformat(), calib_dir=calib_dir)
