@@ -1572,6 +1572,7 @@ def _collect_header_data(filename: str) -> dict:
                         'sci_rms_senb': 'SCISENRB', 'sci_rms_senr': 'SCISENRR', 'sci_rms_senz': 'SCISENRZ',
                         'mod_rms_senb': 'MODSENRB', 'mod_rms_senr': 'MODSENRR', 'mod_rms_senz': 'MODSENRZ',
                         'fluxcal': 'FLUXCAL',
+                        'fluxcal_b': 'FLUXCALB', 'fluxcal_r': 'FLUXCALR', 'fluxcal_z': 'FLUXCALZ',
                         # sci
                         'sci_ra': 'SCIRA', 'sci_dec': 'SCIDEC',
                         'sci_pa': 'SCIPA', 'sci_amass': 'SCIAM', 'sci_astsrc': 'SCIASRC',
@@ -1749,7 +1750,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     # set min column sizes for some columns
     min_itemsize = {'skye_name': 20, 'skyw_name': 20, 'location': 120, 'agcam_location': 120,
                     'object': 24, 'filename': 120, 'obstime': 23, 'drpver': 15,
-                    'fluxcal': 5, 'sci_astsrc': 15, 'skye_astsrc': 15, 'skyw_astsrc': 15}
+                    'fluxcal': 5, 'fluxcal_b': 5, 'fluxcal_r': 5, 'fluxcal_z': 5, 'sci_astsrc': 15, 'skye_astsrc': 15, 'skyw_astsrc': 15}
     min_itemsize.update({colname: 12 for colname, (_, dt) in corrections.items() if dt == 'str'})
 
     # write to pytables hdf5
