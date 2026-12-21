@@ -8,12 +8,24 @@ from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
 
-from lvmdrp.core import extinction, fluxref
+from lvmdrp.core import extinction, fluxcal, fluxref
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions.fluxCalMethod import apply_fluxcal, reference_check, sci_common_factor
 from lvmdrp.main import read_fibermap
 
 WAVE_B = 3600 + 0.5 * np.arange(4401)
+TRANSMISSION = 0.9
+
+
+class _Telluric:
+    """ a stand-in for the telluric model (whose file is in the calibration directory): transmission 0.9 """
+    def match_to_data(self, wave, lsf, pwv, airmass=1.0, lsf_in_wavelength=True):
+        return np.full(np.asarray(wave).shape, TRANSMISSION)
+
+
+@pytest.fixture(autouse=True)
+def telluric(monkeypatch):
+    monkeypatch.setattr(fluxcal, 'TelluricCalculator', _Telluric)
 
 
 def _header_file(path, cam, factors, ratios=None, refn=60500):
@@ -90,8 +102,7 @@ def test_apply_fluxcal_sci_scales_the_reference(tmp_path, reference):
     assert fframe._header['FLUXCAL'] == 'SCI'
     assert np.allclose(fframe._fluxcal_sci['mean'].value, 1.1 * 5e-14, rtol=1e-6, atol=0)
     # science rows: the reference times the factor, with the telluric transmission at the Science airmass
-    trans = extinction.telluric_transmissions(WAVE_B, np.full(WAVE_B.size, 2.0), fframe._header, [1.2])[1.2]
-    expected = 1.1 * 5e-14 / trans * 10 ** (0.4 * extinction.extinction_curve(WAVE_B) * 1.2) / 900.0
+    expected = 1.1 * 5e-14 / TRANSMISSION * 10 ** (0.4 * extinction.extinction_curve(WAVE_B) * 1.2) / 900.0
     row = np.flatnonzero(slitmap['targettype'] == 'science')[0]
     assert np.allclose(fframe._data[row], expected, rtol=1e-5, atol=0)
 
