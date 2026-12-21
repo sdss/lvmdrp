@@ -95,6 +95,31 @@ def test_no_night_in_the_segment():
     assert ref.curve('r', 60970) is None
 
 
+def test_compare_with_reference():
+    wave = {c: np.linspace(lo - 50, hi + 50, 500) for c, (lo, _, hi) in fluxref.CHECK_BANDS.items()}
+    grey = {c: (wave[c], np.full(500, 1.2)) for c in 'brz'}
+    # MOD: all channels 20 % low (clouds), it passes; STD: z with a slope; SCI: b 30 % off the others
+    ratios = {c: {'MOD': grey[c],
+                  'STD': (wave[c], np.where(wave[c] > fluxref.CHECK_BANDS[c][1], 1.3, 1.0) if c == 'z'
+                          else np.ones(500)),
+                  'SCI': (wave[c], np.full(500, 1.3 if c == 'b' else 1.0))} for c in 'brz'}
+    out = fluxref.compare_with_reference(ratios)
+    assert out['r']['MOD']['level'] == pytest.approx(100 * np.log(1.2))
+    assert all(out[c]['MOD']['reason'] == '' and abs(out[c]['MOD']['colour']) < 1e-9 for c in 'brz')
+    assert out['z']['STD']['shape'] == pytest.approx(100 * np.log(1.3)) and 'shape' in out['z']['STD']['reason']
+    assert out['b']['SCI']['reason'] == 'colour' and out['r']['SCI']['reason'] == ''
+    # a method without a curve has no level and no reason
+    out = fluxref.compare_with_reference({'b': {'STD': (wave['b'], np.full(500, np.nan))}})
+    assert np.isnan(out['b']['STD']['level']) and out['b']['STD']['reason'] == ''
+
+
+@pytest.mark.parametrize('method, failed, used', [('MOD', [], 'MOD'), ('STD', ['STD'], 'MOD'),
+                                                  ('MOD', ['MOD'], 'SCI'), ('SCI', ['SCI', 'MOD'], 'STD'),
+                                                  ('STD', ['MOD', 'STD', 'SCI'], 'NONE')])
+def test_replacement(method, failed, used):
+    assert fluxref.replacement(method, failed) == used
+
+
 def test_load_reference(tmp_path):
     paths = [_fframe(tmp_path / f'{c}.fits', c, 60500, 5e-14) for c in 'brz']
     fluxref.build('test', paths=paths, calib_dir=str(tmp_path), output_name='ref.fits')

@@ -193,6 +193,9 @@ them, so the choice only changes which one is applied.
   weighted mean of its stars, and the exposure the median of the three channels. The
   telluric transmission is applied as for ``MOD``. Without a table, each channel scales
   the fixed mean curves of lvmcore on its own
+- With a reference table, each method's curve is checked against it in shape and colour
+  before any channel is calibrated, and a method that fails is replaced (see
+  :ref:`fluxcal-reference`)
 
 **Apply Flux Calibration** (:func:`~lvmdrp.functions.fluxCalMethod.apply_fluxcal`):
 

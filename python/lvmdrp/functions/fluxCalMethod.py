@@ -125,6 +125,91 @@ def sci_common_factor(in_rsss):
     return factor
 
 
+def reference_check(in_rsss, reference, limit=fluxref.CHECK_LIMIT):
+    """Check the flux calibrations of an exposure against the reference curves of its night.
+
+    For each channel and method (MOD, STD, SCI) the curve that :func:`apply_fluxcal` would apply is
+    compared with the reference (:func:`lvmdrp.core.fluxref.compare_with_reference`): MOD as it is (both
+    are free of the atmosphere), STD and SCI against the reference with the telluric transmission of the
+    exposure; a SCI that scales the reference is its factor. A shape within the channel or a colour
+    between channels beyond `limit` fails the method in that channel, and :func:`apply_fluxcal` then uses
+    another one. Written into each channel's file: ``FR<M>L<C>``, ``FR<M>S<C>``, ``FR<M>C<C>`` (level,
+    shape and colour, 100 ln) for method ``<M>`` and channel ``<C>``, ``FRFAIL<C>`` (the methods that
+    fail, or 'none'), ``FRREFN<C>`` (the night of the reference).
+
+    Parameters
+    ----------
+    in_rsss : list of str
+        the resampled frames of the three channels, after :func:`fluxcal_standard_stars`,
+        :func:`fluxcal_sci_ifu_stars` and :func:`sci_common_factor`
+    reference : lvmdrp.core.fluxref.FluxReference or None
+        the reference curves; None: no check
+    limit : float, optional
+        largest shape and colour that pass
+
+    Returns
+    -------
+    dict or None
+        ``{channel: {method: dict(level, shape, colour, reason)}}``, or None without a reference
+    """
+    if reference is None:
+        return None
+    ratios, nights = {}, {}
+    for path in in_rsss:
+        rss = loadRSS(path)
+        header = rss._header
+        channel = str(header["CCD"]).lower()[:1]
+        night = reference.night(channel, fluxref.night_of(header))
+        ref = reference.curve(channel, fluxref.night_of(header), wave=rss._wave)
+        if ref is None:
+            log.warning(f"no reference curve for {channel}: its flux calibration is not checked")
+            continue
+        nights[channel] = night
+        lsf = np.nanmedian(rss._lsf, axis=0) if rss._lsf.ndim == 2 else rss._lsf
+        trans = extinction.telluric_transmissions(rss._wave, lsf, header, [header["SCIAM"]])[float(header["SCIAM"])]
+        # the mean curves as apply_fluxcal computes them
+        means = {}
+        for method, table in (("MOD", rss._fluxcal_mod), ("STD", rss._fluxcal_std)):
+            cols = [c for c in table.colnames if c not in ("mean", "rms")]
+            means[method] = biweight_location(table[cols].to_pandas().values, axis=1, ignore_nan=True)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratios[channel] = {"MOD": (rss._wave, means["MOD"] / ref),
+                               "STD": (rss._wave, means["STD"] * trans / ref)}
+            sci_factor = header.get("SCIK")
+            if header.get("SCIREFN") is not None and sci_factor is not None and sci_factor > 0:
+                ratios[channel]["SCI"] = (rss._wave, np.full(rss._wave.size, float(sci_factor)))
+            else:
+                cols = [c for c in rss._fluxcal_sci.colnames if c not in ("mean", "rms")]
+                arr = rss._fluxcal_sci[cols].to_pandas().values
+                weights = _sci_star_weights(header, cols, channel)
+                lo, _, hi = fluxref.CHECK_BANDS[channel]
+                sci = np.full(rss._wave.size, np.nan)
+                for k in np.flatnonzero((rss._wave >= lo) & (rss._wave <= hi)):
+                    sci[k] = weighted_biweight_location(arr[k, :], weights)
+                ratios[channel]["SCI"] = (rss._wave, sci * trans / ref)
+    results = fluxref.compare_with_reference(ratios, limit=limit)
+    for path in in_rsss:
+        with fits.open(path, mode="update") as hdus:
+            hdr = hdus[0].header
+            channel = str(hdr["CCD"]).lower()[:1]
+            if channel not in results:
+                continue
+            cam = channel.upper()
+            failed = []
+            for method, row in results[channel].items():
+                for q, name in (("L", "level"), ("S", "shape"), ("C", "colour")):
+                    value = row[name]
+                    hdr[f"FR{method}{q}{cam}"] = (round(float(value), 2) if np.isfinite(value) else -999.9,
+                                                  f"{method} {name} against the reference in {channel}")
+                if row["reason"]:
+                    failed.append(method)
+                    log.warning(f"{method} in {channel} fails the check against the reference: {row['reason']} "
+                                f"(level {row['level']:.1f}, shape {row['shape']:.1f}, colour {row['colour']:.1f})")
+            hdr[f"FRFAIL{cam}"] = (",".join(failed) or "none", f"methods failing the reference check in {channel}")
+            hdr[f"FRREFN{cam}"] = (nights[channel], f"night of the reference curve in {channel}")
+    return results
+
+
 def weighted_biweight_location(data, weights, c=6.0):
     """Biweight location combining astropy's outlier-robustness with an external
     per-point prior weight (e.g. from SCI_RATIO_WEIGHT_CAP-capped star/sky ratios).
@@ -280,6 +365,15 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     fframe._fluxcal_sci["rms"] = sci_rms * u.Unit("erg / (ct cm2)")
 
     # check for flux calibration data
+    # a method that failed the check against the reference (reference_check): the first that passed
+    failed = [m for m in str(fframe._header.get(f"FRFAIL{channel.upper()}", "none")).split(",")
+              if m in ("MOD", "STD", "SCI")]
+    if method in failed:
+        new_method = fluxref.replacement(method, failed)
+        log.warning(f"{method} fails the check against the reference in {channel}, using {new_method}")
+        rss.add_header_comment(f"{method} fails the check against the reference in {channel}, using {new_method}")
+        method = new_method
+
     if method == "NONE":
         log.info("skipping flux calibration")
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")

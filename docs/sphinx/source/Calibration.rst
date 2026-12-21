@@ -370,6 +370,23 @@ name is kept as ``<name>.old.fits``. The reductions use the table named by
 ``fluxcal_reference`` in the ``science_reduction`` section of ``lvmdrp.yaml``; with no
 name, or if the table is missing, ``SCI`` scales the fixed mean curves of lvmcore.
 
+With a reference, every exposure's flux calibrations are also checked against it before
+any is applied (:func:`~lvmdrp.functions.fluxCalMethod.reference_check`). For each channel
+and method (``MOD``, ``STD``, ``SCI``), with the telluric transmission of the exposure
+where the method's curve includes it:
+
+- the level, 100 ln of the median ratio to the reference in a band clear of strong
+  telluric absorption (b 4000–5500 Å, r 6000–6800 Å, z 8400–8900 Å), is recorded only:
+  clouds change it, and the curve of the exposure is then the right one;
+- the shape, the level of the upper half of the band minus that of the lower half, and
+  the colour, the level minus the median level of the three channels, must be within 10.
+
+A method that fails in a channel is replaced there by the first of ``MOD``, ``SCI`` and
+``STD`` that passes (``NONE`` if none does), and the frame's header says so. The values
+are in the header: ``FR<M>L<C>``, ``FR<M>S<C>`` and ``FR<M>C<C>`` for method ``<M>`` in
+channel ``<C>``, ``FRFAIL<C>`` the methods that fail, ``FRREFN<C>`` the night of the
+reference.
+
 Running the Calibration Pipeline
 ---------------------------------
 

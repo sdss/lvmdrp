@@ -37,7 +37,7 @@ from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames
 from lvmdrp.core import fluxcal, fluxref
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection, \
-    sci_common_factor
+    sci_common_factor, reference_check
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
                                    update_summary_file, convert_h5_to_fits, drpall_path)
@@ -1621,8 +1621,9 @@ def science_reduction(expnum: int,
                 fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
                 fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir(), reference=reference)
 
-        # with a reference, one SCI factor for the three channels
+        # with a reference, one SCI factor for the three channels, and each method checked against it
         sci_common_factor(hsci_all_bands)
+        reference_check(hsci_all_bands, reference)
 
         for channel, hsci_path in zip("brz", hsci_all_bands):
             # flux-calibrate each channel

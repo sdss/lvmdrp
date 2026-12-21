@@ -42,6 +42,14 @@ DEFAULT_HALF_WINDOW = 7
 # a MOD curve is used if this many standard stars have a sensitivity, as in apply_fluxcal
 MIN_GOOD_STANDARDS = 8
 MAX_MEAN_SENSITIVITY = 1e-12
+# the check of the flux calibration against the reference: bands clear of the strong telluric absorption
+# (lower, middle, upper edge, A), and the limit (100 ln, about per cent) on the shape within a channel and on
+# the colour between channels; the level is recorded but not checked (clouds change it, and the curve of the
+# exposure is then the right one)
+CHECK_BANDS = {'b': (4000, 4750, 5500), 'r': (6000, 6400, 6800), 'z': (8400, 8650, 8900)}
+CHECK_LIMIT = 10.0
+# the method used instead of one that fails the check: the first of these that passes
+CHECK_ORDER = ('MOD', 'SCI', 'STD')
 
 
 class FluxReference:
@@ -144,6 +152,59 @@ def load_reference(name: Optional[str], calib_dir: Optional[str] = None) -> Opti
     if not name:
         return None
     return _load(table_path(name, calib_dir))
+
+
+# --- the check of the flux calibration
+
+def _log_ratio(wave, ratio, lo, hi):
+    sel = (wave >= lo) & (wave <= hi) & np.isfinite(ratio) & (ratio > 0)
+    return 100 * np.log(np.median(ratio[sel])) if sel.any() else np.nan
+
+
+def compare_with_reference(ratios: dict, limit: float = CHECK_LIMIT) -> dict:
+    """Each method's curve against the reference, per channel: level, shape and colour.
+
+    Args:
+        ratios: ``{channel: {method: (wave, ratio)}}``, ``ratio`` the method's curve over the reference
+            (both with, or both without, the telluric absorption).
+        limit: the largest shape and colour that pass.
+
+    Returns:
+        ``{channel: {method: dict(level, shape, colour, reason)}}``: ``level`` 100 ln of the median ratio in
+        the band (:data:`CHECK_BANDS`), ``shape`` the level of the upper half of the band minus that of the
+        lower half, ``colour`` the level minus the median level of the method's channels; ``reason`` is
+        '' if the curve passes (or has no level), else 'shape', 'colour' or 'shape, colour'.
+    """
+    out = {}
+    for channel, methods in ratios.items():
+        lo, mid, hi = CHECK_BANDS[channel]
+        out[channel] = {}
+        for method, (wave, ratio) in methods.items():
+            wave, ratio = np.asarray(wave, float), np.asarray(ratio, float)
+            out[channel][method] = dict(level=_log_ratio(wave, ratio, lo, hi),
+                                        shape=_log_ratio(wave, ratio, mid, hi) - _log_ratio(wave, ratio, lo, mid))
+    for method in {m for c in out.values() for m in c}:
+        levels = [out[c][method]['level'] for c in out if method in out[c]]
+        median = np.nanmedian(levels) if np.isfinite(levels).any() else np.nan
+        for c in out:
+            if method not in out[c]:
+                continue
+            row = out[c][method]
+            row['colour'] = row['level'] - median
+            reasons = [name for name in ('shape', 'colour') if np.isfinite(row[name]) and abs(row[name]) > limit]
+            row['reason'] = ', '.join(reasons)
+    return out
+
+
+def replacement(method: str, failed) -> str:
+    """The method used instead of `method`: itself if it did not fail, else the first of
+    :data:`CHECK_ORDER` that did not fail, else 'NONE'."""
+    if method not in failed:
+        return method
+    for m in CHECK_ORDER:
+        if m not in failed:
+            return m
+    return 'NONE'
 
 
 # --- building a table

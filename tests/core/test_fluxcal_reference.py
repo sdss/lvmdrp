@@ -10,7 +10,7 @@ from astropy.table import Table
 
 from lvmdrp.core import extinction, fluxref
 from lvmdrp.core.rss import RSS
-from lvmdrp.functions.fluxCalMethod import apply_fluxcal, sci_common_factor
+from lvmdrp.functions.fluxCalMethod import apply_fluxcal, reference_check, sci_common_factor
 from lvmdrp.main import read_fibermap
 
 WAVE_B = 3600 + 0.5 * np.arange(4401)
@@ -46,8 +46,9 @@ def test_sci_common_factor_without_a_reference(tmp_path):
     assert 'SCIK' not in fits.getheader(paths[0])
 
 
-def _h_file(path, cards):
-    """ a minimal resampled b frame with the SCI table, its stars' curves all 9e-14 """
+def _h_file(path, cards, std_upper=6e-14):
+    """ a minimal resampled b frame with the SCI table, its stars' curves all 9e-14; STD 6e-14, from 4750 A
+    `std_upper` """
     slitmap = read_fibermap(as_table=True)
     nfib, nwave = len(slitmap), WAVE_B.size
     header = fits.Header({'EXPOSURE': 1, 'CCD': 'b', 'SCIAM': 1.2, 'SKYEAM': 1.2, 'SKYWAM': 1.2, 'EXPTIME': 900.0,
@@ -61,7 +62,7 @@ def _h_file(path, cards):
         header[f'SCI{i}BRT'] = 1.0
     header.update(cards)
     unit = u.Unit('erg / (ct cm2)')
-    std = Table({f'STD{i}SEN': np.full(nwave, 6e-14) for i in range(1, 16)})
+    std = Table({f'STD{i}SEN': np.where(WAVE_B < 4750, 6e-14, std_upper) for i in range(1, 16)})
     sci = Table({f'SCI{i}SEN': np.full(nwave, 9e-14 if i <= 3 else np.nan) for i in range(1, 16)})
     mod = Table({f'STD{i}SEN': np.full(nwave, 6e-14) for i in range(1, 16)})
     for t in (std, sci, mod):
@@ -100,3 +101,23 @@ def test_apply_fluxcal_sci_without_the_factor(tmp_path, reference):
     h, _ = _h_file(tmp_path / 'h.fits', {})
     fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='SCI', reference=reference)
     assert np.allclose(fframe._fluxcal_sci['mean'].value, 9e-14, rtol=1e-6, atol=0)
+
+
+def test_reference_check_switches_a_failing_method(tmp_path, reference):
+    # STD 50 % higher in the upper half of the band: its shape fails; MOD and SCI pass
+    h, _ = _h_file(tmp_path / 'h.fits', {}, std_upper=9e-14)
+    results = reference_check([h], reference)
+    assert results['b']['STD']['reason'] == 'shape' and results['b']['MOD']['reason'] == ''
+    header = fits.getheader(h)
+    assert header['FRFAILB'] == 'STD' and header['FRREFNB'] == 60500
+    assert header['FRMODLB'] == pytest.approx(100 * np.log(6 / 5), abs=0.01)
+    fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='STD', reference=reference)
+    assert fframe._header['FLUXCAL'] == 'MOD'
+
+
+def test_reference_check_without_a_reference(tmp_path):
+    h, _ = _h_file(tmp_path / 'h.fits', {}, std_upper=9e-14)
+    assert reference_check([h], None) is None
+    assert 'FRFAILB' not in fits.getheader(h)
+    fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='STD')
+    assert fframe._header['FLUXCAL'] == 'STD'
