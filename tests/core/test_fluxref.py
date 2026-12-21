@@ -95,11 +95,24 @@ def test_no_night_in_the_segment():
     assert ref.curve('r', 60970) is None
 
 
-def test_table_name():
-    assert fluxref.table_name({'fluxcal_reference': 'lvm-fluxref-x.fits'}) == 'lvm-fluxref-x.fits'
-    assert fluxref.table_name({'fluxcal_reference': None}) is None
-    # the configuration of the package names none
-    assert fluxref.table_name() is None
+def test_load_reference(tmp_path):
+    paths = [_fframe(tmp_path / f'{c}.fits', c, 60500, 5e-14) for c in 'brz']
+    fluxref.build('test', paths=paths, calib_dir=str(tmp_path), output_name='ref.fits')
+    ref = fluxref.load_reference('ref.fits', calib_dir=str(tmp_path))
+    assert ref.night('B', 60501) == 60500
+    # no name, or a table that is missing: no reference
+    assert fluxref.load_reference(None) is None
+    assert fluxref.load_reference('missing.fits', calib_dir=str(tmp_path)) is None
+
+
+def test_science_reduction_takes_every_configured_option():
+    """ drp run passes each key of reduction_steps.science_reduction in lvmdrp.yaml to science_reduction """
+    import inspect
+
+    from lvmdrp.main import get_config_options, science_reduction
+    keys = set(get_config_options('reduction_steps.science_reduction'))
+    assert 'fluxcal_reference' in keys
+    assert keys <= set(inspect.signature(science_reduction).parameters)
 
 
 def test_build_one_exposure_time(tmp_path):

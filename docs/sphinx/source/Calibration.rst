@@ -345,6 +345,31 @@ factors only, and are undone accordingly). This is exposed via the
 ``drp fiberflat-corrections`` CLI command, which also accepts
 ``--undo-correction`` to strip a correction without recomputing one.
 
+.. _fluxcal-reference:
+
+Flux-Calibration Reference
+--------------------------
+
+The ``SCI`` flux calibration scales a sensitivity curve to the field stars of the
+exposure. With a reference table, that curve is the reference of the night: for each
+channel and night, the ``MOD`` sensitivity of a DRP version's exposures (the median of
+the night, then a running median over the nights within ``--half-window`` on each side).
+The running median restarts at each break, a night on which the throughput changed, and
+a night takes the curve of the nearest night on its own side of the breaks. Only
+exposures whose ``MOD`` sensitivity is measured on at least 8 standard stars are used.
+
+The table is built from the FFrames of a reduced version and written into the
+calibration directory as ``fluxcal/<name>``::
+
+    drp fluxcal reference --drpver <version> --jobs 8
+
+``--first-mjd`` and ``--last-mjd`` limit the nights, ``--breaks`` replaces the default
+breaks, ``--exptime 900`` uses only the exposures of that exposure time, and
+``--calib-dir`` writes into another calibration directory. An existing table of the same
+name is kept as ``<name>.old.fits``. The reductions use the table named by
+``fluxcal_reference`` in the ``science_reduction`` section of ``lvmdrp.yaml``; with no
+name, or if the table is missing, ``SCI`` scales the fixed mean curves of lvmcore.
+
 Running the Calibration Pipeline
 ---------------------------------
 

@@ -35,8 +35,6 @@ from lvmdrp import log
 
 CHANNELS = 'brz'
 TABLE_DIR = 'fluxcal'
-CONFIG_LEVEL = 'reduction_steps.science_reduction'
-CONFIG_KEY = 'fluxcal_reference'
 # the first epoch after each change of the throughput: the first wash of the siderostat mirrors
 # (November 2025) and the end of the shutdown of the snow storm (August 2026)
 DEFAULT_BREAKS = (60985, 61277)
@@ -77,6 +75,7 @@ class FluxReference:
 
     def night(self, channel: str, mjd: int) -> Optional[int]:
         """The night of the table whose curve `mjd` takes: the nearest of its segment with a curve."""
+        channel = str(channel).lower()
         if channel not in self.curves:
             return None
         ok = (self.segments == segment_of(mjd, self.breaks)) & np.isfinite(self.curves[channel]).any(axis=1)
@@ -87,6 +86,7 @@ class FluxReference:
 
     def curve(self, channel: str, mjd: int, wave=None):
         """The reference curve of a channel for a night, on `wave` (default: the table's), or None."""
+        channel = str(channel).lower()
         night = self.night(channel, mjd)
         if night is None:
             return None
@@ -116,16 +116,6 @@ def segment_of(mjd, breaks):
 
 # --- the table the reductions use
 
-def table_name(config=None) -> Optional[str]:
-    """The table the reductions use (``fluxcal_reference`` in lvmdrp.yaml), or None."""
-    if config is None:
-        from lvmdrp import config as drp_config
-        config = drp_config
-        for level in CONFIG_LEVEL.split('.'):
-            config = (config or {}).get(level, {})
-    return (config or {}).get(CONFIG_KEY) or None
-
-
 def table_path(name: str, calib_dir: Optional[str] = None) -> str:
     """The path of a table in a calibration directory (default: the one in use)."""
     if calib_dir is None:
@@ -146,12 +136,14 @@ def _load(path: str) -> Optional[FluxReference]:
         return None
 
 
-def configured_reference() -> Optional[FluxReference]:
-    """The reference the reductions use, or None if none is configured or it cannot be read."""
-    name = table_name()
+def load_reference(name: Optional[str], calib_dir: Optional[str] = None) -> Optional[FluxReference]:
+    """The reference table `name` (``fluxcal_reference`` in lvmdrp.yaml) of the calibration directory.
+
+    None if no name is given, or if the table is missing or cannot be read (with a warning).
+    """
     if not name:
         return None
-    return _load(table_path(name))
+    return _load(table_path(name, calib_dir))
 
 
 # --- building a table
