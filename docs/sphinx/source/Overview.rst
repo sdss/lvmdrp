@@ -204,6 +204,17 @@ them, so the choice only changes which one is applied.
 
 - Additional flux calibration using field stars in the science IFU
 - Provides spatial calibration across the field
+- With a reference table (``fluxcal_reference`` in ``lvmdrp.yaml``; see
+  :ref:`fluxcal-reference`), the curve applied is the reference curve of the night,
+  free of the atmosphere, times one factor for the three channels: each field star
+  gives a factor per channel, the Gaia flux in the band over the star calibrated with the
+  reference and the telluric transmission of the exposure; each channel takes the
+  weighted mean of its stars, and the exposure the median of the three channels. The
+  telluric transmission is applied as for ``MOD``. Without a table, each channel scales
+  the fixed mean curves of lvmcore on its own
+- With a reference table, each method's curve is checked against it in shape and colour
+  before any channel is calibrated, and a method that fails is replaced (see
+  :ref:`fluxcal-reference`)
 
 **Apply Flux Calibration** (:func:`~lvmdrp.functions.fluxCalMethod.apply_fluxcal`):
 

@@ -64,3 +64,7 @@ reduction_steps:
     sky_model_version: drp1.3.2-v3
     sky_data_dir: null
     sky_jobs: 4
+    # reference sensitivity curves (per channel and night, from the MOD calibrations) that the SCI
+    # flux calibration scales: fluxcal/<fluxcal_reference> in the calibration directory, built with
+    # drp fluxcal reference. Empty, or a file that is missing: SCI scales the fixed mean curves
+    fluxcal_reference: null

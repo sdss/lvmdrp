@@ -36,6 +36,7 @@ from lvmdrp.core.rss import RSS, loadRSS, lvmFFrame
 from lvmdrp.core.spectrum1d import Spectrum1D
 import lvmdrp.core.fluxcal as fluxcal
 from lvmdrp.core import extinction
+from lvmdrp.core import fluxref
 from lvmdrp.core.sky import get_sky_mask_uves, get_z_continuum_mask
 from lvmdrp import log
 
@@ -65,6 +66,148 @@ TELLURIC_FREE_REGIONS = {
 # against a small sample (2026-08-28); revisit if it proves too aggressive/lax.
 SCI_RATIO_FLOOR = 0.2
 SCI_RATIO_WEIGHT_CAP = 4.0
+
+
+def _sci_star_weights(header, colnames, channel):
+    """ The weight of each field star in the SCI combination, from its net/sky ratio (SCI{i}{cam}RT) """
+    weights = np.zeros(len(colnames))
+    for j, col in enumerate(colnames):
+        ratio = header.get(f"{col[:-3]}{channel.upper()}RT")
+        weights[j] = 0.0 if (ratio is None or ratio < SCI_RATIO_FLOOR) else min(ratio, SCI_RATIO_WEIGHT_CAP) ** 2
+    return weights
+
+
+def sci_common_factor(in_rsss):
+    """One SCI factor for the three channels of an exposure, when SCI scales the reference curves.
+
+    With a reference (:mod:`lvmdrp.core.fluxref`), each field star gives, in each channel, the
+    factor ``SCI{i}{cam}K`` by which the night's reference curve calibrates it
+    (:func:`science_sensitivity`). The factor of a channel is the weighted biweight mean of its
+    stars' factors (the weights of the SCI combination); the factor of the exposure is the median
+    of the channels' factors, so that all three channels keep the colours of the reference. It is
+    written as ``SCIK`` into each file, with the channel's own factor as ``SCIK<cam>``; it is not
+    written if a channel did not scale the reference.
+
+    Parameters
+    ----------
+    in_rsss : list of str
+        the resampled frames of the three channels, after :func:`fluxcal_sci_ifu_stars`
+
+    Returns
+    -------
+    float or None
+        the factor, or None if SCI did not scale the reference (or no star gave a factor)
+    """
+    headers = [fits.getheader(p) for p in in_rsss]
+    if not headers or any(h.get("SCIREFN") is None for h in headers):
+        return None
+    factors = {}
+    for h in headers:
+        cam = str(h["CCD"]).upper()
+        cols = [f"SCI{i}SEN" for i in range(1, 100) if f"SCI{i}{cam}K" in h]
+        k = np.array([h[f"{c[:-3]}{cam}K"] for c in cols], dtype=float)
+        w = _sci_star_weights(h, cols, cam)
+        good = np.isfinite(k) & (k > 0) & (w > 0)
+        factors[cam] = weighted_biweight_location(k[good], w[good]) if good.any() else np.nan
+    finite = [f for f in factors.values() if np.isfinite(f)]
+    factor = float(np.median(finite)) if finite else None
+    for p in in_rsss:
+        with fits.open(p, mode="update") as hdus:
+            hdr = hdus[0].header
+            cam = str(hdr["CCD"]).upper()
+            f = factors.get(cam, np.nan)
+            hdr[f"SCIK{cam}"] = (round(float(f), 5) if np.isfinite(f) else -999.9, f"SCI factor of the reference in {cam.lower()}")
+            if factor is not None:
+                hdr["SCIK"] = (round(factor, 5), "SCI factor of the reference, all channels")
+    if factor is not None:
+        log.info(f"SCI scales the reference by {factor:.4f} "
+                 f"({', '.join(f'{c.lower()} {f:.4f}' for c, f in factors.items())})")
+    return factor
+
+
+def reference_check(in_rsss, reference, limit=fluxref.CHECK_LIMIT):
+    """Check the flux calibrations of an exposure against the reference curves of its night.
+
+    For each channel and method (MOD, STD, SCI) the curve that :func:`apply_fluxcal` would apply is
+    compared with the reference (:func:`lvmdrp.core.fluxref.compare_with_reference`): MOD as it is (both
+    are free of the atmosphere), STD and SCI against the reference with the telluric transmission of the
+    exposure; a SCI that scales the reference is its factor. A shape within the channel or a colour
+    between channels beyond `limit` fails the method in that channel, and :func:`apply_fluxcal` then uses
+    another one. Written into each channel's file: ``FR<M>L<C>``, ``FR<M>S<C>``, ``FR<M>C<C>`` (level,
+    shape and colour, 100 ln) for method ``<M>`` and channel ``<C>``, ``FRFAIL<C>`` (the methods that
+    fail, or 'none'), ``FRREFN<C>`` (the night of the reference).
+
+    Parameters
+    ----------
+    in_rsss : list of str
+        the resampled frames of the three channels, after :func:`fluxcal_standard_stars`,
+        :func:`fluxcal_sci_ifu_stars` and :func:`sci_common_factor`
+    reference : lvmdrp.core.fluxref.FluxReference or None
+        the reference curves; None: no check
+    limit : float, optional
+        largest shape and colour that pass
+
+    Returns
+    -------
+    dict or None
+        ``{channel: {method: dict(level, shape, colour, reason)}}``, or None without a reference
+    """
+    if reference is None:
+        return None
+    ratios, nights = {}, {}
+    for path in in_rsss:
+        rss = loadRSS(path)
+        header = rss._header
+        channel = str(header["CCD"]).lower()[:1]
+        night = reference.night(channel, fluxref.night_of(header))
+        ref = reference.curve(channel, fluxref.night_of(header), wave=rss._wave)
+        if ref is None:
+            log.warning(f"no reference curve for {channel}: its flux calibration is not checked")
+            continue
+        nights[channel] = night
+        lsf = np.nanmedian(rss._lsf, axis=0) if rss._lsf.ndim == 2 else rss._lsf
+        trans = extinction.telluric_transmissions(rss._wave, lsf, header, [header["SCIAM"]])[float(header["SCIAM"])]
+        # the mean curves as apply_fluxcal computes them
+        means = {}
+        for method, table in (("MOD", rss._fluxcal_mod), ("STD", rss._fluxcal_std)):
+            cols = [c for c in table.colnames if c not in ("mean", "rms")]
+            means[method] = biweight_location(table[cols].to_pandas().values, axis=1, ignore_nan=True)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratios[channel] = {"MOD": (rss._wave, means["MOD"] / ref),
+                               "STD": (rss._wave, means["STD"] * trans / ref)}
+            sci_factor = header.get("SCIK")
+            if header.get("SCIREFN") is not None and sci_factor is not None and sci_factor > 0:
+                ratios[channel]["SCI"] = (rss._wave, np.full(rss._wave.size, float(sci_factor)))
+            else:
+                cols = [c for c in rss._fluxcal_sci.colnames if c not in ("mean", "rms")]
+                arr = rss._fluxcal_sci[cols].to_pandas().values
+                weights = _sci_star_weights(header, cols, channel)
+                lo, _, hi = fluxref.CHECK_BANDS[channel]
+                sci = np.full(rss._wave.size, np.nan)
+                for k in np.flatnonzero((rss._wave >= lo) & (rss._wave <= hi)):
+                    sci[k] = weighted_biweight_location(arr[k, :], weights)
+                ratios[channel]["SCI"] = (rss._wave, sci * trans / ref)
+    results = fluxref.compare_with_reference(ratios, limit=limit)
+    for path in in_rsss:
+        with fits.open(path, mode="update") as hdus:
+            hdr = hdus[0].header
+            channel = str(hdr["CCD"]).lower()[:1]
+            if channel not in results:
+                continue
+            cam = channel.upper()
+            failed = []
+            for method, row in results[channel].items():
+                for q, name in (("L", "level"), ("S", "shape"), ("C", "colour")):
+                    value = row[name]
+                    hdr[f"FR{method}{q}{cam}"] = (round(float(value), 2) if np.isfinite(value) else -999.9,
+                                                  f"{method} {name} against the reference in {channel}")
+                if row["reason"]:
+                    failed.append(method)
+                    log.warning(f"{method} in {channel} fails the check against the reference: {row['reason']} "
+                                f"(level {row['level']:.1f}, shape {row['shape']:.1f}, colour {row['colour']:.1f})")
+            hdr[f"FRFAIL{cam}"] = (",".join(failed) or "none", f"methods failing the reference check in {channel}")
+            hdr[f"FRREFN{cam}"] = (nights[channel], f"night of the reference curve in {channel}")
+    return results
 
 
 def weighted_biweight_location(data, weights, c=6.0):
@@ -134,7 +277,7 @@ def _require_gaia(header, method):
                                       f"(GAIA_{method} = '{status}'); reduce this exposure again later")
 
 
-def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plots: bool = False):
+def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plots: bool = False, reference=None):
     """applies flux calibration to spectrograph-combined data
 
     Parameters
@@ -149,6 +292,10 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         'MOD' - apply calibration inferred from stellar atmosphere models  (default)
         'NONE' - do not apply flux calibration
     display_plots : bool, optional
+    reference : lvmdrp.core.fluxref.FluxReference, optional
+        the reference curves; if the field stars were measured against it (header ``SCIREFN`` and
+        ``SCIK``, see :func:`sci_common_factor`), SCI is the reference of the night times ``SCIK``,
+        with the telluric transmission as for MOD
 
     Returns
     -------
@@ -199,16 +346,34 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     # SCI_RATIO_WEIGHT_CAP above for the rationale. STD and MOD are left unweighted.
     sci_cols = [c for c in fframe._fluxcal_sci.colnames if c not in ("mean", "rms")]
     sci_arr = fframe._fluxcal_sci[sci_cols].to_pandas().values
-    sci_weights = np.zeros(len(sci_cols))
-    for j, col in enumerate(sci_cols):
-        ratio = fframe._header.get(f"{col[:-3]}{channel.upper()}RT")
-        sci_weights[j] = 0.0 if (ratio is None or ratio < SCI_RATIO_FLOOR) else min(ratio, SCI_RATIO_WEIGHT_CAP) ** 2
+    sci_weights = _sci_star_weights(fframe._header, sci_cols, channel)
     sci_mean = np.array([weighted_biweight_location(sci_arr[k, :], sci_weights) for k in range(sci_arr.shape[0])])
     sci_rms = np.array([weighted_biweight_scale(sci_arr[k, :], sci_weights) for k in range(sci_arr.shape[0])])
+    # SCI that scales the reference: one factor for the three channels (sci_common_factor) times
+    # the reference of the night, free of the atmosphere like MOD
+    sci_scaled = False
+    sci_factor, ref_night = fframe._header.get("SCIK"), fframe._header.get("SCIREFN")
+    if sci_factor is not None and ref_night is not None and 0 < sci_factor < np.inf:
+        ref_curve = None if reference is None else reference.curve(channel, int(ref_night), wave=fframe._wave)
+        if ref_curve is None or not np.isfinite(ref_curve).any():
+            log.warning(f"the reference curve of night {ref_night} is not available: SCI combines its stars' curves")
+        else:
+            sci_mean = sci_factor * ref_curve
+            sci_scaled = True
+            log.info(f"SCI: the reference of night {ref_night} times {sci_factor:.4f}")
     fframe._fluxcal_sci["mean"] = sci_mean * u.Unit("erg / (ct cm2)")
     fframe._fluxcal_sci["rms"] = sci_rms * u.Unit("erg / (ct cm2)")
 
     # check for flux calibration data
+    # a method that failed the check against the reference (reference_check): the first that passed
+    failed = [m for m in str(fframe._header.get(f"FRFAIL{channel.upper()}", "none")).split(",")
+              if m in ("MOD", "STD", "SCI")]
+    if method in failed:
+        new_method = fluxref.replacement(method, failed)
+        log.warning(f"{method} fails the check against the reference in {channel}, using {new_method}")
+        rss.add_header_comment(f"{method} fails the check against the reference in {channel}, using {new_method}")
+        method = new_method
+
     if method == "NONE":
         log.info("skipping flux calibration")
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
@@ -328,6 +493,13 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         sens_ave = fframe._fluxcal_std["mean"].value
         log.warning("science field calibration has average sensitivity > 1e-12, falling back to standard calibration")
         rss.add_header_comment("science field calibration has average sensitivity > 1e-12, falling back to standard calibration")
+    # SCI that scales the reference is free of the atmosphere: the telluric transmission is put back as for MOD
+    if method == "SCI" and sci_scaled:
+        lsf_median = np.nanmedian(fframe._lsf, axis=0)
+        telluric_corrector = fluxcal.TelluricCalculator()
+        telluric_trans_sci = extinction.telluric_transmissions(fframe._wave, lsf_median, fframe._header, [sci_secz],
+                                                               telluric_corrector=telluric_corrector)[float(sci_secz)]
+        sens_ave_sci = sens_ave / telluric_trans_sci
     # if method == 'MOD':
     #     log.info("flux-calibratimg using model stellar spectra")
     #     sens_arr = fframe._fluxcal_mod.to_pandas().values  # * (std_exp / std_exp.sum())[None]
@@ -393,7 +565,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         log.info("flux-calibrating data science and sky spectra, each row at the airmass of its own telescope "
                  f"(Sci {sci_secz:.3f}; all rows: {', '.join(f'{a:.3f}' for a in np.unique(secz))})")
         factor = sens_ave_sci[None, :] * 10 ** (0.4 * ext[None, :] * secz[:, None]) / exptimes[:, None]
-        if method == 'MOD':
+        if method == 'MOD' or (method == 'SCI' and sci_scaled):
             # the telluric transmission of each row's own airmass instead of the Science one
             transmissions = extinction.telluric_transmissions(fframe._wave, lsf_median, fframe._header, secz,
                                                              telluric_corrector=telluric_corrector)
@@ -1918,11 +2090,18 @@ def star_fiber_distance(ra, dec, fiber_ra, fiber_dec):
     return star.separation(fibers).deg
 
 
-def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel=(32.0/2)/3600.0, width=3, plot=False):
+def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel=(32.0/2)/3600.0, width=3, plot=False,
+                        reference=None):
     '''
     Scale the (assumed known) average sensitivity function of LVMi using GAIA XP spectra of
     bright stars found in the science IFU. Scaling is based on a "broad band" Gaussian filter
     in b,r,i channels.
+
+    With a reference (:class:`lvmdrp.core.fluxref.FluxReference`) the curve scaled is the
+    reference of the night, free of the atmosphere: each star's factor ``SCI{i}{cam}K`` is its
+    Gaia flux in the band over its observed flux calibrated with the reference and the telluric
+    transmission of the exposure, and its curve is that factor times the reference. Without one,
+    or if the reference has no curve for the night, the fixed mean curves of lvmcore are scaled.
 
     First query for any gaia stars in the science IFU, then use the nearest fiber
     spectrum to measure an average flux offset between the data and the XP spectra.
@@ -1960,6 +2139,26 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
 
     # read the mean sensitivity curve
     mean_sens = fluxcal.get_mean_sens_curves(os.getenv("LVMCORE_DIR") + "/sensitivity")
+
+    # or the reference curve of the night, with the telluric transmission of the exposure
+    ref_sens = None
+    if reference is not None:
+        night = fluxref.night_of(header)
+        ref_sens = reference.curve(channel, night, wave=obswave)
+        if ref_sens is None or not np.isfinite(ref_sens).any():
+            log.warning(f"the flux-calibration reference has no {channel} curve for night {night}: "
+                        "SCI scales the fixed mean curve")
+            ref_sens = None
+        else:
+            ref_night = reference.night(channel, night)
+            if rss._lsf is None:
+                log.warning("no LSF: SCI scales the reference without the telluric transmission")
+                transmission = np.ones_like(obswave, dtype=float)
+            else:
+                lsf_median = np.nanmedian(rss._lsf, axis=0) if rss._lsf.ndim == 2 else rss._lsf
+                transmission = extinction.telluric_transmissions(obswave, lsf_median, header, [secz])[float(secz)]
+            rss.setHdrValue("SCIREFN", ref_night, "night of the reference curve SCI scales")
+            log.info(f"SCI scales the reference curve of night {ref_night}")
 
     # we will need the science fibers and the sky fibers
     scifibs = slitmap[slitmap['targettype'] == 'science']
@@ -2015,6 +2214,8 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
 
             # subtract sky, correct for radius effect
             obsflux = (fluxes[fibidx[0],:] - master_sky._data[fibidx[0],:])/radius_fac # observed flux of star
+            # pixels replaced by interpolation below: there the flux is the continuum, without telluric absorption
+            interpolated = ~np.isfinite(obsflux) | m | (~m2 if channel == "z" else False)
             obsflux = fluxcal.interpolate_mask(obswave, obsflux, ~np.isfinite(obsflux))
             # interpolate over bright sky lines
             obsflux = fluxcal.interpolate_mask(obswave, obsflux, m, fill_value="extrapolate")
@@ -2031,11 +2232,22 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
             # effect of narrow telluric bands somewhat, but the shared
             # mean_sens[channel] curve applied below is not telluric-corrected
             # for this exposure's own conditions -- unlike MOD, which is.
+            # (With a reference, the telluric transmission is put back below.)
 
-            # calculate the normalization of the average (known) sensitivity curve in a broad band
-            lvmflux = fluxcal.spec_to_LVM_flux(channel, obswave, obsflux)
-            sens = fluxcal.spec_to_LVM_flux(channel, gwave, gflux) / lvmflux
-            sens *= np.interp(obswave, mean_sens[channel]['wavelength'], mean_sens[channel]['sens'])
+            if ref_sens is not None:
+                # the factor of the reference: Gaia over the star calibrated with the reference
+                lvmflux = fluxcal.spec_to_LVM_flux(channel, obswave,
+                                                   obsflux * ref_sens / np.where(interpolated, 1.0, transmission))
+                factor = fluxcal.spec_to_LVM_flux(channel, gwave, gflux) / lvmflux
+                sens = factor * ref_sens
+                rss.setHdrValue(f"SCI{i+1}{channel.upper()}K", round(float(factor), 5) if np.isfinite(factor) else -999.9,
+                                f"field star {i+1} factor of the reference in {channel}")
+                lvmflux = fluxcal.spec_to_LVM_flux(channel, obswave, obsflux)
+            else:
+                # calculate the normalization of the average (known) sensitivity curve in a broad band
+                lvmflux = fluxcal.spec_to_LVM_flux(channel, obswave, obsflux)
+                sens = fluxcal.spec_to_LVM_flux(channel, gwave, gflux) / lvmflux
+                sens *= np.interp(obswave, mean_sens[channel]['wavelength'], mean_sens[channel]['sens'])
             res_sci[f"SCI{i+1}SEN"] = sens.astype(np.float32) * u.Unit("erg / (ct cm2)")
             # reject sensitivity that yield negative instrumental magnitude
             if lvmflux <= 0:
@@ -2194,7 +2406,7 @@ def fluxcal_standard_stars(in_rss, plot=True, GAIA_CACHE_DIR=None):
     return res_std, mean_std, rms_std, rss
 
 
-def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15):
+def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15, reference=None):
     """
     Scale the (assumed known) average sensitivity function using XP spectra of stars
     found in the science IFU. Create a calibration table analogue to the one returned
@@ -2202,6 +2414,9 @@ def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15):
 
     Uses Gaia BP-RP spectra for calibration. To be replaced or extended by using fitted stellar
     atmmospheres.
+
+    With ``reference`` (:class:`lvmdrp.core.fluxref.FluxReference`), the curve scaled is the
+    reference of the night instead of the fixed mean curve (see :func:`science_sensitivity`).
     """
     GAIA_CACHE_DIR = "./" if GAIA_CACHE_DIR is None else GAIA_CACHE_DIR
     log.info(f"Using Gaia CACHE DIR '{GAIA_CACHE_DIR}'")
@@ -2232,7 +2447,8 @@ def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15):
 
     # science fibers with Gaia stars sensitivity curves
     try:
-        rss, res_sci = science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=NSCI_MAX, plot=plot)
+        rss, res_sci = science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=NSCI_MAX, plot=plot,
+                                           reference=reference)
     except fluxcal.GaiaUnavailable as e:
         # no field-star sensitivities; apply_fluxcal stops if SCI is then needed
         log.warning(f"field-star (SCI) sensitivity not measured: {e}")

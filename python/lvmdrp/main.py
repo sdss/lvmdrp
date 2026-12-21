@@ -35,8 +35,9 @@ from lvmdrp.functions.rssMethod import (determine_wavelength_solution, create_pi
                                         resample_wavelength, shift_wave_skylines, join_spec_channels, stack_spectrographs)
 from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames
-from lvmdrp.core import fluxcal
-from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection
+from lvmdrp.core import fluxcal, fluxref
+from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection, \
+    sci_common_factor, reference_check
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
                                    update_summary_file, convert_h5_to_fits, drpall_path)
@@ -1384,12 +1385,16 @@ def science_reduction(expnum: int,
                       skymethod: str = 'skyml-block',
                       sky_model_version: str = None,
                       sky_data_dir: str = None,
-                      sky_jobs: int = 4) -> bool:
+                      sky_jobs: int = 4,
+                      fluxcal_reference: str = None) -> bool:
     """ Run the science reduction for a given exposure number.
 
     ``skymethod``, ``sky_model_version``, ``sky_data_dir`` and ``sky_jobs`` are
     passed to :func:`quick_sky_subtraction`; they normally come from the
-    ``reduction_steps.science_reduction`` section of lvmdrp.yaml.
+    ``reduction_steps.science_reduction`` section of lvmdrp.yaml. So does
+    ``fluxcal_reference``, the table of reference sensitivity curves in the calibration
+    directory (``fluxcal/<name>``) that the SCI flux calibration scales; None: the fixed
+    mean curves.
 
     With ``from_cframe``, the reduction starts from the existing lvmCFrame: the
     sky-line planes are measured (unless already in its header), the large-scale
@@ -1605,19 +1610,26 @@ def science_reduction(expnum: int,
         # #The model stellar atmosphere spectra selection
         model_selection(hsci_all_bands, GAIA_CACHE_DIR=get_gaia_cache_dir())
 
-        for channel in "brz":
-            hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
-                                kind='h', camera=channel, imagetype=sci_imagetyp, expnum=expnum)
+        # the reference curves that SCI scales, if a table is named
+        reference = fluxref.load_reference(fluxcal_reference)
+
+        for channel, hsci_path in zip("brz", hsci_all_bands):
             # use resampled frames for flux calibration in each camera, using standard stars observed in the spec telescope
             #  and field stars found in the sci ifu
             # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
             with Timer(name='Fluxcal '+hsci_path, logger=log.info):
                 fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
-                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
+                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir(), reference=reference)
 
-                # flux-calibrate each channel
-                fframe_path = path.full("lvm_frame", mjd=sci_mjd, drpver=drpver, tileid=sci_tileid, expnum=sci_expnum, kind=f'FFrame-{channel}')
-                apply_fluxcal(in_rss=hsci_path, out_fframe=fframe_path, method=fluxcal_method)
+        # with a reference, one SCI factor for the three channels, and each method checked against it
+        sci_common_factor(hsci_all_bands)
+        reference_check(hsci_all_bands, reference)
+
+        for channel, hsci_path in zip("brz", hsci_all_bands):
+            # flux-calibrate each channel
+            fframe_path = path.full("lvm_frame", mjd=sci_mjd, drpver=drpver, tileid=sci_tileid, expnum=sci_expnum, kind=f'FFrame-{channel}')
+            with Timer(name='Apply fluxcal '+fframe_path, logger=log.info):
+                apply_fluxcal(in_rss=hsci_path, out_fframe=fframe_path, method=fluxcal_method, reference=reference)
 
         # stitch channels
         fframe_paths = sorted(path.expand('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver, kind='FFrame-?', expnum=sci_expnum))
