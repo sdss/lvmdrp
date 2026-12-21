@@ -481,6 +481,13 @@ class RSS(FiberRows):
         new_hdr = rsss[0]._header.copy()
         for rss in rsss[1:]:
             new_hdr.update(rss._header)
+        # each channel chooses its flux calibration; FLUXCAL above is the z channel's
+        after = 'FLUXCAL'
+        for channel, rss in zip('BRZ', rsss):
+            if 'FLUXCAL' in rss._header:
+                new_hdr.set(f'FLUXCAL{channel}', rss._header['FLUXCAL'],
+                            f'flux calibration method of channel {channel.lower()}', after=after)
+                after = f'FLUXCAL{channel}'
 
         # update slitmap
         new_slitmap = rsss[0]._slitmap.copy()

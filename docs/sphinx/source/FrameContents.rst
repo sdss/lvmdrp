@@ -21,19 +21,21 @@ The CFrame
      - The header of the exposure: observing conditions, pointings of the four
        telescopes, the standard stars observed (``STDnRA``, ``STDnDE``, ``STDnEXP``,
        ``STDnFIB``, ``STDnACQ``), the calibrations used and the flux-calibration
-       method (``FLUXCAL``). No data.
+       method of each channel (``FLUXCALB``, ``FLUXCALR``, ``FLUXCALZ``; each
+       channel chooses its own). ``FLUXCAL`` and ``BUNIT`` are those of the z
+       channel. No data.
    * - ``FLUX``
      - The flux of each fiber, in erg / (Å s cm\ :sup:`2`), **sky included**: every
-       fiber, science and sky alike, still holds the sky it saw. The flux is
-       calibrated with the sensitivity named by ``FLUXCAL`` (``STD``, ``SCI`` or
-       ``MOD``), corrected for atmospheric extinction (and, for ``MOD``, telluric
-       absorption) at the airmass of the telescope that observed the fiber:
+       fiber, science and sky alike, still holds the sky it saw. Each channel is
+       calibrated with the sensitivity named by its card (``FLUXCALB``,
+       ``FLUXCALR``, ``FLUXCALZ``: ``STD``, ``SCI`` or ``MOD``), corrected for
+       atmospheric extinction (and, for ``MOD``, telluric absorption) at the airmass of the telescope that observed the fiber:
        ``SCIAM`` for the science fibers, ``SKYEAM`` and ``SKYWAM`` for the SkyE
        and SkyW fibers, and ``STDnAM`` for the fiber of standard star *n*
        (``EXTAMCON = ROW``; frames without that card have every fiber at the
        science airmass). It is divided by each fiber's own exposure time: the
        exposure time for the science and sky fibers, and ``STDnEXP`` for the fiber
-       of standard star *n*. With ``FLUXCAL = NONE`` the unit is electron / (Å s).
+       of standard star *n*. A channel with ``NONE`` is in electron / (Å s).
        Pixels flagged in ``MASK`` are NaN.
    * - ``IVAR``
      - The inverse variance of ``FLUX``.
