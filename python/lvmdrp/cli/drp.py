@@ -315,6 +315,49 @@ def sky_configure(library, multiscat):
 
 cli.add_command(skycli)
 
+
+@click.group('fluxcal', short_help='Routines for the flux calibration')
+def fluxcal_cli():
+    pass
+
+
+@fluxcal_cli.command('reference', short_help='Build the reference sensitivity curves from the FFrames of a DRP version')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose FFrames are read')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=99999, show_default=True, help='last night (SJD)')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file listing the exposures; default: that of --drpver')
+@click.option('--breaks', type=IntListType(), default=None,
+              help='first nights of new segments (changes of the throughput), comma-separated; '
+                   'default: 60985,61277 (the first mirror wash, the end of the snow-storm shutdown)')
+@click.option('--half-window', type=int, default=7, show_default=True,
+              help='nights on each side in the running median along time')
+@click.option('--output-name', type=str, default=None,
+              help='file name of the table; default: lvm-fluxref-drp<DRPVER>-<YYMMDD>.fits')
+@click.option('--calib-dir', type=str, default=None,
+              help='calibration directory to write into (fluxcal/<name>); default: the one in use')
+@click.option('--exptime', type=float, default=None,
+              help='use only the exposures of this exposure time (s), e.g. 900; default: all')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True, help='processes reading the FFrames')
+def fluxcal_reference(drpver, first_mjd, last_mjd, drpall_file, breaks, half_window, output_name, calib_dir,
+                      exptime, n_jobs):
+    """Build the reference sensitivity curves of the flux calibration: for each channel and night, the
+    MOD sensitivity of the FFrames of a DRP version (the median of the night, then a running median
+    over neighbouring nights that restarts at each break), written into the calibration directory as
+    fluxcal/<name>. Name the table as fluxcal_reference in lvmdrp.yaml for the reductions to use it.
+    An existing table of the same name is moved to <name>.old.fits.
+    """
+    from lvmdrp.core import fluxref
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    fluxref.build(drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+                  breaks=fluxref.DEFAULT_BREAKS if breaks is None else breaks, half_window=half_window,
+                  output_name=output_name, calib_dir=calib_dir, n_jobs=n_jobs, exptime=exptime)
+
+
+cli.add_command(fluxcal_cli)
+
 # METADATA CLI ----------------------------------------------------------------------------------------------------------------------------
 @click.group('metadata', short_help='Run routines related to frame metadata')
 def metacli():

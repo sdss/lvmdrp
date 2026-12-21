@@ -1,0 +1,113 @@
+# encoding: utf-8
+#
+# Tests for the reference sensitivity curves of the flux calibration
+
+import numpy as np
+import pytest
+from astropy.io import fits
+from astropy.table import Table
+
+from lvmdrp.core import fluxref
+
+WAVES = {'b': np.arange(3600, 3610, 0.5), 'r': np.arange(5775, 5785, 0.5), 'z': np.arange(7520, 7530, 0.5)}
+
+
+def _fframe(path, channel, smjd, level, nstd=12, mjd=None, exptime=900.0):
+    """ a minimal FFrame: header, WAVE and a FLUXCAL_MOD table of 15 standards, `nstd` of them measured """
+    wave = WAVES[channel]
+    header = fits.Header({'CCD': channel, 'SMJD': smjd, 'MJD': smjd if mjd is None else mjd, 'EXPTIME': exptime})
+    cols = {f'STD{i}SEN': np.full(wave.size, level if i <= nstd else np.nan) for i in range(1, 16)}
+    cols['mean'] = np.full(wave.size, level)
+    cols['rms'] = np.zeros(wave.size)
+    hdus = fits.HDUList([fits.PrimaryHDU(header=header), fits.ImageHDU(wave, name='WAVE'),
+                         fits.BinTableHDU(Table(cols), name='FLUXCAL_MOD')])
+    hdus.writeto(path)
+    return str(path)
+
+
+def test_segment_of():
+    assert list(fluxref.segment_of([60984, 60985, 61276, 61277, 61300], (60985, 61277))) == [0, 1, 1, 2, 2]
+    assert fluxref.segment_of(60000, ()) == 0
+
+
+@pytest.mark.parametrize('cards, night', [({'SMJD': 60478, 'MJD': 60477}, 60478), ({'SMJD': '', 'MJD': 60477}, 60477),
+                                          ({'MJD': 60477}, 60477), ({}, -1)])
+def test_night_of(cards, night):
+    assert fluxref.night_of(fits.Header(cards)) == night
+
+
+def test_smooth_nights_stays_within_a_segment():
+    mjds = [60980, 60983, 60985, 60986]
+    curves = np.array([[1.0], [3.0], [10.0], [np.nan]])
+    smooth = fluxref.smooth_nights(mjds, curves, breaks=(60985,), half_window=7)
+    # before the break: the median of 60980 and 60983; after it: 60985 alone, also for 60986
+    assert smooth[:, 0].tolist() == [2.0, 2.0, 10.0, 10.0]
+    # a narrow window: each night alone, a night without a curve stays empty
+    smooth = fluxref.smooth_nights(mjds, curves, breaks=(60985,), half_window=0)
+    assert smooth[:2, 0].tolist() == [1.0, 3.0] and np.isnan(smooth[3, 0])
+
+
+def test_read_mod_curve_reasons(tmp_path):
+    good = fluxref.read_mod_curve(_fframe(tmp_path / 'a.fits', 'b', 60500, 5e-14))
+    assert good['reason'] == '' and good['mjd'] == 60500 and good['channel'] == 'b'
+    few = fluxref.read_mod_curve(_fframe(tmp_path / 'b.fits', 'b', 60500, 5e-14, nstd=4))
+    assert few['reason'] == '4 standards with a MOD sensitivity' and few['sens'] is None
+    high = fluxref.read_mod_curve(_fframe(tmp_path / 'c.fits', 'b', 60500, 2e-12))
+    assert high['reason'].startswith('MOD mean sensitivity')
+    assert fluxref.read_mod_curve(str(tmp_path / 'missing.fits'))['reason'].startswith('cannot read')
+
+
+def test_build_and_look_up(tmp_path):
+    paths = []
+    # three nights before the break, one after it; the night is SMJD even where MJD is the day before
+    for k, (smjd, level) in enumerate([(60970, 4e-14), (60972, 6e-14), (60974, 5e-14), (60990, 8e-14)]):
+        for c in 'brz':
+            paths.append(_fframe(tmp_path / f'f{k}{c}.fits', c, smjd, level, mjd=smjd - 1))
+    # a second frame on 60970, and one too few standards (left out)
+    paths.append(_fframe(tmp_path / 'g.fits', 'b', 60970, 6e-14))
+    paths.append(_fframe(tmp_path / 'h.fits', 'b', 60970, 9e-14, nstd=3))
+    out = fluxref.build('test', paths=paths, calib_dir=str(tmp_path / 'calib'), output_name='ref.fits',
+                        breaks=(60985,), half_window=7)
+    assert out == str(tmp_path / 'calib' / 'fluxcal' / 'ref.fits')
+    ref = fluxref.FluxReference.from_file(out)
+    assert ref.mjds.tolist() == [60970, 60972, 60974, 60990] and ref.breaks == (60985,)
+    nights = Table.read(out, hdu='NIGHTS')
+    assert nights['NFRAMES_B'].tolist() == [2, 1, 1, 1]
+    # 60970 is the median of 4 and 6 (5); the window of 60972 holds 5, 6 and 5
+    assert ref.curve('b', 60970)[0] == pytest.approx(5e-14)
+    assert ref.curve('b', 60972)[0] == pytest.approx(5e-14)
+    # a night takes the nearest of its own segment: 60984 from 60974, 60985 and later from 60990
+    assert ref.night('r', 60984) == 60974
+    assert ref.night('r', 60985) == 60990 and ref.night('r', 61500) == 60990
+    assert ref.curve('z', 61500)[0] == pytest.approx(8e-14)
+    # interpolated onto other wavelengths, NaN outside the channel
+    on = ref.curve('b', 60990, wave=np.array([3601.25, 5000.0]))
+    assert on[0] == pytest.approx(8e-14) and np.isnan(on[1])
+    # an existing table is kept as .old.fits
+    fluxref.build('test', paths=paths, calib_dir=str(tmp_path / 'calib'), output_name='ref.fits')
+    assert (tmp_path / 'calib' / 'fluxcal' / 'ref.old.fits').exists()
+
+
+def test_no_night_in_the_segment():
+    ref = fluxref.FluxReference([60970], {'b': WAVES['b']}, {'b': np.full((1, WAVES['b'].size), 5e-14)},
+                                breaks=(60985,))
+    assert ref.night('b', 60990) is None and ref.curve('b', 60990) is None
+    assert ref.curve('r', 60970) is None
+
+
+def test_table_name():
+    assert fluxref.table_name({'fluxcal_reference': 'lvm-fluxref-x.fits'}) == 'lvm-fluxref-x.fits'
+    assert fluxref.table_name({'fluxcal_reference': None}) is None
+    # the configuration of the package names none
+    assert fluxref.table_name() is None
+
+
+def test_build_one_exposure_time(tmp_path):
+    paths = [_fframe(tmp_path / 'a.fits', 'b', 60500, 5e-14),
+             _fframe(tmp_path / 'b.fits', 'b', 60500, 9e-14, exptime=300.0)]
+    out = fluxref.build('test', paths=paths, calib_dir=str(tmp_path), output_name='all.fits')
+    assert fluxref.FluxReference.from_file(out).curve('b', 60500)[0] == pytest.approx(7e-14)
+    assert fits.getheader(out)['EXPTIME'] == 'all'
+    out = fluxref.build('test', paths=paths, calib_dir=str(tmp_path), output_name='900.fits', exptime=900)
+    assert fluxref.FluxReference.from_file(out).curve('b', 60500)[0] == pytest.approx(5e-14)
+    assert fits.getheader(out)['EXPTIME'] == 900.0
