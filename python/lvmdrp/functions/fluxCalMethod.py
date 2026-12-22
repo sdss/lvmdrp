@@ -313,12 +313,14 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             # sens_ave = np.ones_like(sens_ave)
             # sens_rms = np.zeros_like(sens_rms)
 
-    # final check on sensitivities
+    # final check on sensitivities; the replacement curve is also the one applied (sens_ave_sci),
+    # so that the curve applied is always that of the method recorded in FLUXCAL
     if method == "STD" and np.nanmean(fframe._fluxcal_std["mean"]) > 1e-12:
         _require_gaia(fframe._header, 'SCI')
         method = "SCI"
         sens_arr = fframe._fluxcal_sci.to_pandas().values[:, :-2]
         sens_ave = fframe._fluxcal_sci["mean"].value
+        sens_ave_sci = sens_ave
         log.warning("standard calibration has average sensitivity > 1e-12, falling back to science field calibration")
         rss.add_header_comment("standard calibration has average sensitivity > 1e-12, falling back to science field calibration")
     if method == "SCI" and np.nanmean(fframe._fluxcal_sci["mean"]) > 1e-12:
@@ -326,6 +328,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         method = "STD"
         sens_arr = fframe._fluxcal_std.to_pandas().values[:, :-2]
         sens_ave = fframe._fluxcal_std["mean"].value
+        sens_ave_sci = sens_ave
         log.warning("science field calibration has average sensitivity > 1e-12, falling back to standard calibration")
         rss.add_header_comment("science field calibration has average sensitivity > 1e-12, falling back to standard calibration")
     # if method == 'MOD':

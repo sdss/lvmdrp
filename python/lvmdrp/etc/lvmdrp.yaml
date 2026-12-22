@@ -3,9 +3,9 @@
 # branch can carry its own calibration set; relative paths are taken from $SAS_BASE_DIR/sdsswork/lvm/
 # (e.g. sandbox/calib_2.0.0dev). drp run --calib-dir takes precedence; a directory named here that does
 # not exist stops the command (except drp get-calibs, which creates it). Empty: $LVM_MASTER_DIR (sdss/lvmdrp#272)
-calib_dir: null
+calib_dir: sandbox/calib_2.0.0dev
 # version label (DRPVER, the redux directory) when $LVMDRP_VERSION is not set. Empty: the package version
-drpver: null
+drpver: 2.0.0dev
 # estimate of the geocoronal Halpha of each telescope in the headers (SKY <T>_GEO_*): the table of
 # model constants and per-half-night values, geocoronal/<geocoronal_table> in the calibration directory
 # (drp get-calibs downloads it). Empty, or a file that is missing: no estimate

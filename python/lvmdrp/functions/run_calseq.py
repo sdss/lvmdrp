@@ -36,8 +36,7 @@ from itertools import product
 from tqdm import tqdm
 from pprint import pformat
 from copy import deepcopy as copy
-from datetime import datetime
-from shutil import copy2, copytree
+from shutil import copy2
 from astropy.io import fits
 from astropy.stats import biweight_location
 from typing import Union, List, Dict
@@ -1314,92 +1313,47 @@ def _create_wavelengths_60177(skip_done=True, remeasure_arcs=False, dry_run=Fals
             rss_tasks.resample_wavelength(in_rss=harc_path, out_rss=harc_path, method="linear", wave_range=SPEC_CHANNELS[channel], wave_disp=0.5)
 
 
-def tag_longterm_calibrations(mjd, version, flavors=None, dry_run=False):
-    """Copies long-term calibrations from stagging path to sandbox
+def tag_longterm_calibrations(mjd, flavors=None, calib_dir=None, into_sandbox_calib=False, dry_run=False,
+                              accept_changes=False):
+    """Copies the long-term calibrations of an epoch from the reduction tree into the calibration set in use
+
+    The masters of epoch `mjd` made by this version's reduction (``redux/<drpver>/0011XX/11111/<mjd>/calib``,
+    ``drp calibrations long-term``) replace those of the same name in ``<calib_dir>/<mjd>/``. A symbolic link
+    there is replaced by the file, so the set it points to is never written. The shared ``sandbox/calib``
+    is refused unless `into_sandbox_calib` (sdss/lvmdrp#327).
 
     Parameters
     ----------
     mjd : int
-        MJD for the source calibrations to copy from
-    version: str
-        Creates a tagged calib directory 'calib_`version`' in addition to the currently used 'calib'
-    flavors : str, optional
-        Types of calibration (e.g., wave, bias), by default None (all calibrations)
+        MJD of the calibration epoch
+    flavors : str or list, optional
+        Kinds of master to copy (e.g. wave, bias), by default None (bias, traces, wavelength, LSF and twilight flats)
+    calib_dir : str, optional
+        Calibration set to copy into, by default the calibration directory in use (calib_dir in lvmdrp.yaml,
+        else $LVM_MASTER_DIR)
+    into_sandbox_calib : bool, optional
+        Allow copying into the shared sandbox/calib, by default False
     dry_run : bool, optional
-        Logs useful information abaut the current setup without actually tagging, by default False
+        Logs what would be copied without copying, by default False
+    accept_changes : bool, optional
+        Go ahead although the set differs from its MANIFEST.csv, by default False
+
+    Returns
+    -------
+    dict
+        What was copied (see :func:`lvmdrp.utils.calibset.tag_epoch_masters`)
     """
+    from lvmdrp.utils.calibset import TAG_MASTERS, tag_epoch_masters
 
-    # TODO: clean all MJD directories from the calib
-
-    # handle possible acceptable flavors
-    if isinstance(flavors, (list, tuple, set, np.ndarray)):
-        flavors = set(flavors)
-    elif isinstance(flavors, str) and flavors in flavors:
-        flavors = {flavors}
-    elif flavors is None:
-        flavors = CALIBRATION_PRODUCTS.difference({"pixmask", "pixflat", "trace_guess", "amp", "fiberflat_dome"})
+    if flavors is None:
+        kinds = TAG_MASTERS
     else:
-        raise ValueError(f"kind must be one of {flavors}")
-
-    # define paths in sandbox for current and tagged versions of the calibrations
-    current_calib = os.path.join(os.environ["LVM_SANDBOX"], "calib", f"{mjd}")
-    tagged_calib = os.path.join(os.environ["LVM_SANDBOX"], f"calib_{version}", f"{mjd}")
-    if os.path.exists(tagged_calib):
-        log.error(f"tagged calibrations for {version = } for epoch {mjd} already exist: {tagged_calib}, skipping tag creation")
-        return
-
-    # filter out non-needed calibrations
-    flavors = set(flavors).difference({"pixmask", "pixflat", "trace_guess", "amp", "fiberflat_dome"})
-
-    log.info(f"selected calibrations flavors: {flavors}")
-    for flavor in flavors:
-        src_paths = sorted(path.expand("lvm_master", drpver=drpver, tileid=11111, mjd=mjd, kind=f"m{flavor}", camera="*"))
-        if not src_paths:
-            log.error(f"no paths found for {flavor = }")
-            continue
-
-        for src_path in src_paths:
-            camera = os.path.basename(src_path).split(".")[0].split("-")[-1]
-            dst_path = path.full("lvm_calib", mjd=mjd, kind=flavor, camera=camera)
-
-            dst_exists = os.path.isfile(dst_path)
-            if dry_run:
-                src_mtime = datetime.fromtimestamp(os.path.getmtime(src_path))
-                dst_mtime = datetime.fromtimestamp(os.path.getmtime(dst_path)) if dst_exists else None
-                log.info(f"source/destination for {flavor = }, {camera = }:")
-                log.info(f"   {src_mtime.strftime('%a %d %b %Y, %I:%M:%S%p')} {src_path}")
-                log.info(f"   {dst_mtime.strftime('%a %d %b %Y, %I:%M:%S%p') if dst_exists else None} {dst_path}")
-                if dst_mtime is None:
-                    log.info("   - source will create a new path on destination")
-                elif src_mtime > dst_mtime:
-                    log.info("   > source is newer than destination")
-                elif src_mtime < dst_mtime:
-                    log.warning("   < source is older than destination")
-                continue
-            try:
-                os.makedirs(os.path.dirname(dst_path), exist_ok=True)
-                copy2(src_path, dst_path)
-                log.info(f"copied {src_path} into {dst_path}")
-            except PermissionError as e:
-                log.error(f"error while copying {src_path}: {e}")
-
-    # create tagged directory
-    log.info(f"creating a tagged calibration directory calib_{version}/{mjd}")
-
-    log.info(f"source      : {current_calib}")
-    log.info(f"destination : {tagged_calib}")
-    if dry_run:
-        return
-
-    try:
-        copytree(current_calib, tagged_calib)
-    except FileNotFoundError:
-        log.error(f"{current_calib} does not exist, skipping creation of tagged epoch {mjd}")
-    except FileExistsError:
-        log.warning(f"{tagged_calib} already exist, skipping creation of tagged epoch {mjd}")
-        return
-    except Exception as e:
-        log.error(f"while creating tagged calibrations: {e}")
+        kinds = [flavors] if isinstance(flavors, str) else list(flavors)
+        kinds = tuple(k for k in kinds if k in TAG_MASTERS)
+        if not kinds:
+            raise ValueError(f"no kind of master to copy in {flavors}; known: {', '.join(TAG_MASTERS)}")
+    return tag_epoch_masters(calib_dir or get_masters_dir(), masters_from=drpver, epoch=mjd, kinds=kinds,
+                             into_sandbox_calib=into_sandbox_calib, dry_run=dry_run, accept_changes=accept_changes)
 
 
 def messup_frame(mjd, expnum, spec="1", shifts=[1500, 2000, 3500], shift_size=-2, undo_messup=False):

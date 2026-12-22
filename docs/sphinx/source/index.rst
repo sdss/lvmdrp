@@ -30,6 +30,7 @@ guide to installing and running the DRP. The pages below describe it in more dep
    Calibration
    FlatFieldCorrection
    RunningAtUtah
+   ReleaseRun
    CHANGELOG
    Developers
    api
