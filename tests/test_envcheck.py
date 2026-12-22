@@ -91,3 +91,18 @@ def test_check_batch_slurm_submission_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(cluster, 'slurm_available', lambda: True)
     monkeypatch.setattr(cluster, 'submit_slurm', lambda *a, **k: False)
     assert envcheck.check_batch_slurm(str(tmp_path)) is False
+
+
+def test_lvm_master_dir_not_used_when_calib_dir_is_set(fake_env, monkeypatch, caplog):
+    """ with calib_dir in lvmdrp.yaml, $LVM_MASTER_DIR is reported as not used, and never a problem """
+    import logging
+    import lvmdrp
+    from lvmdrp.cli import envcheck
+    monkeypatch.setitem(lvmdrp.config, 'calib_dir', str(fake_env / 'LVM_MASTER_DIR'))
+    monkeypatch.setenv('LVM_MASTER_DIR', str(fake_env / 'nowhere'))
+    with caplog.at_level(logging.INFO):
+        problems = envcheck.check_environment()
+    assert not any('LVM_MASTER_DIR' in p for p in problems)
+    assert 'not used by drp: calib_dir in lvmdrp.yaml is set' in caplog.text
+    monkeypatch.delenv('LVM_MASTER_DIR')
+    assert not any('LVM_MASTER_DIR' in p for p in envcheck.check_environment())

@@ -16,7 +16,7 @@ from cloup.constraints import mutually_exclusive, RequireExactly
 import bottleneck as bn
 from astropy.stats import biweight_location
 
-from lvmdrp.core.constants import CAMERAS, CALIBRATION_MAPPINGS, CALIBRATION_TYPES, LVM_REFERENCE_COLUMN, SKYLINES_FIBERFLAT
+from lvmdrp.core.constants import CAMERAS, CALIBRATION_TYPES, LVM_REFERENCE_COLUMN, SKYLINES_FIBERFLAT
 from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
@@ -702,6 +702,30 @@ def build_calib_set(out_dir, source_dir, masters_from, flats_from, epoch, dry_ru
         raise click.ClickException(f'no masters in {masters_from or flats_from} for epochs {result["missing"]}')
 
 
+@cli.command('copy-calib-set', short_help='Copy a calibration set into a new set of real files', context_settings=dict(show_default=True))
+@click.option('--out', 'out_dir', type=str, required=True, help='the new calibration set (e.g. $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_<version>); must not exist')
+@click.option('--from', 'source_dir', type=str, default=None, help='the set to copy; default: the calibration directory in use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR)')
+@click.option('--checksum', is_flag=True, default=False, help='record the MD5 checksum of every file in MANIFEST.csv (reads every file once)')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the source set differs from its MANIFEST.csv')
+@click.option('--dry-run', is_flag=True, default=False, help='report the number and size of the files, copy nothing')
+def copy_calib_set(out_dir, source_dir, checksum, accept_changes, dry_run):
+    """Copy a calibration set into a new set of real files, e.g. a release set from the development set
+
+    Every file is copied, links followed, so the new set depends on no other set; only gaia_cache is a
+    link, to the shared Gaia cache. The new set gets a README.txt and a MANIFEST.csv, against which drp
+    calibrations check-calib-set compares it later.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged, copy_calibration_set
+    try:
+        copy_calibration_set(out_dir, source_dir=source_dir, checksum=checksum, dry_run=dry_run,
+                             accept_changes=accept_changes)
+    except CalibrationSetChanged as err:
+        raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                   'give --accept-changes to go ahead') from err
+    except (ValueError, FileNotFoundError, FileExistsError) as err:
+        raise click.ClickException(str(err)) from err
+
+
 @cli.command('check-calib-set', short_help='Check a calibration set against its MANIFEST.csv', context_settings=dict(show_default=True))
 @click.option('--set', 'set_dir', type=str, default=None, help='the calibration set; default: the calibration directory in use (lvmdrp.yaml calib_dir, else $LVM_MASTER_DIR)')
 @click.option('--checksum', is_flag=True, default=False, help='compare checksums too, where the manifest has them (reads every file)')
@@ -926,17 +950,29 @@ def super_pixelflats(mjd_epoch, mjd, mjd_list, mjd_range, epochs_file, cameras, 
         dry_run=dry_run)
 
 
-@click.command('create-tag', short_help='Create a tag for long-term calibrations', context_settings=dict(show_default=True))
+@click.command('create-tag', short_help='Copy the masters of epochs into the calibration set in use', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, help='an MJD to reduce')
 @click.option('-l', '--mjd-list', type=IntListType(), help='a list of specific MJDs to reduce')
 @click.option('-r', '--mjd-range', type=str, help='a range of MJDs to reduce')
 @click.option('--from-epochs', is_flag=True, default=False, help="Use fiducial or given epochs file to produce long-term calibrations")
 @click.option('--epochs-file', type=str, default=None, help="Path to a calibrations epoch file")
-@click.option('--version', type=str, default=drpver, help='Version of the calibration set')
-@click.option("--dry-run", is_flag=True, default=False, help="Shows useful information about the current setup without actually running reductions")
+@click.option('--calib-dir', type=str, default=None, help='the calibration set to copy into; default: the calibration directory in use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR)')
+@click.option('--into-sandbox-calib', is_flag=True, default=False, help='allow copying into the shared sandbox/calib, which is refused otherwise')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the set differs from its MANIFEST.csv (something changed underneath it)')
+@click.option("--dry-run", is_flag=True, default=False, help="Shows what would be copied, without copying")
 @cloup.constraint(mutually_exclusive, ['mjd', 'mjd_list', 'mjd_range'])
 @cloup.constraint(RequireExactly(1), ['mjd', 'mjd_list', 'mjd_range'])
-def create_longterm_tag(mjd, mjd_list, mjd_range, from_epochs, epochs_file, version, dry_run):
+def create_longterm_tag(mjd, mjd_list, mjd_range, from_epochs, epochs_file, calib_dir, into_sandbox_calib,
+                        accept_changes, dry_run):
+    """Copy the masters of epochs from the reduction tree into the calibration set in use (sdss/lvmdrp#327)
+
+    The masters drp calibrations long-term made for each epoch (redux/<label>/0011XX/11111/<epoch>/calib:
+    bias, traces, wavelength and LSF, twilight flats) replace those of the same name in <set>/<epoch>/. A
+    symbolic link in the set is replaced by the file, so the set it points to is never written. The shared
+    sandbox/calib is refused unless --into-sandbox-calib. A set with a MANIFEST.csv (drp calibrations
+    build-calib-set) is checked against it first, and its manifest and README.txt are updated afterwards.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged
 
     # parse calibration MJDs
     epochs = {}
@@ -949,18 +985,38 @@ def create_longterm_tag(mjd, mjd_list, mjd_range, from_epochs, epochs_file, vers
         mjds = sorted(list(epochs.keys()))
 
     for mjd in mjds:
-        flavors = []
-        [flavors.extend(CALIBRATION_MAPPINGS.get(calname, [calname])) for calname in CALIBRATION_TYPES]
-        tag_longterm_calibrations(mjd=mjd, version=version, flavors=flavors, dry_run=dry_run)
+        try:
+            tag_longterm_calibrations(mjd=mjd, calib_dir=calib_dir, into_sandbox_calib=into_sandbox_calib,
+                                      dry_run=dry_run, accept_changes=accept_changes)
+        except CalibrationSetChanged as err:
+            raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                       'give --accept-changes to go ahead') from err
+        except (ValueError, FileNotFoundError) as err:
+            raise click.ClickException(f'epoch {mjd}: {err}') from err
 
 
-@cli.command('tag-pixelflats', short_help='Tag pixel flats for a pipeline version', context_settings=dict(show_default=True))
+@cli.command('tag-pixelflats', short_help='Copy the pixel flats of an epoch into the calibration set in use', context_settings=dict(show_default=True))
 @click.option('-m', '--mjd', type=int, required=True, help='Pixel-flat epoch MJD to tag')
-@click.option('--version', type=str, default=drpver, help='Version of the calibration set')
+@click.option('--version', type=str, default=drpver, help='Version label of the reduction that made the pixel flats')
+@click.option('--calib-dir', type=str, default=None, help='the calibration set to copy into; default: the calibration directory in use (calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR)')
+@click.option('--into-sandbox-calib', is_flag=True, default=False, help='allow copying into the shared sandbox/calib, which is refused otherwise')
+@click.option('--accept-changes', is_flag=True, default=False, help='go ahead although the set differs from its MANIFEST.csv (something changed underneath it)')
 @click.option("--dry-run", is_flag=True, default=False, help="Show source and destination paths without copying files")
-def create_pixelflats_tag(mjd, version, dry_run):
-    """Copy the single pixel-flat epoch into the sandbox calibration directory."""
-    tag_pixelflats(epoch_mjd=mjd, version=version, dry_run=dry_run)
+def create_pixelflats_tag(mjd, version, calib_dir, into_sandbox_calib, accept_changes, dry_run):
+    """Copy the pixel flats of an epoch into pixelmasks/ of the calibration set in use (sdss/lvmdrp#327).
+
+    A symbolic link in the set is replaced by the file, so the set it points to is never written. The
+    shared sandbox/calib is refused unless --into-sandbox-calib.
+    """
+    from lvmdrp.utils.calibset import CalibrationSetChanged
+    try:
+        tag_pixelflats(epoch_mjd=mjd, version=version, dry_run=dry_run, calib_dir=calib_dir,
+                       into_sandbox_calib=into_sandbox_calib, accept_changes=accept_changes)
+    except CalibrationSetChanged as err:
+        raise click.ClickException(f'{err}. Check with drp calibrations check-calib-set; '
+                                   'give --accept-changes to go ahead') from err
+    except (ValueError, FileNotFoundError) as err:
+        raise click.ClickException(str(err)) from err
 
 
 def _parse_artifact_bins(ctx, param, value):
@@ -1637,6 +1693,7 @@ calibrations.add_command(ffactors_experiment)
 calibrations.add_command(fit_fiberflat_gradient)
 calibrations.add_command(build_calib_set)
 calibrations.add_command(check_calib_set)
+calibrations.add_command(copy_calib_set)
 calibrations.add_command(cluster_calibs)
 calibrations.add_command(build_status)
 calibrations.add_command(create_pixelflats_tag)
@@ -1696,15 +1753,22 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     if (check or prune) and (kind, mjd, camera) != ('*', '*', '*'):
         raise click.UsageError('--check and --prune compare all epochs: do not combine them with -k, -m or -c')
     try:
-        target = cd.download_dir(calib_dir)
+        target, how = cd.choose_download_dir(calib_dir)
     except ValueError as err:
         raise click.ClickException(str(err)) from err
-    log.info(f'calibration directory: {target}')
 
     a = Access()
     a.remote()
     cd.add_calib_files(a, target, kind=kind, mjd=mjd, camera=camera)
     a.set_stream()
+    version = None if skip_sky_model else cd.sky_model_version()
+    click.echo(f'calibration directory: {target}   ({how})')
+    click.echo(f'downloading from:      {cd.remote_dir(a.stream.source, target)}   (the same path at Utah)')
+    if version:
+        click.echo(f'sky model:             {version}   (sky_model_version in '
+                   f'{cd.configuration_source("sky_model_version", section=cd.SKY_CONFIG_SECTION)})')
+    elif not skip_sky_model:
+        click.echo('sky model:             none (sky_model_version is empty)')
 
     only_here = []
     if check or prune:
@@ -1716,9 +1780,19 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
         if check:
             return
 
+    listed = [task['destination'] for task in a.stream.task]
+    before = cd.file_states(listed)
     a.commit()
+    done = cd.compare_states(before, cd.file_states(listed))
+    nepochs = len(cd.remote_epochs(task['location'] for task in a.stream.task))
+    click.echo(f'{len(listed)} files at Utah for this selection ({nepochs} epoch folders): '
+               f'{len(done["new"])} downloaded, {len(done["updated"])} updated, '
+               f'{len(done["unchanged"])} already up to date')
+    if done['missing']:
+        log.warning(f'{len(done["missing"])} files listed at Utah are not here after the download '
+                    f'(e.g. {", ".join(os.path.relpath(p, target) for p in done["missing"][:3])}); '
+                    'run get-calibs again, or check them at Utah (a link there whose target cannot be read)')
 
-    version = None if skip_sky_model else cd.sky_model_version()
     if version:
         _get_sky_model(cd, target, version)
 
@@ -1731,9 +1805,15 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
 
 
 def _get_sky_model(cd, target, version):
-    """ Downloads a sky-model version into the calibration directory `target` and checks it (get-calibs) """
+    """ Downloads a sky-model version into the calibration directory `target` and checks it (get-calibs)
+
+    The sky-model folders at Utah are read-only, and rsync -a copies that: with several rsync streams
+    at once, a folder one stream has finished and made read-only refuses the files of the others. So
+    the sky model is downloaded by a single stream, into folders made writable first.
+    """
     top = cd.sky_model_dir(target, version)
-    a = Access()
+    cd.make_dirs_writable(top)
+    a = Access(stream_count=1)
     a.remote()
     cd.add_sky_model_files(a, target, version)
     a.set_stream()
@@ -1743,7 +1823,8 @@ def _get_sky_model(cd, target, version):
     except FileNotFoundError:
         log.warning(f'sky model {version}: no {cd.SKY_CHECKSUMS} at Utah or here ({top}); not downloaded')
         return
-    a = Access()
+    cd.make_dirs_writable(top)
+    a = Access(stream_count=1)
     a.remote()
     cd.add_sky_model_files(a, target, version, sums)
     a.set_stream()

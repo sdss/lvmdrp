@@ -121,9 +121,12 @@ It changes nothing and works on any machine. It reports:
 - which lvmdrp is used: its version, where it is imported from (with the git branch and
   commit of a checkout) and the Python environment;
 - the required environment variables (``LVMCORE_DIR``, ``SAS_BASE_DIR``,
-  ``LVM_MASTER_DIR``); if one is missing it says so and exits with 1;
-- where the reductions will be written: the version label (``$LVMDRP_VERSION``, or the
-  package version) and the directory ``redux/<label>``, and whether it can be written;
+  ``LVM_MASTER_DIR``); if one is missing it says so and exits with 1. When ``lvmdrp.yaml``
+  names a calibration directory (``calib_dir``), ``drp`` uses that directory instead, and
+  ``LVM_MASTER_DIR`` is shown as not used;
+- where the reductions will be written: the version label (``$LVMDRP_VERSION``, else
+  ``drpver`` in ``lvmdrp.yaml``, else the package version) and the directory
+  ``redux/<label>``, and whether it can be written;
 - where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations and their Gaia XP
   cache, the exclude list in ``$LVMCORE_DIR`` and the optional ``$LVM_ESOSKY_DIR``;
 - whether Slurm is available for batch runs.
@@ -154,7 +157,11 @@ This command downloads the files using ``sdss-access`` into the calibration dire
 ``drp run`` uses: ``--calib-dir`` if given, otherwise ``calib_dir`` in ``lvmdrp.yaml``,
 otherwise ``$LVM_MASTER_DIR`` (see :ref:`calib-dir`). The files come from the same path
 below the SAS root at Utah, so the directory must be inside ``$SAS_BASE_DIR``. By default
-this is ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``. The directory is created if needed.
+this is the set named in ``lvmdrp.yaml`` (``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_<name>/``).
+The directory is created if needed. It first prints the calibration directory and the setting
+that chose it, the directory at Utah it downloads from, and the sky-model version; at the end
+it says how many files Utah lists for the selection, how many were downloaded or updated, and
+warns about any listed file that did not arrive.
 
 To download all calibration epochs:
 

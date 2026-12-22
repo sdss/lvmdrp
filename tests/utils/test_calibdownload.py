@@ -15,10 +15,12 @@ from lvmdrp.utils import calibdownload as cd
 
 class FakeAccess:
     """ records what is added and what LVM_MASTER_DIR is when it is; lists `remote` files """
-    def __init__(self, remote=(), serve=None):
+    def __init__(self, remote=(), serve=None, deliver=None):
         self.added, self.files, self.committed = [], [], False
         self.remote_files = list(remote)
         self.serve = dict(serve or {})
+        # listed files (paths below sdsswork) that the download writes, with their contents
+        self.deliver = dict(deliver or {})
 
     def remote(self):
         pass
@@ -30,10 +32,18 @@ class FakeAccess:
         self.files.append(path)
 
     def set_stream(self):
-        self.stream = type('S', (), {'task': [{'location': f} for f in self.remote_files]})()
+        base = os.path.join(os.environ['SAS_BASE_DIR'], 'sdsswork')
+        self.stream = type('S', (), {'source': 'rsync://fake.sdss.org/sas',
+                                     'task': [{'location': f, 'destination': os.path.join(base, f)}
+                                              for f in self.remote_files]})()
 
     def commit(self):
         self.committed = True
+        for rel, text in self.deliver.items():
+            dest = os.path.join(os.environ['SAS_BASE_DIR'], 'sdsswork', rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, 'w') as f:
+                f.write(text)
         # 'download' the files added by path that `serve` has
         for path in self.files:
             if path in self.serve:
@@ -96,7 +106,10 @@ def test_compare_and_remove_epochs(tmp_path):
 
 def _run(monkeypatch, fake, args, input=None):
     from lvmdrp.cli import drp
-    monkeypatch.setattr(drp, 'Access', lambda: fake)
+    def make(**kwargs):
+        fake.made_with = getattr(fake, 'made_with', []) + [kwargs]
+        return fake
+    monkeypatch.setattr(drp, 'Access', make)
     return CliRunner().invoke(drp.cli, ['get-calibs', *args], input=input)
 
 
@@ -146,15 +159,22 @@ def _sky_version(top, files):
 
 
 def test_sky_model_version_from_config():
-    assert cd.sky_model_version({'science_reduction': {'sky_model_version': 'drp1.3.2-v3'}}) == 'drp1.3.2-v3'
-    assert cd.sky_model_version({'science_reduction': {'sky_model_version': None}}) is None
+    steps = {'reduction_steps': {'science_reduction': {'sky_model_version': 'drp1.3.2-v3'}}}
+    assert cd.sky_model_version(steps) == 'drp1.3.2-v3'
+    assert cd.sky_model_version({'reduction_steps': {'science_reduction': {'sky_model_version': None}}}) is None
+    # the version in the package's lvmdrp.yaml is found
+    import lvmdrp
+    import yaml
+    with open(os.path.join(os.path.dirname(lvmdrp.__file__), 'etc', 'lvmdrp.yaml')) as f:
+        package = yaml.safe_load(f)
+    assert cd.sky_model_version() == package['reduction_steps']['science_reduction']['sky_model_version']
     assert cd.sky_model_version({}) is None
 
 
 def test_cli_downloads_and_checks_the_sky_model(sas, monkeypatch):
     import lvmdrp
     target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
-    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    monkeypatch.setitem(lvmdrp.config['reduction_steps'], 'science_reduction', {'sky_model_version': 'v9'})
     top = str(target / 'sky_models' / 'v9')
     fake = FakeAccess(serve=_sky_version(top, {'model.pt': 'w', 'data/lsf/coverage.csv': 'lsf'}))
     res = _run(monkeypatch, fake, ['--calib-dir', str(target), '-m', '60465'])
@@ -169,7 +189,7 @@ def test_cli_downloads_and_checks_the_sky_model(sas, monkeypatch):
 def test_cli_sky_model_checksum_mismatch_fails(sas, monkeypatch):
     import lvmdrp
     target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
-    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    monkeypatch.setitem(lvmdrp.config['reduction_steps'], 'science_reduction', {'sky_model_version': 'v9'})
     top = str(target / 'sky_models' / 'v9')
     serve = _sky_version(top, {'model.pt': 'w'})
     serve[os.path.join(top, 'model.pt')] = 'corrupted'
@@ -180,7 +200,7 @@ def test_cli_sky_model_checksum_mismatch_fails(sas, monkeypatch):
 def test_cli_sky_model_skipped_or_absent(sas, monkeypatch):
     import lvmdrp
     target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
-    monkeypatch.setitem(lvmdrp.config, 'science_reduction', {'sky_model_version': 'v9'})
+    monkeypatch.setitem(lvmdrp.config['reduction_steps'], 'science_reduction', {'sky_model_version': 'v9'})
     fake = FakeAccess()
     res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
     assert res.exit_code == 0 and fake.files == []
@@ -189,3 +209,79 @@ def test_cli_sky_model_skipped_or_absent(sas, monkeypatch):
     res = _run(monkeypatch, fake, ['--calib-dir', str(target)])
     assert res.exit_code == 0, res.output
     assert fake.files == [str(target / 'sky_models' / 'v9' / cd.SKY_CHECKSUMS)]
+
+
+def test_choose_download_dir_says_which_setting(sas):
+    target = str(sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_x')
+    assert cd.choose_download_dir(target, config={}) == (target, 'given by --calib-dir')
+    path, how = cd.choose_download_dir(config={'calib_dir': 'sandbox/calib_y'})
+    assert path.endswith('sandbox/calib_y') and how.startswith('calib_dir in ')
+    path, how = cd.choose_download_dir(config={'calib_dir': None})
+    assert path.endswith('sandbox/calib') and how.startswith('$LVM_MASTER_DIR')
+
+
+def test_configuration_source():
+    import lvmdrp
+    import yaml
+    with open(os.path.join(os.path.dirname(lvmdrp.__file__), 'etc', 'lvmdrp.yaml')) as f:
+        package = yaml.safe_load(f)
+    assert cd.configuration_source('calib_dir', {'calib_dir': package['calib_dir']}) == 'lvmdrp.yaml'
+    assert cd.configuration_source('calib_dir', {'calib_dir': 'elsewhere'}) == 'a personal configuration file'
+    sky = package['reduction_steps']['science_reduction']['sky_model_version']
+    steps = {'reduction_steps': {'science_reduction': {'sky_model_version': sky}}}
+    assert cd.configuration_source('sky_model_version', steps, section=cd.SKY_CONFIG_SECTION) == 'lvmdrp.yaml'
+
+
+def test_cli_reports_source_and_counts(sas, monkeypatch):
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    old = target / '60465' / 'lvm-mbias-b2.fits'
+    old.parent.mkdir(parents=True)
+    old.write_text('here already')
+    listed = ['lvm/sandbox/calib_t/60465/lvm-mbias-b1.fits', 'lvm/sandbox/calib_t/60465/lvm-mbias-b2.fits',
+              'lvm/sandbox/calib_t/60511/lvm-mbias-b1.fits']
+    # the last listed file never arrives (e.g. a link at Utah that cannot be followed)
+    fake = FakeAccess(listed, deliver={listed[0]: 'new'})
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
+    assert res.exit_code == 0, res.output
+    assert f'calibration directory: {target}   (given by --calib-dir)' in res.output
+    assert 'downloading from:      rsync://fake.sdss.org/sas/sdsswork/lvm/sandbox/calib_t/' in res.output
+    assert '3 files at Utah for this selection (2 epoch folders): 1 downloaded, 0 updated, 1 already up to date' \
+        in res.output
+    states = cd.compare_states(cd.file_states([str(old)]), cd.file_states([str(old)]))
+    assert states['unchanged'] == [str(old)]
+    assert cd.compare_states({'a': None}, {'a': None})['missing'] == ['a']
+
+
+def test_make_dirs_writable(tmp_path):
+    top = tmp_path / 'v9'
+    (top / 'data' / 'lsf').mkdir(parents=True)
+    for d in (top / 'data' / 'lsf', top / 'data', top):
+        os.chmod(d, 0o555)
+    try:
+        assert cd.make_dirs_writable(str(top)) == 3
+        assert all(os.access(d, os.W_OK) for d in (top, top / 'data', top / 'data' / 'lsf'))
+        assert cd.make_dirs_writable(str(top)) == 0
+    finally:
+        for d in (top, top / 'data', top / 'data' / 'lsf'):
+            os.chmod(d, 0o755)
+    assert cd.make_dirs_writable(str(tmp_path / 'absent')) == 0
+
+
+def test_cli_sky_model_one_stream_into_writable_folders(sas, monkeypatch):
+    """ the sky model is downloaded by one rsync stream, into folders made writable first """
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    monkeypatch.setitem(lvmdrp.config['reduction_steps'], 'science_reduction', {'sky_model_version': 'v9'})
+    top = target / 'sky_models' / 'v9'
+    fake = FakeAccess(serve=_sky_version(str(top), {'model.pt': 'w', 'data/lsf/coverage.csv': 'lsf'}))
+    (top / 'data').mkdir(parents=True)
+    os.chmod(top / 'data', 0o555)
+    os.chmod(top, 0o555)
+    try:
+        res = _run(monkeypatch, fake, ['--calib-dir', str(target), '-m', '60465'])
+    finally:
+        os.chmod(top, 0o755)
+        os.chmod(top / 'data', 0o755)
+    assert res.exit_code == 0, res.output
+    assert fake.made_with == [{}, {'stream_count': 1}, {'stream_count': 1}]
+    assert (top / 'model.pt').read_text() == 'w'

@@ -38,29 +38,36 @@ STELLAR_MODELS = (
 # checksum list of its files (as written by `sha256sum`), which tells get-calibs what to download and check
 SKY_MODELS = 'sky_models'
 SKY_CHECKSUMS = 'SHA256SUMS'
-SKY_CONFIG_SECTION = 'science_reduction'
+# where sky_model_version is in the configuration (lvmdrp.yaml)
+SKY_CONFIG_SECTION = ('reduction_steps', 'science_reduction')
 
 _EPOCH_FILE = re.compile(r'(?:^|/)(\d+)/[^/]+$')
 
 
-def download_dir(calib_dir=None, config=None):
-    """Returns the calibration directory to download into.
+def choose_download_dir(calib_dir=None, config=None):
+    """Returns the calibration directory to download into, and which setting chose it.
 
     The order is that of every ``drp`` command: `calib_dir` (``--calib-dir``), then ``calib_dir`` in
-    lvmdrp.yaml, then $LVM_MASTER_DIR. The directory need not exist yet. It must be inside
-    $SAS_BASE_DIR, because the files are taken from the same path below the SAS root at Utah.
+    the configuration (lvmdrp.yaml, or a personal configuration file), then $LVM_MASTER_DIR. The
+    directory need not exist yet. It must be inside $SAS_BASE_DIR, because the files are taken from
+    the same path below the SAS root at Utah.
 
     Args:
         calib_dir: the directory given on the command line, or None.
         config: the lvmdrp configuration; default: ``lvmdrp.config``.
 
     Returns:
-        The absolute path.
+        (the absolute path, a description of the setting that chose it).
 
     Raises:
         ValueError: if no directory is set, or if it is not inside $SAS_BASE_DIR.
     """
-    target = calib_dir or configured_calib_dir(config) or get_masters_dir()
+    if calib_dir:
+        target, how = calib_dir, 'given by --calib-dir'
+    elif configured_calib_dir(config):
+        target, how = configured_calib_dir(config), f'calib_dir in {configuration_source("calib_dir", config)}'
+    else:
+        target, how = get_masters_dir(), '$LVM_MASTER_DIR (calib_dir is empty)'
     if not target:
         raise ValueError('no calibration directory: give --calib-dir, or set calib_dir in lvmdrp.yaml '
                          'or $LVM_MASTER_DIR')
@@ -69,7 +76,81 @@ def download_dir(calib_dir=None, config=None):
     if not sas or os.path.commonpath([target, os.path.abspath(sas)]) != os.path.abspath(sas):
         raise ValueError(f'calibration directory {target} is not inside $SAS_BASE_DIR ({sas}): the files are '
                          'downloaded from the same path below the SAS root at Utah')
-    return target
+    return target, how
+
+
+def download_dir(calib_dir=None, config=None):
+    """Returns the calibration directory to download into (see :func:`choose_download_dir`)."""
+    return choose_download_dir(calib_dir, config)[0]
+
+
+def configuration_source(key, config=None, section=None):
+    """Says where a configuration value comes from: the package's lvmdrp.yaml or a personal file.
+
+    The configuration is lvmdrp.yaml of the package, updated by a personal configuration file if
+    there is one; a value that differs from the package's came from the personal file.
+
+    Args:
+        key: the configuration key, e.g. ``calib_dir``.
+        config: the lvmdrp configuration; default: ``lvmdrp.config``.
+        section: the keys of the section holding `key` (e.g. :data:`SKY_CONFIG_SECTION`), or None
+            for the top level.
+
+    Returns:
+        ``lvmdrp.yaml`` or ``a personal configuration file``.
+    """
+    import yaml
+    if config is None:
+        from lvmdrp import config
+    package_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'etc', 'lvmdrp.yaml')
+    try:
+        with open(package_file) as f:
+            package = yaml.safe_load(f) or {}
+    except OSError:
+        return 'lvmdrp.yaml'
+    package, config = config_section(package, section), config_section(config, section)
+    return 'lvmdrp.yaml' if package.get(key) == (config or {}).get(key) else 'a personal configuration file'
+
+
+def remote_dir(source, target):
+    """The URL at Utah that a calibration directory is downloaded from.
+
+    Args:
+        source: the remote root of the download (an sdss_access stream's ``source``).
+        target: the local calibration directory, inside $SAS_BASE_DIR.
+
+    Returns:
+        ``<source>/<path of target below $SAS_BASE_DIR>/``.
+    """
+    rel = os.path.relpath(target, os.path.abspath(os.getenv('SAS_BASE_DIR', '')))
+    return f'{source.rstrip("/")}/{rel}/'
+
+
+def file_states(paths):
+    """The size and time of each file, or None for a file that is not there."""
+    states = {}
+    for p in paths:
+        try:
+            st = os.stat(p)
+            states[p] = (st.st_size, st.st_mtime)
+        except OSError:
+            states[p] = None
+    return states
+
+
+def compare_states(before, after):
+    """Counts what a download did, from the states of its files before and after (:func:`file_states`).
+
+    Returns:
+        {'new': downloaded, not here before; 'updated': changed; 'unchanged': already up to date;
+        'missing': listed at Utah but not here after the download}, each a sorted list of paths.
+    """
+    result = {'new': [], 'updated': [], 'unchanged': [], 'missing': []}
+    for p, old in before.items():
+        now = after.get(p)
+        key = 'missing' if now is None else 'new' if old is None else 'unchanged' if now == old else 'updated'
+        result[key].append(p)
+    return {k: sorted(v) for k, v in result.items()}
 
 
 def add_calib_files(access, calib_dir, kind='*', mjd='*', camera='*'):
@@ -158,7 +239,44 @@ def sky_model_version(config=None):
     """
     if config is None:
         from lvmdrp import config
-    return (config.get(SKY_CONFIG_SECTION) or {}).get('sky_model_version') or None
+    return config_section(config, SKY_CONFIG_SECTION).get('sky_model_version') or None
+
+
+def config_section(config, section):
+    """The part of a configuration at `section`, a sequence of keys (e.g. ``('reduction_steps',
+    'science_reduction')``), or an empty dict if it is not there."""
+    for key in section or ():
+        config = (config or {}).get(key) or {}
+    return config or {}
+
+
+def make_dirs_writable(top):
+    """Makes `top` and the folders below it writable by their owner (for the sky-model download).
+
+    The sky-model folders at Utah are read-only, and the download (rsync -a) copies that; a
+    folder made read-only here by an earlier download could not take an updated file. Folders
+    that are not one's own, or that cannot be changed, are left as they are.
+
+    Args:
+        top: the local folder of a sky-model version; nothing is done if it does not exist.
+
+    Returns:
+        The number of folders changed.
+    """
+    import stat
+    changed = 0
+    if not os.path.isdir(top):
+        return changed
+    for root, dirs, _ in os.walk(top):
+        for d in [root] + [os.path.join(root, x) for x in dirs]:
+            try:
+                st = os.stat(d)
+                if st.st_uid == os.getuid() and not st.st_mode & stat.S_IWUSR:
+                    os.chmod(d, st.st_mode | stat.S_IWUSR)
+                    changed += 1
+            except OSError:
+                pass
+    return changed
 
 
 def sky_model_dir(calib_dir, version):
