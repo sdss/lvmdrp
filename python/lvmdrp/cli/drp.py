@@ -1923,7 +1923,8 @@ def cache_sci_xp(mjd, mjd_list, mjd_range, min_acquired, ignore_cache, dry_run):
 @click.option('-r', '--mjd-range', type=str, help="a range of MJDs, as 'MJD1-MJD2' (nights with raw data only)")
 @click.option('--check', is_flag=True, default=False, help='report what is missing; change nothing')
 @click.option('--fetch', is_flag=True, default=False,
-              help="fetch what is missing, from Utah's cache first, then from Gaia@AIP; then check again")
+              help="fetch what is missing, from Utah's cache first, then from Gaia@AIP, else the Gaia DR3 "
+                   "bulk files at ESA; then check again")
 @click.option('--skip-utah', is_flag=True, default=False,
               help="with --fetch, ask Gaia only, without copying from Utah's cache (for testing; at Utah the "
                    'cache is Utah\'s and this is automatic)')

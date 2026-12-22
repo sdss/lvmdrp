@@ -16,7 +16,10 @@ Flux calibration uses Gaia DR3 stars as references:
 Normally nothing needs to be done: ``drp run`` retrieves what an exposure needs from the
 Gaia archives as it reduces it (the field-star list and stellar parameters from the ESA
 Gaia archive, the XP spectra from Gaia@AIP), and stores it in the Gaia cache, where later
-reductions find it. The cache is ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``,
+reductions find it. If a service does not answer, other routes are tried: for the field-star
+list, the ESA archive as an asynchronous job, then Gaia@AIP; for the XP spectra, the Gaia
+DR3 bulk files at ESA, of which only the part needed is read, and nothing is kept but the
+spectra. Only if every route fails is the exposure stopped. The cache is ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``,
 or ``$LVM_GAIA_CACHE_DIR`` if it is set, whichever calibration directory is used;
 ``envcheck`` shows where it is.
 
@@ -48,7 +51,8 @@ there) and ``gaia_cache_nights.csv`` (one row per night). To retrieve what is mi
 
 This copies the missing files from the cache at Utah, as ``drp get-calibs`` copies the
 calibrations (only the files these nights need), then asks Gaia@AIP for the spectra
-still missing, and checks again. Nights are given as with the other ``drp`` commands:
+still missing, reads those AIP does not give from the Gaia DR3 bulk files at ESA, and
+checks again. Nights are given as with the other ``drp`` commands:
 ``--mjd 60255``, ``--mjd-list 60255,60256`` or ``--mjd-range 60255-60260`` (the nights
 in the range that have raw data). Other options:
 

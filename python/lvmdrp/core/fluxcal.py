@@ -192,6 +192,30 @@ def _strip_masked(table):
     return frame
 
 
+def xp_bulk_files_of(source_ids, files=None):
+    """Group stars by the Gaia DR3 XP bulk file that holds them (see :func:`read_xp_bulk`).
+
+    Parameters
+    ----------
+    source_ids : sequence of int
+        Gaia DR3 source identifiers.
+    files : str or pathlib.Path, optional
+        The table of bulk files; by default `GAIA_XP_BULK_FILES`.
+
+    Returns
+    -------
+    dict[str, set[int]]
+        The stars of each file; a star in no file is left out.
+    """
+    table = pd.read_csv(GAIA_XP_BULK_FILES if files is None else files, comment='#')
+    groups = {}
+    for sid in map(int, source_ids):
+        i = np.searchsorted(table['last_pixel'].values, sid // 2**43)
+        if i < len(table) and table['first_pixel'].iloc[i] <= sid // 2**43:
+            groups.setdefault(table['file'].iloc[i], set()).add(sid)
+    return groups
+
+
 def read_xp_bulk(source_ids, files=None, url=None):
     """Read the XP coefficients of the given stars from the Gaia DR3 bulk files at ESA.
 
@@ -218,14 +242,8 @@ def read_xp_bulk(source_ids, files=None, url=None):
     import urllib.request
     import zlib
 
-    table = pd.read_csv(GAIA_XP_BULK_FILES if files is None else files, comment='#')
     url = GAIA_XP_BULK_URL if url is None else url
-    wanted = {}
-    for sid in map(int, source_ids):
-        i = np.searchsorted(table['last_pixel'].values, sid // 2**43)
-        if i < len(table) and table['first_pixel'].iloc[i] <= sid // 2**43:
-            wanted.setdefault(table['file'].iloc[i], set()).add(sid)
-
+    wanted = xp_bulk_files_of(source_ids, files=files)
     header, lines = None, []
     for name, want in wanted.items():
         last, nfound = max(want), len(lines)
