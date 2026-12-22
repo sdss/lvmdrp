@@ -115,7 +115,10 @@ Flux Calibration
      - RMS sensitivity from the model sensitivity curve, per channel
    * - ``fluxcal``
      - ``FLUXCAL``
-     - Flux calibration method/status flag
+     - Flux calibration method of the z channel (``STD``, ``SCI``, ``MOD`` or ``NONE``)
+   * - ``fluxcal_b`` / ``fluxcal_r`` / ``fluxcal_z``
+     - ``FLUXCALB`` / ``FLUXCALR`` / ``FLUXCALZ``
+     - Flux calibration method of each channel; empty for frames without these keywords
 
 Science Telescope (``sci``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

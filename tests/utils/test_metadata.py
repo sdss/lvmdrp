@@ -68,7 +68,7 @@ def test_collect_header_data(make_framefits):
                'std_rms_senb': 2.0e-14, 'std_rms_senr': 2.0e-14, 'std_rms_senz': 2.0e-14,
                'sci_rms_senb': 2.0e-14, 'sci_rms_senr': 2.0e-14, 'sci_rms_senz': 2.0e-14,
                'mod_rms_senb': 2.0e-14, 'mod_rms_senr': 2.0e-14, 'mod_rms_senz': 2.0e-14,
-               'fluxcal': "MOD"}
+               'fluxcal': "MOD", 'fluxcal_b': None, 'fluxcal_r': None, 'fluxcal_z': None}
 
     assert {k: hdr_data[k] for k in expdata} == expdata
     # the sky-line plane columns are there, empty for a frame without the keywords
@@ -95,6 +95,17 @@ def test_collect_header_data_skyplane(make_framefits):
     assert hdr_data['skyplane_skye_b_f1'] == 1.02
     assert hdr_data['skyplane_zoh_n'] == 1400
     assert hdr_data['skyplane_z_gy'] is None
+
+
+def test_collect_header_data_fluxcal_channels(make_framefits):
+    """ test the flux-calibration method of each channel is collected when present """
+    sframe = make_framefits(tileid=1054755, mjd=60297, expnum=9533)
+    with fits.open(sframe, mode='update') as hdulist:
+        hdulist[0].header['FLUXCALB'] = 'SCI'
+        hdulist[0].header['FLUXCALR'] = 'SCI'
+        hdulist[0].header['FLUXCALZ'] = 'NONE'
+    hdr_data = _collect_header_data(sframe)
+    assert [hdr_data[f'fluxcal_{c}'] for c in 'brz'] == ['SCI', 'SCI', 'NONE']
 
 
 def test_collect_header_data_corrections(make_framefits):
