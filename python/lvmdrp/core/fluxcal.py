@@ -51,9 +51,10 @@ _gaia_down = {}
 # Gaia DR3 at AIP, asked with asynchronous jobs, and the seconds to wait for a job to finish
 AIP_TAP = "https://gaia.aip.de/tap"
 GAIA_JOB_TIMEOUT = 120
-# the Gaia DR3 XP bulk files at ESA, and the table of the HEALPix pixels each file holds
+# the Gaia DR3 XP bulk files at ESA; their names, listed in the checksum file there, give the
+# HEALPix pixels each holds; the list is read once per process
 GAIA_XP_BULK_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/Spectroscopy/xp_continuous_mean_spectrum/"
-GAIA_XP_BULK_FILES = pathlib.Path(__file__).parent.parent / "etc" / "gaia_dr3_xp_bulk_files.csv"
+_xp_bulk_files = {}
 # the XP columns that hold arrays, written as text in the bulk files
 XP_ARRAY_COLUMNS = [f"{xp}_{col}" for xp in ("bp", "rp")
                     for col in ("coefficients", "coefficient_errors", "coefficient_correlations")]
@@ -192,31 +193,64 @@ def _strip_masked(table):
     return frame
 
 
-def xp_bulk_files_of(source_ids, files=None):
+def xp_bulk_files(url=None):
+    """The Gaia DR3 XP bulk files, from the checksum file ``_MD5SUM.txt`` where they are.
+
+    The name of each file gives the range of HEALPix level-8 (nested) pixels it holds,
+    e.g. ``XpContinuousMeanSpectrum_465415-465444.csv.gz``. The list is read once per process.
+
+    Parameters
+    ----------
+    url : str, optional
+        Where the bulk files are; by default `GAIA_XP_BULK_URL`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per file, in pixel order: ``first_pixel``, ``last_pixel``, ``file``.
+    """
+    import urllib.request
+
+    url = GAIA_XP_BULK_URL if url is None else url
+    if url not in _xp_bulk_files:
+        with urllib.request.urlopen(url + "_MD5SUM.txt", timeout=GAIA_JOB_TIMEOUT) as resp:
+            text = resp.read().decode()
+        rows = [(int(m.group(2)), int(m.group(3)), m.group(1))
+                for m in re.finditer(r'(\S+_(\d+)-(\d+)\.csv\.gz)', text)]
+        if not rows:
+            raise RuntimeError(f"no XP bulk files listed in {url}_MD5SUM.txt")
+        _xp_bulk_files[url] = pd.DataFrame(sorted(rows), columns=['first_pixel', 'last_pixel', 'file'])
+    return _xp_bulk_files[url]
+
+
+def xp_bulk_files_of(source_ids, url=None):
     """Group stars by the Gaia DR3 XP bulk file that holds them (see :func:`read_xp_bulk`).
 
     Parameters
     ----------
     source_ids : sequence of int
         Gaia DR3 source identifiers.
-    files : str or pathlib.Path, optional
-        The table of bulk files; by default `GAIA_XP_BULK_FILES`.
+    url : str, optional
+        Where the bulk files are; by default `GAIA_XP_BULK_URL`.
 
     Returns
     -------
     dict[str, set[int]]
         The stars of each file; a star in no file is left out.
     """
-    table = pd.read_csv(GAIA_XP_BULK_FILES if files is None else files, comment='#')
+    source_ids = list(map(int, source_ids))
+    if not source_ids:
+        return {}
+    table = xp_bulk_files(url)
     groups = {}
-    for sid in map(int, source_ids):
+    for sid in source_ids:
         i = np.searchsorted(table['last_pixel'].values, sid // 2**43)
         if i < len(table) and table['first_pixel'].iloc[i] <= sid // 2**43:
             groups.setdefault(table['file'].iloc[i], set()).add(sid)
     return groups
 
 
-def read_xp_bulk(source_ids, files=None, url=None):
+def read_xp_bulk(source_ids, url=None):
     """Read the XP coefficients of the given stars from the Gaia DR3 bulk files at ESA.
 
     Each bulk file holds the stars of a range of HEALPix level-8 (nested) pixels, in
@@ -228,8 +262,6 @@ def read_xp_bulk(source_ids, files=None, url=None):
     ----------
     source_ids : sequence of int
         Gaia DR3 source identifiers.
-    files : str or pathlib.Path, optional
-        The table of bulk files; by default `GAIA_XP_BULK_FILES`.
     url : str, optional
         Where the bulk files are; by default `GAIA_XP_BULK_URL`.
 
@@ -243,7 +275,7 @@ def read_xp_bulk(source_ids, files=None, url=None):
     import zlib
 
     url = GAIA_XP_BULK_URL if url is None else url
-    wanted = xp_bulk_files_of(source_ids, files=files)
+    wanted = xp_bulk_files_of(source_ids, url=url)
     header, lines = None, []
     for name, want in wanted.items():
         last, nfound = max(want), len(lines)

@@ -92,18 +92,18 @@ def test_read_xp_bulk(tmp_path):
     rows = [f'{sid},1,' + ','.join(f'"[{sid % 100}.5,{k}.25]"' for k in range(6)) for sid in ids]
     with gzip.open(tmp_path / 'XpContinuousMeanSpectrum_000000-000003.csv.gz', 'wt') as f:
         f.write('# a comment\n' + ','.join(columns) + '\n' + '\n'.join(rows) + '\n')
-    files = tmp_path / 'files.csv'
-    files.write_text('# bulk files\nfirst_pixel,last_pixel,file,bytes\n'
-                     '0,3,XpContinuousMeanSpectrum_000000-000003.csv.gz,100\n'
-                     '4,7,XpContinuousMeanSpectrum_000004-000007.csv.gz,100\n')
-    coeffs = fluxcal.read_xp_bulk([ids[2], ids[0], 2**43 + 7], files=files, url=tmp_path.as_uri() + '/')
+    (tmp_path / '_MD5SUM.txt').write_text('0123abcd  XpContinuousMeanSpectrum_000004-000007.csv.gz\n'
+                                          '4567cdef  XpContinuousMeanSpectrum_000000-000003.csv.gz\n')
+    url = tmp_path.as_uri() + '/'
+    assert fluxcal.xp_bulk_files(url)['first_pixel'].tolist() == [0, 4]
+    coeffs = fluxcal.read_xp_bulk([ids[2], ids[0], 2**43 + 7], url=url)
     assert list(coeffs.columns) == columns
     assert sorted(coeffs['source_id']) == [ids[0], ids[2]]
     row = coeffs[coeffs['source_id'] == ids[2]].iloc[0]
     np.testing.assert_array_equal(row['bp_coefficients'], [ids[2] % 100 + 0.5, 0.25])
     np.testing.assert_array_equal(row['rp_coefficient_correlations'], [ids[2] % 100 + 0.5, 5.25])
     # no file holds the stars: an empty table
-    assert len(fluxcal.read_xp_bulk([], files=files, url=tmp_path.as_uri() + '/')) == 0
+    assert len(fluxcal.read_xp_bulk([], url=url)) == 0
 
 
 @pytest.mark.parametrize('cards', [{}, {'GAIA_SCI': 'ok'}, {'GAIA_STD': 'unavailable (AIP)'}])
