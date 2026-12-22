@@ -53,6 +53,8 @@ AIP_TAP = "https://gaia.aip.de/tap"
 GAIA_JOB_TIMEOUT = 120
 # the Gaia DR3 XP bulk files at ESA; their names, listed in the checksum file there, give the
 # HEALPix pixels each holds; the list is read once per process
+# (DR3 is frozen, but ESA may move its files when it reorganises the archive for DR4: then only
+# this address needs to change; the names, the pixel ranges and the CSV format are those of DR3)
 GAIA_XP_BULK_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/Spectroscopy/xp_continuous_mean_spectrum/"
 _xp_bulk_files = {}
 # the XP columns that hold arrays, written as text in the bulk files
@@ -665,6 +667,9 @@ class GaiaXPSpectra(object):
         new_ids = source_ids if ignore_cache else self._not_in_cache(source_ids)
         if len(new_ids) != 0:
             log.info(f"downloading {len(new_ids)} new XP spectra coefficients")
+            # the bulk files are asked only when AIP does not answer: a star missing from an answer
+            # is taken to have no XP spectrum in Gaia, not looked for in the bulk files (were AIP
+            # ever to cut a result short, such stars would be lost without notice)
             coeffs = query_gaia_routes(f"XP spectra of {len(new_ids)} stars", [
                 ("AIP", lambda: self.fetch_xp_coeffs(new_ids)),
                 ("ESA bulk", lambda: self.fetch_xp_coeffs_bulk(new_ids))])

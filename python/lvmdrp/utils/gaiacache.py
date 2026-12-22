@@ -511,6 +511,8 @@ def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, faile
         batch = ids[start:start + batch_size]
         label = f"batch {start // batch_size + 1}"
         coeffs, error = ask(label, lambda: gaia.fetch_xp_coeffs(batch))
+        # as in fluxcal.GaiaXPSpectra.fetch_xp_spectra: only a batch AIP did not answer goes to the
+        # bulk files; a star missing from an answer is recorded as having no XP spectrum in Gaia
         if coeffs is None:
             no_answer.update((sid, error) for sid in batch)
         else:
