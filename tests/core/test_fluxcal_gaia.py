@@ -64,6 +64,48 @@ def test_query_gaia_asks_again_after_the_wait(monkeypatch):
     assert len(calls) == 4
 
 
+def test_query_gaia_routes_falls_back():
+    """ the first route fails every attempt, the second answers """
+    first, first_calls = _failing(10, 'first')
+    second, second_calls = _failing(0, 'second')
+    assert fluxcal.query_gaia_routes('XP spectra', [('AIP', first), ('ESA bulk', second)]) == 'second'
+    assert len(first_calls) == 3 and len(second_calls) == 1
+    # the route that failed is skipped next time
+    assert fluxcal.query_gaia_routes('XP spectra', [('AIP', first), ('ESA bulk', second)]) == 'second'
+    assert len(first_calls) == 3 and len(second_calls) == 2
+
+
+def test_query_gaia_routes_all_fail():
+    first, _ = _failing(10)
+    second, _ = _failing(10)
+    with pytest.raises(fluxcal.GaiaUnavailable, match='no Gaia route answered') as err:
+        fluxcal.query_gaia_routes('field stars', [('ESA', first), ('AIP', second)])
+    assert err.value.service == 'ESA, AIP'
+
+
+def test_read_xp_bulk(tmp_path):
+    """ stars are found in the file that holds their HEALPix pixel; a star not there is left out """
+    import gzip
+    columns = ['source_id', 'solution_id'] + fluxcal.XP_ARRAY_COLUMNS
+    # pixel 1 holds source_ids 2**43 .. 2*2**43 - 1
+    ids = [2**43 + 5, 2**43 + 9, 2**43 + 20]
+    rows = [f'{sid},1,' + ','.join(f'"[{sid % 100}.5,{k}.25]"' for k in range(6)) for sid in ids]
+    with gzip.open(tmp_path / 'XpContinuousMeanSpectrum_000000-000003.csv.gz', 'wt') as f:
+        f.write('# a comment\n' + ','.join(columns) + '\n' + '\n'.join(rows) + '\n')
+    files = tmp_path / 'files.csv'
+    files.write_text('# bulk files\nfirst_pixel,last_pixel,file,bytes\n'
+                     '0,3,XpContinuousMeanSpectrum_000000-000003.csv.gz,100\n'
+                     '4,7,XpContinuousMeanSpectrum_000004-000007.csv.gz,100\n')
+    coeffs = fluxcal.read_xp_bulk([ids[2], ids[0], 2**43 + 7], files=files, url=tmp_path.as_uri() + '/')
+    assert list(coeffs.columns) == columns
+    assert sorted(coeffs['source_id']) == [ids[0], ids[2]]
+    row = coeffs[coeffs['source_id'] == ids[2]].iloc[0]
+    np.testing.assert_array_equal(row['bp_coefficients'], [ids[2] % 100 + 0.5, 0.25])
+    np.testing.assert_array_equal(row['rp_coefficient_correlations'], [ids[2] % 100 + 0.5, 5.25])
+    # no file holds the stars: an empty table
+    assert len(fluxcal.read_xp_bulk([], files=files, url=tmp_path.as_uri() + '/')) == 0
+
+
 @pytest.mark.parametrize('cards', [{}, {'GAIA_SCI': 'ok'}, {'GAIA_STD': 'unavailable (AIP)'}])
 def test_require_gaia_passes(cards):
     _require_gaia(fits.Header(cards), 'SCI')
