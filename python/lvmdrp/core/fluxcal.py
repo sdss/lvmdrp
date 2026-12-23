@@ -6,6 +6,7 @@
 # @License: BSD 3-Clause
 # @Copyright: SDSS-V LVM
 
+import io
 import os
 import re
 import time
@@ -47,6 +48,18 @@ GAIA_RETRY_WAITS = (10, 30)
 # after a service failed all attempts, it is not asked again for this many seconds
 GAIA_DOWN_SECONDS = 300
 _gaia_down = {}
+# Gaia DR3 at AIP, asked with asynchronous jobs, and the seconds to wait for a job to finish
+AIP_TAP = "https://gaia.aip.de/tap"
+GAIA_JOB_TIMEOUT = 120
+# the Gaia DR3 XP bulk files at ESA; their names, listed in the checksum file there, give the
+# HEALPix pixels each holds; the list is read once per process
+# (DR3 is frozen, but ESA may move its files when it reorganises the archive for DR4: then only
+# this address needs to change; the names, the pixel ranges and the CSV format are those of DR3)
+GAIA_XP_BULK_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/Spectroscopy/xp_continuous_mean_spectrum/"
+_xp_bulk_files = {}
+# the XP columns that hold arrays, written as text in the bulk files
+XP_ARRAY_COLUMNS = [f"{xp}_{col}" for xp in ("bp", "rp")
+                    for col in ("coefficients", "coefficient_errors", "coefficient_correlations")]
 
 
 class GaiaUnavailable(RuntimeError):
@@ -100,6 +113,202 @@ def query_gaia(service, what, query):
     _gaia_down[service] = (time.monotonic() + GAIA_DOWN_SECONDS, str(error))
     raise GaiaUnavailable(f"{service} did not answer for {what} after {len(waits)} attempts: {error}",
                           service=service) from error
+
+
+def query_gaia_routes(what, routes):
+    """Ask each Gaia route in turn, with :func:`query_gaia`, until one answers.
+
+    Parameters
+    ----------
+    what : str
+        What is asked for, for the messages.
+    routes : list[tuple[str, callable]]
+        The routes in the order to ask them: the name of each (used to remember a failure)
+        and a function without arguments that runs its query.
+
+    Returns
+    -------
+    object
+        What the first route that answers returns.
+
+    Raises
+    ------
+    GaiaUnavailable
+        If no route answered; its service names every route asked.
+    """
+    errors = []
+    for service, query in routes:
+        try:
+            result = query_gaia(service, what, query)
+        except GaiaUnavailable as e:
+            errors.append(str(e))
+            continue
+        if errors:
+            log.info(f"{service} answered for {what}, after: " + "; ".join(errors))
+        return result
+    raise GaiaUnavailable(f"no Gaia route answered for {what}: " + "; ".join(errors),
+                          service=", ".join(service for service, _ in routes))
+
+
+def aip_job(query, timeout=None):
+    """Run an ADQL query at AIP as an asynchronous job.
+
+    The job is deleted afterwards, whatever its outcome.
+
+    Parameters
+    ----------
+    query : str
+        The ADQL query.
+    timeout : float, optional
+        Seconds to wait for the job to finish; by default `GAIA_JOB_TIMEOUT`.
+
+    Returns
+    -------
+    astropy.table.Table
+        The result of the query.
+    """
+    job = vo.dal.TAPService(AIP_TAP).submit_job(query)
+    try:
+        job.run()
+        job.wait(timeout=GAIA_JOB_TIMEOUT if timeout is None else timeout)
+        job.raise_if_error()
+        return job.fetch_result().to_table()
+    finally:
+        try:
+            job.delete()
+        except Exception:
+            pass
+
+
+def _one_dimensional(table):
+    """Return the table without its multidimensional columns (e.g. AIP's ``pos``), which pandas cannot hold."""
+    table.remove_columns([col for col in table.colnames if table[col].ndim > 1])
+    return table
+
+
+def _strip_masked(table):
+    """Return an astropy table as a pandas DataFrame, with masked arrays in cells made plain."""
+    frame = table.to_pandas()
+    for col in frame.columns:
+        if frame[col].dtype == 'object':
+            frame[col] = frame[col].apply(lambda x: np.array(x.data) if isinstance(x, np.ma.MaskedArray) else x)
+    return frame
+
+
+def xp_bulk_files(url=None):
+    """The Gaia DR3 XP bulk files, from the checksum file ``_MD5SUM.txt`` where they are.
+
+    The name of each file gives the range of HEALPix level-8 (nested) pixels it holds,
+    e.g. ``XpContinuousMeanSpectrum_465415-465444.csv.gz``. The list is read once per process.
+
+    Parameters
+    ----------
+    url : str, optional
+        Where the bulk files are; by default `GAIA_XP_BULK_URL`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per file, in pixel order: ``first_pixel``, ``last_pixel``, ``file``.
+    """
+    import urllib.request
+
+    url = GAIA_XP_BULK_URL if url is None else url
+    if url not in _xp_bulk_files:
+        with urllib.request.urlopen(url + "_MD5SUM.txt", timeout=GAIA_JOB_TIMEOUT) as resp:
+            text = resp.read().decode()
+        rows = [(int(m.group(2)), int(m.group(3)), m.group(1))
+                for m in re.finditer(r'(\S+_(\d+)-(\d+)\.csv\.gz)', text)]
+        if not rows:
+            raise RuntimeError(f"no XP bulk files listed in {url}_MD5SUM.txt")
+        _xp_bulk_files[url] = pd.DataFrame(sorted(rows), columns=['first_pixel', 'last_pixel', 'file'])
+    return _xp_bulk_files[url]
+
+
+def xp_bulk_files_of(source_ids, url=None):
+    """Group stars by the Gaia DR3 XP bulk file that holds them (see :func:`read_xp_bulk`).
+
+    Parameters
+    ----------
+    source_ids : sequence of int
+        Gaia DR3 source identifiers.
+    url : str, optional
+        Where the bulk files are; by default `GAIA_XP_BULK_URL`.
+
+    Returns
+    -------
+    dict[str, set[int]]
+        The stars of each file; a star in no file is left out.
+    """
+    source_ids = list(map(int, source_ids))
+    if not source_ids:
+        return {}
+    table = xp_bulk_files(url)
+    groups = {}
+    for sid in source_ids:
+        i = np.searchsorted(table['last_pixel'].values, sid // 2**43)
+        if i < len(table) and table['first_pixel'].iloc[i] <= sid // 2**43:
+            groups.setdefault(table['file'].iloc[i], set()).add(sid)
+    return groups
+
+
+def read_xp_bulk(source_ids, url=None):
+    """Read the XP coefficients of the given stars from the Gaia DR3 bulk files at ESA.
+
+    Each bulk file holds the stars of a range of HEALPix level-8 (nested) pixels, in
+    source_id order; the pixel of a star is ``source_id // 2**43``. Each file needed is
+    streamed and decompressed as it arrives, only up to the last star wanted from it,
+    and nothing is written to disk.
+
+    Parameters
+    ----------
+    source_ids : sequence of int
+        Gaia DR3 source identifiers.
+    url : str, optional
+        Where the bulk files are; by default `GAIA_XP_BULK_URL`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The coefficients, with the columns the AIP route gives; stars not in the files are
+        not in it.
+    """
+    import urllib.request
+    import zlib
+
+    url = GAIA_XP_BULK_URL if url is None else url
+    wanted = xp_bulk_files_of(source_ids, url=url)
+    header, lines = None, []
+    for name, want in wanted.items():
+        last, nfound = max(want), len(lines)
+        decomp, rest, done = zlib.decompressobj(31), b'', False
+        with urllib.request.urlopen(url + name, timeout=GAIA_JOB_TIMEOUT) as resp:
+            while not done:
+                chunk = resp.read(8 << 20)
+                if not chunk:
+                    break
+                rows = (rest + decomp.decompress(chunk)).split(b'\n')
+                rest = rows.pop()
+                for row in rows:
+                    if not row[:1].isdigit():
+                        if row.startswith(b'source_id,'):
+                            header = row
+                        continue
+                    sid = int(row[:row.index(b',')])
+                    if sid in want:
+                        lines.append(row)
+                    if sid >= last:
+                        done = True
+                        break
+        log.info(f"ESA bulk: {name}: {len(want)} star(s) asked for, {len(lines) - nfound} found")
+
+    if header is None:
+        return pd.DataFrame(columns=['source_id'])
+    coeffs = pd.read_csv(io.BytesIO(b'\n'.join([header] + lines)))
+    for col in XP_ARRAY_COLUMNS:
+        if col in coeffs.columns:
+            coeffs[col] = coeffs[col].apply(lambda x: _parse_xp_array(x) if isinstance(x, str) else x)
+    return coeffs
 
 
 def get_mean_sens_curves(sens_dir):
@@ -254,7 +463,7 @@ class GaiaXPSpectra(object):
         return wave_xp, spectra_xp
 
     def fetch_xp_coeffs(self, source_ids):
-        """Fetch Gaia XP coefficients from the Gaia TAP service.
+        """Fetch Gaia XP coefficients from Gaia DR3 at AIP, as an asynchronous job.
 
         Parameters
         ----------
@@ -266,11 +475,6 @@ class GaiaXPSpectra(object):
         pandas.DataFrame
             Coefficients for the requested XP spectra.
         """
-
-        # define origin DB
-        tap_service = vo.dal.TAPService("https://gaia.aip.de/tap")
-
-        # define query for XP coefficients
         if isinstance(source_ids, (int, str)):
             source_ids = [source_ids]
         id_string = ", ".join(map(str, source_ids))
@@ -278,17 +482,24 @@ class GaiaXPSpectra(object):
             SELECT * FROM gaiadr3.xp_continuous_mean_spectrum
             WHERE source_id IN ({id_string})
         """
+        return _strip_masked(aip_job(GAIA_XP_QUERY))
 
-        # summit query
-        job = tap_service.run_sync(GAIA_XP_QUERY)
+    def fetch_xp_coeffs_bulk(self, source_ids):
+        """Fetch Gaia XP coefficients from the Gaia DR3 bulk files at ESA (see :func:`read_xp_bulk`).
 
-        # parse pandas dataframe and strip masked arrays
-        coeffs = job.to_table().to_pandas()
-        for col in coeffs.columns:
-            if coeffs[col].dtype == 'object':
-                coeffs[col] = coeffs[col].apply(lambda x: np.array(x.data) if isinstance(x, np.ma.MaskedArray) else x)
+        Parameters
+        ----------
+        source_ids : int, str, or sequence
+            Gaia DR3 source identifier or identifiers.
 
-        return coeffs
+        Returns
+        -------
+        pandas.DataFrame
+            Coefficients for the requested XP spectra, with the columns of :meth:`fetch_xp_coeffs`.
+        """
+        if isinstance(source_ids, (int, str)):
+            source_ids = [source_ids]
+        return read_xp_bulk(source_ids)
 
     def cache_xp_spectra(self, coeffs, convert_to_cgs=True):
         """Calibrate Gaia XP coefficients to spectra and save them to cache.
@@ -380,6 +591,8 @@ class GaiaXPSpectra(object):
     def fetch_sources(self, label, ra, dec, lim_mag=14.0, n_ids=15, ignore_cache=False):
         """Fetch nearby Gaia sources with XP spectra and cache the query results.
 
+        The stars are asked of ESA, then of ESA as an asynchronous job, then of AIP.
+
         Parameters
         ----------
         label : str
@@ -413,8 +626,10 @@ class GaiaXPSpectra(object):
         else:
             # imported here: importing astroquery.gaia prints the archive's status messages
             from astroquery.gaia import Gaia
-            gaia_table = query_gaia("ESA", f"the field stars of {label}",
-                                    lambda: Gaia.launch_job(TILE_GAIA_QUERY).get_results())
+            gaia_table = query_gaia_routes(f"the field stars of {label}", [
+                ("ESA", lambda: Gaia.launch_job(TILE_GAIA_QUERY).get_results()),
+                ("ESA async", lambda: Gaia.launch_job_async(TILE_GAIA_QUERY).get_results()),
+                ("AIP", lambda: _one_dimensional(aip_job(TILE_GAIA_QUERY)))])
             gaia_table.write(cache_path, format="ascii.ecsv", serialize_method="data_mask", overwrite=True)
 
         # clean up columns
@@ -433,6 +648,8 @@ class GaiaXPSpectra(object):
     def fetch_xp_spectra(self, source_ids, ignore_cache=False):
         """Fetch and cache XP spectra for requested Gaia source IDs.
 
+        The spectra are asked of AIP, then read from the Gaia DR3 bulk files at ESA.
+
         Parameters
         ----------
         source_ids : sequence
@@ -450,7 +667,12 @@ class GaiaXPSpectra(object):
         new_ids = source_ids if ignore_cache else self._not_in_cache(source_ids)
         if len(new_ids) != 0:
             log.info(f"downloading {len(new_ids)} new XP spectra coefficients")
-            coeffs = query_gaia("AIP", f"XP spectra of {len(new_ids)} stars", lambda: self.fetch_xp_coeffs(new_ids))
+            # the bulk files are asked only when AIP does not answer: a star missing from an answer
+            # is taken to have no XP spectrum in Gaia, not looked for in the bulk files (were AIP
+            # ever to cut a result short, such stars would be lost without notice)
+            coeffs = query_gaia_routes(f"XP spectra of {len(new_ids)} stars", [
+                ("AIP", lambda: self.fetch_xp_coeffs(new_ids)),
+                ("ESA bulk", lambda: self.fetch_xp_coeffs_bulk(new_ids))])
             self.cache_xp_spectra(coeffs)
 
         return new_ids
