@@ -43,6 +43,7 @@ from lvmdrp.core.constants import (
 )
 from lvmdrp.external.skycorr import createParFile, fitstabSkyCorrWrapper, runSkyCorr
 from lvmdrp import log
+from lvmdrp.core import geocoronal
 
 
 # define shadow height SH_CALCULATOR
@@ -436,6 +437,10 @@ def sky_pars_header(header):
             if np.isnan(value[0]):
                sky_pars[key]=(-999, value[1])
 
+    # estimate of the geocoronal Halpha of each telescope (lvmdrp.core.geocoronal), if a table is configured
+    sky_pars.update(geocoronal.sky_header_cards(
+        header, {'SCI': sci_sh_hght, 'SKYE': skye_sh_hght, 'SKYW': skyw_sh_hght}))
+
     return sky_pars
 
 
@@ -775,7 +780,8 @@ def get_telescope_shadowheight(header, telescope):
     dec = header.get(f"{telescope}DEC", header.get(f"PO{telescope}DE", np.nan))
 
     time = Time(header["OBSTIME"],format='isot', scale='utc')
-    jd = time.jd
+    # the calculator reads the Julian date as Terrestrial Time (skyfield's tt_jd)
+    jd = time.tt.jd
 
     SH_CALCULATOR.update_time(jd=jd)
     sk = SkyCoord(ra, dec, frame='icrs', unit=u.deg)

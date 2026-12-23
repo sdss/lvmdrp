@@ -331,6 +331,27 @@ def check_sky_model(version_dir, sums=None):
     return bad
 
 
+def add_geocoronal_table(access, calib_dir, name):
+    """Adds the geocoronal table the reductions use to an sdss_access ``Access``, for `calib_dir`.
+
+    The table is ``geocoronal/<name>`` in the calibration directory (``geocoronal_table`` in
+    lvmdrp.yaml); it comes from the same path at Utah.
+
+    Args:
+        access: an ``sdss_access.Access``, already set to remote.
+        calib_dir: the calibration directory (from :func:`download_dir`).
+        name: the table's file name.
+
+    Returns:
+        The local path added.
+    """
+    from lvmdrp.core.geocoronal import table_path
+    os.environ['LVM_MASTER_DIR'] = calib_dir
+    path = table_path(name, calib_dir)
+    access.add_file(path, input_type='filepath')
+    return path
+
+
 def add_sky_model_files(access, calib_dir, version, sums=None):
     """Adds a sky-model version to an sdss_access ``Access``, for `calib_dir`.
 

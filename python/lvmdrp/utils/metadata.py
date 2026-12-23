@@ -1545,6 +1545,12 @@ def _correction_columns() -> dict:
     return correction_columns()
 
 
+def _geocoronal_columns() -> dict:
+    """ The drpall columns of the geocoronal Halpha estimate (see lvmdrp.core.geocoronal) """
+    from lvmdrp.core.geocoronal import geocoronal_columns
+    return geocoronal_columns()
+
+
 def _collect_header_data(filename: str) -> dict:
     """ Collect the relevant header information from a file
 
@@ -1600,6 +1606,8 @@ def _collect_header_data(filename: str) -> dict:
     hdr_dict_mapping.update(_skyline_plane_columns())
     # the large-scale flat-field corrections applied to the exposure
     hdr_dict_mapping.update({k: v[0] for k, v in _correction_columns().items()})
+    # the geocoronal Halpha estimate of each telescope
+    hdr_dict_mapping.update({k: v[0] for k, v in _geocoronal_columns().items()})
 
     with fits.open(filename) as hdulist:
         hdr = hdulist['PRIMARY'].header
@@ -1731,6 +1739,12 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     for colname, (_, dt) in corrections.items():
         if dt == 'str':
             df[colname] = df[colname].fillna('None').astype(str)
+    # geocoronal estimate: missing in frames reduced without a geocoronal table
+    for colname, (_, dt) in _geocoronal_columns().items():
+        if dt == 'str':
+            df[colname] = df[colname].fillna('None').astype(str)
+        else:
+            dtypes[colname] = dt
     df = df.astype(dtypes)
 
     # replace empty strings in object column with None

@@ -51,7 +51,11 @@ def test_select_sky_fibers(rss):
     assert sci_data.shape == (2, 6000)
 
 
-def test_sky_pars_header(make_framefits):
+def test_sky_pars_header(make_framefits, monkeypatch):
+    from lvmdrp.core import geocoronal
+
+    # without a geocoronal table, whatever the calibration directory holds (its cards: test_geocoronal)
+    monkeypatch.setattr(geocoronal, 'configured_table', lambda: None)
 
     #create mock data and header for test
     sframe = make_framefits(tileid=1054755, mjd=60297, expnum=9532)
@@ -76,9 +80,9 @@ def test_sky_pars_header(make_framefits):
         'HIERARCH SKY MOON_DEC': (-7.55656, 'DEC of the Moon [deg]'),
         'HIERARCH SKY MOON_PHASE': (79.92, 'Moon phase (0=N,90=1Q,180=F,270=3Q)[deg]'),
         'HIERARCH SKY MOON_FLI': (0.4137, 'Moon fraction lunar illumination'),
-        'HIERARCH SKY SCI_SH_HGHT': (265.72376, "height of Earth's shadow [km]"),
-        'HIERARCH SKY SKYE_SH_HGHT': (168.94919, "height of Earth's shadow [km]"),
-        'HIERARCH SKY SKYW_SH_HGHT': (230.23836, "height of Earth's shadow [km]"),
+        'HIERARCH SKY SCI_SH_HGHT': (276.09278, "height of Earth's shadow [km]"),
+        'HIERARCH SKY SKYE_SH_HGHT': (174.17797, "height of Earth's shadow [km]"),
+        'HIERARCH SKY SKYW_SH_HGHT': (238.69035, "height of Earth's shadow [km]"),
         'HIERARCH SKYMODEL SM_H': (2.38, 'observatory height [km]'),
         'HIERARCH SKYMODEL SM_HMIN': (2.0, 'lower height limit [km]'),
         'HIERARCH SKYMODEL MOONDIST': (0.9485, 'ratio of distance over mean dist to Moon'),
@@ -107,3 +111,17 @@ def test_sky_pars_header(make_framefits):
             assert test_sky_pars[key][0] == exp_sky_pars[key][0]
         else:
             assert test_sky_pars[key][0] == approx(exp_sky_pars[key][0], rel=1e-3)
+
+
+def test_shadow_height_uses_terrestrial_time():
+    """ the calculator reads its Julian date as TT, so the UTC OBSTIME is converted (TT - UTC = 69.184 s) """
+    from astropy.time import Time
+    from lvmdrp.core.sky import SH_CALCULATOR, get_telescope_shadowheight
+
+    obstime = '2024-06-01T03:00:00.000'
+    header = fits.Header({'OBSTIME': obstime, 'SCIRA': 150.0, 'SCIDEC': -30.0})
+    height = get_telescope_shadowheight(header, 'SCI')
+    utc = Time(obstime, format='isot', scale='utc')
+    assert SH_CALCULATOR.jd == approx(utc.tt.jd, abs=1e-9)
+    assert (SH_CALCULATOR.jd - utc.jd) * 86400 == approx(69.184, abs=0.01)
+    assert np.isfinite(height)
