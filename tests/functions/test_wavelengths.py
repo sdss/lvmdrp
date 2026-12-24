@@ -11,7 +11,7 @@ from lvmdrp.core.tracemask import TraceMask
 
 
 def test_combine_arc_lines_removes_offsets():
-    """ shifts between exposures are removed before combining, keeping the mean zero point """
+    """ shifts between exposures are removed before combining, keeping the median zero point """
     rng = np.random.default_rng(0)
     narcs, nfibers, nlines = 3, 6, 10
     truth = np.linspace(50, 950, nlines)[None].repeat(nfibers, 0)
@@ -24,7 +24,7 @@ def test_combine_arc_lines_removes_offsets():
 
     _, cent_c, fwhm_c, masked_c, offsets = rm._combine_arc_lines(flux, cent, fwhm, masked)
 
-    np.testing.assert_allclose(cent_c[:5], truth[:5] + shifts.mean(), atol=0.02)
+    np.testing.assert_allclose(cent_c[:5], truth[:5] + np.median(shifts), atol=0.02)
     np.testing.assert_allclose(offsets[:, :5] - offsets[:, :5].mean(axis=0), (shifts - shifts.mean())[:, None].repeat(5, 1), atol=0.02)
     assert masked_c[5].all() and not masked_c[:5].any()
     np.testing.assert_allclose(fwhm_c[:5], 2.5)
@@ -61,6 +61,46 @@ def test_combine_arc_lines_drops_line_seen_in_one_arc():
     # without the rule (the earlier behaviour) the single wrong measurement is kept
     _, cent_old, _, masked_old, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0)
     assert not masked_old[2, 5] and abs(cent_old[2, 5] - truth[2, 5] - 3.0) < 0.1
+
+
+def test_combine_arc_lines_bad_arc_keeps_zero_point():
+    """ one arc with few, wrong lines, or shifted as a whole, does not move the zero point """
+    # as arc 18609 in 60446 b3: in some fibers only a few lines, far off; none in the others
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=6, nlines=20)
+    masked[5] = True
+    masked[5, :3, :3] = False
+    cent[5, :3, :3] += 60.0
+    _, cent_c, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    assert not masked_c.any()
+    np.testing.assert_allclose(cent_c, truth, atol=0.02)
+
+    # as arc 18609 in the other cameras: all lines, displaced together
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=6, nlines=20)
+    cent[5] += 1.5
+    _, cent_c, _, _, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    np.testing.assert_allclose(cent_c, truth, atol=0.02)
+
+
+def test_combine_arc_lines_zero_point_needs_lines():
+    """ arcs with fewer than min_lines lines in a fiber count in its zero point only if no arc has more """
+    # two arcs measured all lines; the three others two lines each, all different, off by a pixel
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=5)
+    masked[2:] = True
+    for iarc, first in zip((2, 3, 4), (0, 2, 4)):
+        masked[iarc, :, first:first + 2] = False
+        cent[iarc] += 1.0
+    _, cent_c, _, _, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0)
+    np.testing.assert_allclose(cent_c, truth, atol=0.02)
+    # counting them all, they outvote the good arcs
+    _, cent_c, _, _, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0, min_lines=1)
+    np.testing.assert_allclose(cent_c, truth + 1.0, atol=0.02)
+
+    # no arc has three lines: all of them count
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=3, nlines=2)
+    cent += 1.0
+    _, cent_c, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    assert not masked_c.any()
+    np.testing.assert_allclose(cent_c, truth + 1.0, atol=0.02)
 
 
 def test_combine_arc_lines_counts_only_arcs_able():

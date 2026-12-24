@@ -370,7 +370,7 @@ def _prepare_arc(arc, cont_niter, cont_thresh, cont_box_range):
     return arc
 
 
-def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
+def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5, min_lines=3):
     """Combines arc line measurements from several exposures
 
     A fiber keeps a line only if it was measured in at least ``min_fraction`` of the arcs able to
@@ -381,8 +381,12 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     Line centroids of each exposure are first aligned per fiber to the median
     centroids across exposures, to remove relative shifts along the dispersion
     axis (e.g., thermal). The combined centroids are then shifted back by the
-    mean offset of the exposures, so that the wavelength zero point corresponds
-    to the average of the exposures.
+    median offset of the exposures, so that the wavelength zero point corresponds
+    to the typical exposure. Only exposures with at least ``min_lines`` lines in
+    the fiber count, because an offset from one or two lines is not reliable; if
+    there is none, all exposures with lines in the fiber count. With the median,
+    a single bad arc cannot move the zero point (e.g., an arc taken with a warm
+    detector or after the instrument moved).
 
     Parameters
     ----------
@@ -393,6 +397,9 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     min_fraction : float, optional
         Smallest fraction of the arcs able to measure a line in which a fiber must have measured it
         for the line to be kept in that fiber, by default 0.5
+    min_lines : int, optional
+        Smallest number of lines an arc must have measured in a fiber for its offset to count in the
+        zero point of that fiber, by default 3
 
     Returns
     -------
@@ -421,9 +428,15 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
         warnings.simplefilter("ignore", category=RuntimeWarning)
         ref_cent = bn.nanmedian(cent, axis=0)
         offsets = bn.nanmedian(cent - ref_cent[None], axis=2)
+
+        # zero point: median offset of the arcs with enough lines in the fiber (any lines if there is no such arc)
+        nmeasured = numpy.isfinite(cent).sum(axis=2)
+        counts = nmeasured >= min_lines
+        counts = numpy.where(counts.any(axis=0)[None], counts, nmeasured > 0)
+        zero_point = numpy.nan_to_num(bn.nanmedian(numpy.where(counts, offsets, numpy.nan), axis=0), nan=0.0)
         offsets = numpy.nan_to_num(offsets, nan=0.0)
 
-        cent = bn.nanmedian(cent - offsets[:, :, None], axis=0) + bn.nanmean(offsets, axis=0)[:, None]
+        cent = bn.nanmedian(cent - offsets[:, :, None], axis=0) + zero_point[:, None]
         fwhm = bn.nanmedian(fwhm, axis=0)
         flux = bn.nanmedian(flux, axis=0)
 
