@@ -223,26 +223,6 @@ spectrum1d
    :undoc-members:
    :show-inheritance:
 
-.. _api-cube:
-
-cube
-^^^^
-
-.. automodule:: lvmdrp.core.cube
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. _api-apertures:
-
-apertures
-^^^^^^^^^
-
-.. automodule:: lvmdrp.core.apertures
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-astrometry:
 
 astrometry
