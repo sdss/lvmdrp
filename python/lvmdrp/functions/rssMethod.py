@@ -787,6 +787,78 @@ def _combine_lvmarcs_lines(lvmarcs):
     return ref_lines[sort], flux[..., sort], cent[..., sort], fwhm[..., sort], masked[..., sort]
 
 
+def _check_arcs(lvmarcs, min_lines_fraction=0.5, warn_shift=0.25, max_shift=0.5, max_reject=1/3, min_lines=3):
+    """Finds the arcs that do not agree with the others of the same set
+
+    Two quantities are compared:
+
+    - the number of lines measured in all fibers, with the median of the arcs taken with the same lamps
+      and exposure time (at least three, and at least one line per fiber on average, otherwise not judged)
+    - the shift along the dispersion axis (median over fibers), with the median of all the arcs (at least three)
+
+    An arc is rejected if it measured fewer than ``min_lines_fraction`` of the lines or is shifted by more than
+    ``max_shift``. Smaller shifts, above ``warn_shift``, are only reported. If more than ``max_reject`` of the arcs
+    would be rejected it is not clear which ones are wrong, so all are kept, with a warning.
+
+    Parameters
+    ----------
+    lvmarcs : list[lvmdrp.core.rss.lvmArc]
+        Arcs with line measurements, all of the same camera
+    min_lines_fraction : float, optional
+        Smallest fraction of the expected number of lines, by default 0.5
+    warn_shift, max_shift : float, optional
+        Shifts in pixels above which an arc is reported and rejected, by default 0.25 and 0.5
+    max_reject : float, optional
+        Largest fraction of the arcs that can be rejected, by default 1/3
+    min_lines : int, optional
+        Smallest number of lines in a fiber to use its shift, by default 3
+
+    Returns
+    -------
+    rejected : numpy.ndarray[bool]
+        Arcs to leave out, shape (narcs,)
+    fractions, shifts : numpy.ndarray
+        Fraction of the expected lines and shift in pixels of each arc, NaN where not judged, shape (narcs,)
+    """
+    narcs = len(lvmarcs)
+    fractions, shifts = numpy.full(narcs, numpy.nan), numpy.full(narcs, numpy.nan)
+    if narcs < 3:
+        return numpy.zeros(narcs, dtype=bool), fractions, shifts
+
+    _, _, cent, _, masked = _combine_lvmarcs_lines(lvmarcs)
+    cent = numpy.where(masked, numpy.nan, cent)
+    nmeasured = numpy.isfinite(cent).sum(axis=2)
+
+    nlines = nmeasured.sum(axis=1)
+    setups = [(frozenset(_get_arc_lamps(lvmarc)), lvmarc._header.get("EXPTIME")) for lvmarc in lvmarcs]
+    for setup in set(setups):
+        same = numpy.array([other == setup for other in setups])
+        expected = numpy.median(nlines[same])
+        if same.sum() >= 3 and expected >= cent.shape[1]:
+            fractions[same] = nlines[same] / expected
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        offsets = bn.nanmedian(cent - bn.nanmedian(cent, axis=0)[None], axis=2)
+        shifts = bn.nanmedian(numpy.where(nmeasured >= min_lines, offsets, numpy.nan), axis=1)
+        if numpy.isfinite(shifts).sum() >= 3:
+            shifts = shifts - bn.nanmedian(shifts)
+        else:
+            shifts[:] = numpy.nan
+
+    rejected = (fractions < min_lines_fraction) | (numpy.abs(shifts) > max_shift)
+    suspect = rejected | (numpy.abs(shifts) > warn_shift)
+    keep_all = rejected.sum() > max_reject * narcs
+    for iarc in numpy.flatnonzero(suspect):
+        action = "left out of" if rejected[iarc] and not keep_all else "kept in"
+        log.warning(f"arc {lvmarcs[iarc]._header.get('EXPOSURE')} does not agree with the others, {action} the combination: "
+                    f"{fractions[iarc]:.0%} of the expected lines, shifted by {shifts[iarc]:+.2f} pixel")
+    if keep_all:
+        log.warning(f"{rejected.sum()} of {narcs} arcs do not agree with the others, not clear which are wrong: keeping all")
+        rejected[:] = False
+    return rejected, fractions, shifts
+
+
 def _make_lvmarc(arc, ref_lines, cent_wave, fwhm, flux, masked, bkg=None, wave_trace=None, lsf_trace=None, header=None):
     """Returns an lvmArc from a continuum subtracted arc (see `_prepare_arc`) and its line measurements"""
     return lvmArc(data=arc._data, error=arc._error, mask=arc._mask, header=header if header is not None else arc._header,
@@ -823,7 +895,14 @@ def _measure_and_fit_arc(arc, qa_path, measure_kws, fit_kws, display_plots=False
 
 
 def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100.0, numpy.inf], display_plots=False, **fit_kws):
-    """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions"""
+    """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions
+
+    Arcs that do not agree with the others (see `_check_arcs`) are left out and recorded in the header.
+    """
+    rejected, _, _ = _check_arcs(lvmarcs)
+    left_out = [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, rejected) if reject]
+    lvmarcs = [lvmarc for lvmarc, reject in zip(lvmarcs, rejected) if not reject]
+
     ref_lines, flux, cent_wave, fwhm, masked = _combine_lvmarcs_lines(lvmarcs)
 
     # combine line measurements from all arcs
@@ -843,6 +922,9 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
     for pattern in (f"{camera} WAVE CC *", f"{camera} WAVE REFFIB", "PIPE ARC *", "PIPE DISP *", "PIPE FWHM *"):
         for key in list(header[pattern].keys()) if "*" in pattern else [pattern]:
             header.remove(key, ignore_missing=True, remove_all=True)
+    header[f"HIERARCH {camera} WAVE NREJECT"] = (len(left_out), "Number of arcs left out")
+    if left_out:
+        header[f"HIERARCH {camera} WAVE REJECT"] = (",".join(map(str, left_out)), "Arcs left out")
 
     wave_trace, fwhm_trace, fwhm_wave = _fit_wavelength_lsf(
         ref_lines, flux, cent_wave, fwhm, masked, pixels=arc._pixels, header=header, qa_path=out_wave,

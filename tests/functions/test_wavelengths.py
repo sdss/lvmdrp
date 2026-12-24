@@ -215,6 +215,57 @@ def test_fit_wavelength_solution(measured_arcs, make_arc, tmp_path):
     assert broadening > 0.03
 
 
+def _fake_lvmarcs(make_arc, shifts, lost=(), exptimes=None, nlines=20):
+    """ lvmArcs with given shifts (pixel); the arcs in `lost` measured only the first three lines, in half of the fibers """
+    rng = np.random.default_rng(3)
+    waves, truth = np.linspace(3600, 5700, nlines), np.linspace(50, 950, nlines)
+    lvmarcs = []
+    for iarc, shift in enumerate(shifts):
+        arc = make_arc(expnum=iarc + 1)
+        if exptimes is not None:
+            arc._header["EXPTIME"] = exptimes[iarc]
+        shape = (arc._fibers, nlines)
+        masked = np.zeros(shape, dtype=bool)
+        if iarc in lost:
+            masked[:, 3:] = True
+            masked[::2] = True
+        lvmarcs.append(rm._make_lvmarc(arc, waves, truth + shift + rng.normal(0, 0.01, shape), np.full(shape, 2.5),
+                                       np.full(shape, 1e4), masked, bkg=np.zeros(shape)))
+    return lvmarcs
+
+
+def test_check_arcs(make_arc):
+    """ arcs with few lines or a large shift are rejected, small shifts are accepted """
+    rejected, fractions, shifts = rm._check_arcs(_fake_lvmarcs(make_arc, [0.1, -0.1, 0.0, 0.3, 0.0, 0.0]))
+    assert not rejected.any()
+    np.testing.assert_allclose(fractions, 1.0)
+    np.testing.assert_allclose(shifts, [0.1, -0.1, 0.0, 0.3, 0.0, 0.0], atol=0.02)
+
+    rejected, _, _ = rm._check_arcs(_fake_lvmarcs(make_arc, [0.1, -0.1, 0.0, 1.5, 0.0, 0.0]))
+    assert list(np.flatnonzero(rejected)) == [3]
+
+    rejected, fractions, _ = rm._check_arcs(_fake_lvmarcs(make_arc, [0.0] * 6, lost=[5]))
+    assert list(np.flatnonzero(rejected)) == [5] and fractions[5] < 0.1
+
+
+def test_check_arcs_keeps_when_not_clear(make_arc):
+    """ nothing is rejected with too few arcs, when many disagree, or for fewer lines at another exposure time """
+    assert not rm._check_arcs(_fake_lvmarcs(make_arc, [0.0, 3.0]))[0].any()
+    assert not rm._check_arcs(_fake_lvmarcs(make_arc, [0.0, 0.0, 0.0, 3.0, 3.0, 3.0]))[0].any()
+    rejected, fractions, _ = rm._check_arcs(_fake_lvmarcs(make_arc, [0.0] * 6, lost=[4, 5], exptimes=[50.0] * 4 + [10.0] * 2))
+    assert not rejected.any() and np.isnan(fractions[4:]).all()
+
+
+def test_fit_records_rejected_arcs(make_arc, tmp_path):
+    """ the arcs left out are missing from FRAMES and listed in the header of both masters """
+    out_wave, out_lsf = str(tmp_path / "lvm-mwave-b1.fits"), str(tmp_path / "lvm-mlsf-b1.fits")
+    rm._fit_from_lvmarcs(_fake_lvmarcs(make_arc, [0.0, 0.0, 2.0, 0.0]), out_wave, out_lsf, ref_fiber=30, poly_disp=3, poly_fwhm=1)
+    for path in (out_wave, out_lsf):
+        header = fits.getheader(path)
+        assert header["NFRAMES"] == 3 and header["b1 WAVE NREJECT"] == 1 and header["b1 WAVE REJECT"] == "3"
+        assert list(TraceMask.from_file(path).getIndividualFrames()["EXPNUM"]) == [1, 2, 4]
+
+
 def test_measure_arc_lines_cc_guess(make_arc, tmp_path):
     """ the cross-correlation searches around the given stretch and shift only """
     xarc, larc = str(tmp_path / "lvm-xarc-b1-00000003.fits"), str(tmp_path / "lvmArc-b1-00000003.fits")
