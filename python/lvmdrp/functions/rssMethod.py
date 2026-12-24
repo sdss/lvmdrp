@@ -370,7 +370,7 @@ def _prepare_arc(arc, cont_niter, cont_thresh, cont_box_range):
     return arc
 
 
-def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
+def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5, min_lines=3):
     """Combines arc line measurements from several exposures
 
     A fiber keeps a line only if it was measured in at least ``min_fraction`` of the arcs able to
@@ -381,8 +381,12 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     Line centroids of each exposure are first aligned per fiber to the median
     centroids across exposures, to remove relative shifts along the dispersion
     axis (e.g., thermal). The combined centroids are then shifted back by the
-    mean offset of the exposures, so that the wavelength zero point corresponds
-    to the average of the exposures.
+    median offset of the exposures, so that the wavelength zero point corresponds
+    to the typical exposure. Only exposures with at least ``min_lines`` lines in
+    the fiber count, because an offset from one or two lines is not reliable; if
+    there is none, all exposures with lines in the fiber count. With the median,
+    a single bad arc cannot move the zero point (e.g., an arc taken with a warm
+    detector or after the instrument moved).
 
     Parameters
     ----------
@@ -393,6 +397,9 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     min_fraction : float, optional
         Smallest fraction of the arcs able to measure a line in which a fiber must have measured it
         for the line to be kept in that fiber, by default 0.5
+    min_lines : int, optional
+        Smallest number of lines an arc must have measured in a fiber for its offset to count in the
+        zero point of that fiber, by default 3
 
     Returns
     -------
@@ -421,14 +428,121 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
         warnings.simplefilter("ignore", category=RuntimeWarning)
         ref_cent = bn.nanmedian(cent, axis=0)
         offsets = bn.nanmedian(cent - ref_cent[None], axis=2)
+
+        # zero point: median offset of the arcs with enough lines in the fiber (any lines if there is no such arc)
+        nmeasured = numpy.isfinite(cent).sum(axis=2)
+        counts = nmeasured >= min_lines
+        counts = numpy.where(counts.any(axis=0)[None], counts, nmeasured > 0)
+        zero_point = numpy.nan_to_num(bn.nanmedian(numpy.where(counts, offsets, numpy.nan), axis=0), nan=0.0)
         offsets = numpy.nan_to_num(offsets, nan=0.0)
 
-        cent = bn.nanmedian(cent - offsets[:, :, None], axis=0) + bn.nanmean(offsets, axis=0)[:, None]
+        cent = bn.nanmedian(cent - offsets[:, :, None], axis=0) + zero_point[:, None]
         fwhm = bn.nanmedian(fwhm, axis=0)
         flux = bn.nanmedian(flux, axis=0)
 
     masked = numpy.isnan(flux) | numpy.isnan(cent) | numpy.isnan(fwhm)
     return flux, cent, fwhm, masked, offsets
+
+
+def _correct_lines_from_neighbors(ref_lines, flux, cent, fwhm, masked, blocks=None, nneighbors=4, nsigma=6.0, min_shift=0.15,
+                                  poly_disp=6):
+    """Corrects line positions that do not agree with the same line in the neighboring fibers
+
+    The position of each line is predicted from a straight line (median of the slopes between pairs) through
+    the closest fibers of the same fiber block, after removing the offset of the fiber (median over its lines).
+    A measured position is replaced if it is off by more than ``nsigma`` times the scatter of that line in all
+    fibers, and more than ``min_shift``. A line missing in a fiber (masked) but measured in its neighbors is
+    filled in. A line measured in a fiber but in none of its neighbors is dropped: it is usually a false detection
+    where the line falls on bad pixels (e.g., Ne 6598.95 on the bad columns of r2). The predicted position is used instead of rejecting the line, because without its first or last
+    line the solution is extrapolated, with errors several times larger.
+
+    The neighbors can be the wrong ones. A predicted position is used only if it does not spoil the fit of the
+    solution to the lines of the fiber: the RMS can grow at most to twice its value, or to 0.02 Angstrom. (A wrong
+    first or last line hardly changes the RMS, so the fit alone cannot tell which of the two positions is right.)
+
+    Parameters
+    ----------
+    ref_lines : numpy.ndarray
+        Reference wavelengths, shape (nlines,)
+    flux, cent, fwhm, masked : numpy.ndarray
+        Combined line measurements and their mask, shape (nfibers, nlines)
+    blocks : array_like, optional
+        Fiber block of each fiber. By default all fibers are taken as one block
+    nneighbors : int, optional
+        Number of fibers used on each side, by default 4. At least 4 of them must have measured the line
+    nsigma, min_shift : float, optional
+        Disagreement for a line to be replaced, in units of its scatter and in pixels, by default 6 and 0.15
+    poly_disp : int, optional
+        Degree of the wavelength solution, by default 6. Fibers with too few lines to fit it are left as they are
+
+    Returns
+    -------
+    flux, cent, fwhm, masked : numpy.ndarray
+        Corrected line measurements, where the lines corrected have the median flux and FWHM of the neighbors
+    replaced, filled, dropped : numpy.ndarray[bool]
+        Lines replaced, filled in and dropped, shape (nfibers, nlines)
+    """
+    flux, cent, fwhm, masked = flux.copy(), cent.copy(), fwhm.copy(), masked.copy()
+    measured = numpy.where(masked, numpy.nan, cent).astype(float)
+    nfibers, nlines = measured.shape
+    blocks = numpy.zeros(nfibers, dtype=int) if blocks is None else numpy.asarray(blocks)
+    poly_disp = abs(poly_disp)
+    enough = numpy.isfinite(measured).sum(axis=1) > poly_disp + 1
+
+    def _rms(positions):
+        good = numpy.isfinite(positions)
+        poly = polynomial.Polynomial.fit(positions[good], ref_lines[good], deg=poly_disp)
+        return numpy.sqrt(numpy.mean((poly(positions[good]) - ref_lines[good]) ** 2))
+
+    # closest fibers of each fiber, and the lines it measured alone among those with enough lines
+    neighbors = {}
+    dropped = numpy.zeros_like(masked)
+    for i in numpy.flatnonzero(enough):
+        near = numpy.arange(max(0, i - nneighbors), min(nfibers, i + nneighbors + 1))
+        near = near[(near != i) & (blocks[near] == blocks[i])]
+        if near.size >= 4:
+            neighbors[i] = near
+        live = near[enough[near]]
+        if live.size >= 4:
+            alone = numpy.isfinite(measured[i]) & ~numpy.isfinite(measured[live]).any(axis=0)
+            if numpy.isfinite(measured[i]).sum() - alone.sum() > poly_disp + 1:
+                dropped[i] = alone
+    measured[dropped] = numpy.nan
+    masked = masked | dropped
+
+    predicted = numpy.full(measured.shape, numpy.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        for i, near in neighbors.items():
+            pos, dist = measured[near], (near - i)[:, None].astype(float)
+            a, b = numpy.triu_indices(near.size, 1)
+            slope = numpy.nanmedian((pos[a] - pos[b]) / (dist[a] - dist[b]), axis=0)
+            pred = numpy.nanmedian(pos - slope * dist, axis=0)
+            pred[numpy.isfinite(pos).sum(axis=0) < 4] = numpy.nan
+            predicted[i] = pred + numpy.nanmedian(measured[i] - pred)
+        shift = numpy.abs(measured - predicted)
+        scatter = 1.4826 * numpy.nanmedian(shift, axis=0)
+
+    wrong = shift > numpy.maximum(nsigma * scatter, min_shift)
+    missing = numpy.isnan(measured) & numpy.isfinite(predicted)
+    replaced, filled = numpy.zeros_like(masked), numpy.zeros_like(masked)
+    for i in numpy.flatnonzero((wrong | missing).any(axis=1)):
+        position = measured[i].copy()
+        # wrong lines first, starting with the largest disagreement
+        lines = sorted(numpy.flatnonzero(wrong[i]), key=lambda j: -shift[i, j]) + list(numpy.flatnonzero(missing[i]))
+        for j in lines:
+            trial = position.copy()
+            trial[j] = predicted[i, j]
+            if _rms(trial) < max(2 * _rms(position), 0.02):
+                position = trial
+                (replaced if wrong[i, j] else filled)[i, j] = True
+        for j in numpy.flatnonzero(replaced[i] | filled[i]):
+            near = neighbors[i][~masked[neighbors[i], j]]
+            cent[i, j] = position[j]
+            flux[i, j], fwhm[i, j] = numpy.nanmedian(flux[near, j]), numpy.nanmedian(fwhm[near, j])
+
+    masked = masked & ~filled
+    return flux, cent, fwhm, masked, replaced, filled, dropped
 
 
 def _get_poly_cls(kind, header=None):
@@ -774,6 +888,78 @@ def _combine_lvmarcs_lines(lvmarcs):
     return ref_lines[sort], flux[..., sort], cent[..., sort], fwhm[..., sort], masked[..., sort]
 
 
+def _check_arcs(lvmarcs, min_lines_fraction=0.5, warn_shift=0.25, max_shift=0.5, max_reject=1/3, min_lines=3):
+    """Finds the arcs that do not agree with the others of the same set
+
+    Two quantities are compared:
+
+    - the number of lines measured in all fibers, with the median of the arcs taken with the same lamps
+      and exposure time (at least three, and at least one line per fiber on average, otherwise not judged)
+    - the shift along the dispersion axis (median over fibers), with the median of all the arcs (at least three)
+
+    An arc is rejected if it measured fewer than ``min_lines_fraction`` of the lines or is shifted by more than
+    ``max_shift``. Smaller shifts, above ``warn_shift``, are only reported. If more than ``max_reject`` of the arcs
+    would be rejected it is not clear which ones are wrong, so all are kept, with a warning.
+
+    Parameters
+    ----------
+    lvmarcs : list[lvmdrp.core.rss.lvmArc]
+        Arcs with line measurements, all of the same camera
+    min_lines_fraction : float, optional
+        Smallest fraction of the expected number of lines, by default 0.5
+    warn_shift, max_shift : float, optional
+        Shifts in pixels above which an arc is reported and rejected, by default 0.25 and 0.5
+    max_reject : float, optional
+        Largest fraction of the arcs that can be rejected, by default 1/3
+    min_lines : int, optional
+        Smallest number of lines in a fiber to use its shift, by default 3
+
+    Returns
+    -------
+    rejected : numpy.ndarray[bool]
+        Arcs to leave out, shape (narcs,)
+    fractions, shifts : numpy.ndarray
+        Fraction of the expected lines and shift in pixels of each arc, NaN where not judged, shape (narcs,)
+    """
+    narcs = len(lvmarcs)
+    fractions, shifts = numpy.full(narcs, numpy.nan), numpy.full(narcs, numpy.nan)
+    if narcs < 3:
+        return numpy.zeros(narcs, dtype=bool), fractions, shifts
+
+    _, _, cent, _, masked = _combine_lvmarcs_lines(lvmarcs)
+    cent = numpy.where(masked, numpy.nan, cent)
+    nmeasured = numpy.isfinite(cent).sum(axis=2)
+
+    nlines = nmeasured.sum(axis=1)
+    setups = [(frozenset(_get_arc_lamps(lvmarc)), lvmarc._header.get("EXPTIME")) for lvmarc in lvmarcs]
+    for setup in set(setups):
+        same = numpy.array([other == setup for other in setups])
+        expected = numpy.median(nlines[same])
+        if same.sum() >= 3 and expected >= cent.shape[1]:
+            fractions[same] = nlines[same] / expected
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        offsets = bn.nanmedian(cent - bn.nanmedian(cent, axis=0)[None], axis=2)
+        shifts = bn.nanmedian(numpy.where(nmeasured >= min_lines, offsets, numpy.nan), axis=1)
+        if numpy.isfinite(shifts).sum() >= 3:
+            shifts = shifts - bn.nanmedian(shifts)
+        else:
+            shifts[:] = numpy.nan
+
+    rejected = (fractions < min_lines_fraction) | (numpy.abs(shifts) > max_shift)
+    suspect = rejected | (numpy.abs(shifts) > warn_shift)
+    keep_all = rejected.sum() > max_reject * narcs
+    for iarc in numpy.flatnonzero(suspect):
+        action = "left out of" if rejected[iarc] and not keep_all else "kept in"
+        log.warning(f"arc {lvmarcs[iarc]._header.get('EXPOSURE')} does not agree with the others, {action} the combination: "
+                    f"{fractions[iarc]:.0%} of the expected lines, shifted by {shifts[iarc]:+.2f} pixel")
+    if keep_all:
+        log.warning(f"{rejected.sum()} of {narcs} arcs do not agree with the others, not clear which are wrong: keeping all")
+        rejected[:] = False
+    return rejected, fractions, shifts
+
+
 def _make_lvmarc(arc, ref_lines, cent_wave, fwhm, flux, masked, bkg=None, wave_trace=None, lsf_trace=None, header=None):
     """Returns an lvmArc from a continuum subtracted arc (see `_prepare_arc`) and its line measurements"""
     return lvmArc(data=arc._data, error=arc._error, mask=arc._mask, header=header if header is not None else arc._header,
@@ -810,7 +996,14 @@ def _measure_and_fit_arc(arc, qa_path, measure_kws, fit_kws, display_plots=False
 
 
 def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100.0, numpy.inf], display_plots=False, **fit_kws):
-    """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions"""
+    """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions
+
+    Arcs that do not agree with the others (see `_check_arcs`) are left out and recorded in the header.
+    """
+    rejected, _, _ = _check_arcs(lvmarcs)
+    left_out = [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, rejected) if reject]
+    lvmarcs = [lvmarc for lvmarc, reject in zip(lvmarcs, rejected) if not reject]
+
     ref_lines, flux, cent_wave, fwhm, masked = _combine_lvmarcs_lines(lvmarcs)
 
     # combine line measurements from all arcs
@@ -819,6 +1012,24 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
     for iarc, lvmarc in enumerate(lvmarcs):
         log.info(f"arc {lvmarc._header.get('EXPOSURE')} line centroid offsets: median = {bn.nanmedian(offsets[iarc]):.4f} pixel, "
                  f"range = [{bn.nanmin(offsets[iarc]):.4f}, {bn.nanmax(offsets[iarc]):.4f}] pixel")
+
+    # correct the lines that do not agree with the neighboring fibers
+    slitmap = lvmarcs[0]._slitmap
+    blocks, fiberids = None, numpy.arange(flux.shape[0]) + 1
+    if slitmap is not None:
+        slitmap = slitmap[slitmap["spectrographid"] == int(lvmarcs[0]._header["SPEC"][-1])]
+        fiberids = numpy.asarray(slitmap["fiberid"])
+        blocks = numpy.asarray(slitmap["blockid"]) if "blockid" in slitmap.colnames else None
+    measured_cent = cent_wave
+    flux, cent_wave, fwhm, masked, replaced, filled, dropped = _correct_lines_from_neighbors(
+        ref_lines, flux, cent_wave, fwhm, masked, blocks=blocks, poly_disp=fit_kws.get("poly_disp", 6))
+    log.info(f"lines corrected from the neighboring fibers: {replaced.sum()} replaced, {filled.sum()} filled in, "
+             f"{dropped.sum()} dropped")
+    for i, j in numpy.argwhere(replaced):
+        log.info(f"fiber {fiberids[i]}, line {ref_lines[j]:.2f} replaced: measured {measured_cent[i, j] - cent_wave[i, j]:+.2f} pixel "
+                 "from the position given by its neighbors")
+    for i, j in numpy.argwhere(dropped):
+        log.info(f"fiber {fiberids[i]}, line {ref_lines[j]:.2f} dropped: measured in none of its neighbors")
 
     # combine arcs for QA, masking non-exposed standard fibers
     arc = RSS()
@@ -830,6 +1041,12 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
     for pattern in (f"{camera} WAVE CC *", f"{camera} WAVE REFFIB", "PIPE ARC *", "PIPE DISP *", "PIPE FWHM *"):
         for key in list(header[pattern].keys()) if "*" in pattern else [pattern]:
             header.remove(key, ignore_missing=True, remove_all=True)
+    header[f"HIERARCH {camera} WAVE NREJECT"] = (len(left_out), "Number of arcs left out")
+    if left_out:
+        header[f"HIERARCH {camera} WAVE REJECT"] = (",".join(map(str, left_out)), "Arcs left out")
+    header[f"HIERARCH {camera} WAVE NREPLACE"] = (int(replaced.sum()), "Lines replaced from neighbor fibers")
+    header[f"HIERARCH {camera} WAVE NFILL"] = (int(filled.sum()), "Missing lines filled from neighbor fibers")
+    header[f"HIERARCH {camera} WAVE NDROP"] = (int(dropped.sum()), "Lines dropped, in no neighbor fiber")
 
     wave_trace, fwhm_trace, fwhm_wave = _fit_wavelength_lsf(
         ref_lines, flux, cent_wave, fwhm, masked, pixels=arc._pixels, header=header, qa_path=out_wave,

@@ -11,7 +11,7 @@ from lvmdrp.core.tracemask import TraceMask
 
 
 def test_combine_arc_lines_removes_offsets():
-    """ shifts between exposures are removed before combining, keeping the mean zero point """
+    """ shifts between exposures are removed before combining, keeping the median zero point """
     rng = np.random.default_rng(0)
     narcs, nfibers, nlines = 3, 6, 10
     truth = np.linspace(50, 950, nlines)[None].repeat(nfibers, 0)
@@ -24,7 +24,7 @@ def test_combine_arc_lines_removes_offsets():
 
     _, cent_c, fwhm_c, masked_c, offsets = rm._combine_arc_lines(flux, cent, fwhm, masked)
 
-    np.testing.assert_allclose(cent_c[:5], truth[:5] + shifts.mean(), atol=0.02)
+    np.testing.assert_allclose(cent_c[:5], truth[:5] + np.median(shifts), atol=0.02)
     np.testing.assert_allclose(offsets[:, :5] - offsets[:, :5].mean(axis=0), (shifts - shifts.mean())[:, None].repeat(5, 1), atol=0.02)
     assert masked_c[5].all() and not masked_c[:5].any()
     np.testing.assert_allclose(fwhm_c[:5], 2.5)
@@ -61,6 +61,46 @@ def test_combine_arc_lines_drops_line_seen_in_one_arc():
     # without the rule (the earlier behaviour) the single wrong measurement is kept
     _, cent_old, _, masked_old, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0)
     assert not masked_old[2, 5] and abs(cent_old[2, 5] - truth[2, 5] - 3.0) < 0.1
+
+
+def test_combine_arc_lines_bad_arc_keeps_zero_point():
+    """ one arc with few, wrong lines, or shifted as a whole, does not move the zero point """
+    # as arc 18609 in 60446 b3: in some fibers only a few lines, far off; none in the others
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=6, nlines=20)
+    masked[5] = True
+    masked[5, :3, :3] = False
+    cent[5, :3, :3] += 60.0
+    _, cent_c, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    assert not masked_c.any()
+    np.testing.assert_allclose(cent_c, truth, atol=0.02)
+
+    # as arc 18609 in the other cameras: all lines, displaced together
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=6, nlines=20)
+    cent[5] += 1.5
+    _, cent_c, _, _, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    np.testing.assert_allclose(cent_c, truth, atol=0.02)
+
+
+def test_combine_arc_lines_zero_point_needs_lines():
+    """ arcs with fewer than min_lines lines in a fiber count in its zero point only if no arc has more """
+    # two arcs measured all lines; the three others two lines each, all different, off by a pixel
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=5)
+    masked[2:] = True
+    for iarc, first in zip((2, 3, 4), (0, 2, 4)):
+        masked[iarc, :, first:first + 2] = False
+        cent[iarc] += 1.0
+    _, cent_c, _, _, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0)
+    np.testing.assert_allclose(cent_c, truth, atol=0.02)
+    # counting them all, they outvote the good arcs
+    _, cent_c, _, _, _ = rm._combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0, min_lines=1)
+    np.testing.assert_allclose(cent_c, truth + 1.0, atol=0.02)
+
+    # no arc has three lines: all of them count
+    flux, cent, fwhm, masked, truth = _arc_lines(narcs=3, nlines=2)
+    cent += 1.0
+    _, cent_c, _, masked_c, _ = rm._combine_arc_lines(flux, cent, fwhm, masked)
+    assert not masked_c.any()
+    np.testing.assert_allclose(cent_c, truth + 1.0, atol=0.02)
 
 
 def test_combine_arc_lines_counts_only_arcs_able():
@@ -173,6 +213,117 @@ def test_fit_wavelength_solution(measured_arcs, make_arc, tmp_path):
     rm.determine_wavelength_solution(in_arcs=xarcs, out_wave=sum_wave, out_lsf=sum_lsf, arcs_combination="pixels", **kws)
     broadening = np.median(TraceMask.from_file(sum_lsf)._data[sci]) / np.median(lsf._data[sci]) - 1
     assert broadening > 0.03
+
+
+def _fake_lvmarcs(make_arc, shifts, lost=(), exptimes=None, nlines=20):
+    """ lvmArcs with given shifts (pixel); the arcs in `lost` measured only the first three lines, in half of the fibers """
+    rng = np.random.default_rng(3)
+    waves, truth = np.linspace(3600, 5700, nlines), np.linspace(50, 950, nlines)
+    lvmarcs = []
+    for iarc, shift in enumerate(shifts):
+        arc = make_arc(expnum=iarc + 1)
+        if exptimes is not None:
+            arc._header["EXPTIME"] = exptimes[iarc]
+        shape = (arc._fibers, nlines)
+        masked = np.zeros(shape, dtype=bool)
+        if iarc in lost:
+            masked[:, 3:] = True
+            masked[::2] = True
+        lvmarcs.append(rm._make_lvmarc(arc, waves, truth + shift + rng.normal(0, 0.01, shape), np.full(shape, 2.5),
+                                       np.full(shape, 1e4), masked, bkg=np.zeros(shape)))
+    return lvmarcs
+
+
+def test_check_arcs(make_arc):
+    """ arcs with few lines or a large shift are rejected, small shifts are accepted """
+    rejected, fractions, shifts = rm._check_arcs(_fake_lvmarcs(make_arc, [0.1, -0.1, 0.0, 0.3, 0.0, 0.0]))
+    assert not rejected.any()
+    np.testing.assert_allclose(fractions, 1.0)
+    np.testing.assert_allclose(shifts, [0.1, -0.1, 0.0, 0.3, 0.0, 0.0], atol=0.02)
+
+    rejected, _, _ = rm._check_arcs(_fake_lvmarcs(make_arc, [0.1, -0.1, 0.0, 1.5, 0.0, 0.0]))
+    assert list(np.flatnonzero(rejected)) == [3]
+
+    rejected, fractions, _ = rm._check_arcs(_fake_lvmarcs(make_arc, [0.0] * 6, lost=[5]))
+    assert list(np.flatnonzero(rejected)) == [5] and fractions[5] < 0.1
+
+
+def test_check_arcs_keeps_when_not_clear(make_arc):
+    """ nothing is rejected with too few arcs, when many disagree, or for fewer lines at another exposure time """
+    assert not rm._check_arcs(_fake_lvmarcs(make_arc, [0.0, 3.0]))[0].any()
+    assert not rm._check_arcs(_fake_lvmarcs(make_arc, [0.0, 0.0, 0.0, 3.0, 3.0, 3.0]))[0].any()
+    rejected, fractions, _ = rm._check_arcs(_fake_lvmarcs(make_arc, [0.0] * 6, lost=[4, 5], exptimes=[50.0] * 4 + [10.0] * 2))
+    assert not rejected.any() and np.isnan(fractions[4:]).all()
+
+
+def _slit_lines(nfibers=72, nlines=17):
+    """ combined line positions curved along the slit, two blocks of fibers with a jump between them """
+    rng = np.random.default_rng(5)
+    fiber = np.arange(nfibers)[:, None]
+    blocks = np.repeat(["B1", "B2"], nfibers // 2)
+    waves = np.linspace(3600, 5900, nlines)
+    truth = (waves - 3560) / 0.55 + 1e-3 * (fiber - 30.0) ** 2 + 3.0 * (blocks == "B2")[:, None]
+    cent = truth + rng.normal(0, 0.01, truth.shape)
+    return waves, np.full(cent.shape, 1e4), cent, np.full(cent.shape, 2.5), np.zeros(cent.shape, dtype=bool), blocks, truth
+
+
+def test_correct_lines_from_neighbors():
+    """ a line off against its neighbors is replaced, a missing one is filled in, good ones are not touched """
+    waves, flux, cent, fwhm, masked, blocks, truth = _slit_lines()
+    cent[20, 0] += 0.6                   # first line off
+    cent[36, 5] -= 0.6                   # first fiber of the second block
+    masked[50, 0] = True                 # missing in one fiber
+    masked[60, :] = True                 # a dead fiber
+    masked[:, 9] = True                  # a line measured in no fiber
+    cent[10] += 0.4                      # the whole fiber shifted is not an error
+    before = cent.copy()
+
+    flux_c, cent_c, fwhm_c, masked_c, replaced, filled, dropped = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+
+    assert [tuple(k) for k in np.argwhere(replaced)] == [(20, 0), (36, 5)]
+    assert [tuple(k) for k in np.argwhere(filled)] == [(50, 0)]
+    for i, j in ((20, 0), (36, 5), (50, 0)):
+        assert abs(cent_c[i, j] - truth[i, j]) < 0.05 and not masked_c[i, j] and fwhm_c[i, j] == 2.5
+    other = ~(replaced | filled)
+    np.testing.assert_array_equal(cent_c[other], before[other])
+    np.testing.assert_array_equal(cent, before)
+    assert masked_c[60].all() and masked_c[:, 9].all()
+    assert not dropped.any()
+
+
+def test_correct_lines_drops_lone_line():
+    """ a line measured in one fiber and in none of its neighbors is dropped, also next to a dead fiber """
+    waves, flux, cent, fwhm, masked, blocks, _ = _slit_lines()
+    masked[8:30, 7] = True               # the line falls on bad columns in these fibers ...
+    masked[20, 7] = False                # ... with one false detection, 2 pixels off
+    cent[20, 7] += 2.0
+    masked[21, :] = True                 # a dead fiber beside it
+    _, _, _, masked_c, replaced, filled, dropped = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+    assert [tuple(k) for k in np.argwhere(dropped)] == [(20, 7)]
+    assert masked_c[12:26, 7].all() and not masked_c[:8, 7].any() and not masked_c[30:, 7].any()
+    assert not replaced.any() and not filled[12:26, 7].any()
+
+
+def test_correct_lines_wrong_neighbors():
+    """ a good fiber is not spoiled when its neighbors are the wrong ones """
+    waves, flux, cent, fwhm, masked, blocks, _ = _slit_lines()
+    cent[12:20, 6] += 7.0
+    cent[16, 6] -= 7.0
+    masked[14, 6] = True
+    _, cent_c, _, _, replaced, filled, _ = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+    assert not replaced[16, 6] and not filled[14, 6]
+    assert cent_c[16, 6] == cent[16, 6]
+
+
+def test_fit_records_rejected_arcs(make_arc, tmp_path):
+    """ the arcs left out are missing from FRAMES and listed in the header of both masters """
+    out_wave, out_lsf = str(tmp_path / "lvm-mwave-b1.fits"), str(tmp_path / "lvm-mlsf-b1.fits")
+    rm._fit_from_lvmarcs(_fake_lvmarcs(make_arc, [0.0, 0.0, 2.0, 0.0]), out_wave, out_lsf, ref_fiber=30, poly_disp=3, poly_fwhm=1)
+    for path in (out_wave, out_lsf):
+        header = fits.getheader(path)
+        assert header["NFRAMES"] == 3 and header["b1 WAVE NREJECT"] == 1 and header["b1 WAVE REJECT"] == "3"
+        assert header["b1 WAVE NREPLACE"] == 0 and "b1 WAVE NFILL" in header and header["b1 WAVE NDROP"] == 0
+        assert list(TraceMask.from_file(path).getIndividualFrames()["EXPNUM"]) == [1, 2, 4]
 
 
 def test_measure_arc_lines_cc_guess(make_arc, tmp_path):
