@@ -256,6 +256,51 @@ def test_check_arcs_keeps_when_not_clear(make_arc):
     assert not rejected.any() and np.isnan(fractions[4:]).all()
 
 
+def _slit_lines(nfibers=72, nlines=17):
+    """ combined line positions curved along the slit, two blocks of fibers with a jump between them """
+    rng = np.random.default_rng(5)
+    fiber = np.arange(nfibers)[:, None]
+    blocks = np.repeat(["B1", "B2"], nfibers // 2)
+    waves = np.linspace(3600, 5900, nlines)
+    truth = (waves - 3560) / 0.55 + 1e-3 * (fiber - 30.0) ** 2 + 3.0 * (blocks == "B2")[:, None]
+    cent = truth + rng.normal(0, 0.01, truth.shape)
+    return waves, np.full(cent.shape, 1e4), cent, np.full(cent.shape, 2.5), np.zeros(cent.shape, dtype=bool), blocks, truth
+
+
+def test_correct_lines_from_neighbors():
+    """ a line off against its neighbors is replaced, a missing one is filled in, good ones are not touched """
+    waves, flux, cent, fwhm, masked, blocks, truth = _slit_lines()
+    cent[20, 0] += 0.6                   # first line off
+    cent[36, 5] -= 0.6                   # first fiber of the second block
+    masked[50, 0] = True                 # missing in one fiber
+    masked[60, :] = True                 # a dead fiber
+    masked[:, 9] = True                  # a line measured in no fiber
+    cent[10] += 0.4                      # the whole fiber shifted is not an error
+    before = cent.copy()
+
+    flux_c, cent_c, fwhm_c, masked_c, replaced, filled = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+
+    assert [tuple(k) for k in np.argwhere(replaced)] == [(20, 0), (36, 5)]
+    assert [tuple(k) for k in np.argwhere(filled)] == [(50, 0)]
+    for i, j in ((20, 0), (36, 5), (50, 0)):
+        assert abs(cent_c[i, j] - truth[i, j]) < 0.05 and not masked_c[i, j] and fwhm_c[i, j] == 2.5
+    other = ~(replaced | filled)
+    np.testing.assert_array_equal(cent_c[other], before[other])
+    np.testing.assert_array_equal(cent, before)
+    assert masked_c[60].all() and masked_c[:, 9].all()
+
+
+def test_correct_lines_wrong_neighbors():
+    """ a good fiber is not spoiled when its neighbors are the wrong ones """
+    waves, flux, cent, fwhm, masked, blocks, _ = _slit_lines()
+    cent[12:20, 6] += 7.0
+    cent[16, 6] -= 7.0
+    masked[14, 6] = True
+    _, cent_c, _, _, replaced, filled = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+    assert not replaced[16, 6] and not filled[14, 6]
+    assert cent_c[16, 6] == cent[16, 6]
+
+
 def test_fit_records_rejected_arcs(make_arc, tmp_path):
     """ the arcs left out are missing from FRAMES and listed in the header of both masters """
     out_wave, out_lsf = str(tmp_path / "lvm-mwave-b1.fits"), str(tmp_path / "lvm-mlsf-b1.fits")
@@ -263,6 +308,7 @@ def test_fit_records_rejected_arcs(make_arc, tmp_path):
     for path in (out_wave, out_lsf):
         header = fits.getheader(path)
         assert header["NFRAMES"] == 3 and header["b1 WAVE NREJECT"] == 1 and header["b1 WAVE REJECT"] == "3"
+        assert header["b1 WAVE NREPLACE"] == 0 and "b1 WAVE NFILL" in header
         assert list(TraceMask.from_file(path).getIndividualFrames()["EXPNUM"]) == [1, 2, 4]
 
 
