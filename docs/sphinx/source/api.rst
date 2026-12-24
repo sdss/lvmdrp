@@ -57,16 +57,6 @@ skyMethod
    :undoc-members:
    :show-inheritance:
 
-.. _api-cubeMethod:
-
-cubeMethod
-^^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.cubeMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-astrometryMethod:
 
 astrometryMethod
@@ -107,32 +97,12 @@ headerMethod
    :undoc-members:
    :show-inheritance:
 
-.. _api-plotMethod:
-
-plotMethod
-^^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.plotMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-commandMethod:
 
 commandMethod
 ^^^^^^^^^^^^^
 
 .. automodule:: lvmdrp.functions.commandMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. _api-specialMethod:
-
-specialMethod
-^^^^^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.specialMethod
    :members:
    :undoc-members:
    :show-inheritance:
