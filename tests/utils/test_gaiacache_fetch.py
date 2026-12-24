@@ -211,3 +211,55 @@ class _Access:
 ])
 def test_transfer_error(tmp_path, codes, logs, expected):
     assert gaiacache.transfer_error(_Access(codes, logs, tmp_path)) == expected
+
+
+# the fetch from Gaia: AIP in batches, then the bulk files for the batches AIP did not answer for
+def _fake_gaia(monkeypatch, aip, bulk, groups):
+    import lvmdrp.core.fluxcal as fluxcal
+    cached = []
+
+    class Gaia:
+        def __init__(self, cache_dir=None):
+            pass
+
+        def _not_in_cache(self, ids):
+            return list(ids)
+
+        def fetch_xp_coeffs(self, ids):
+            return aip(ids)
+
+        def fetch_xp_coeffs_bulk(self, ids):
+            return bulk(ids)
+
+        def cache_xp_spectra(self, coeffs):
+            cached.extend(coeffs['source_id'])
+
+    monkeypatch.setattr(fluxcal, 'GaiaXPSpectra', Gaia)
+    monkeypatch.setattr(fluxcal, 'xp_bulk_files_of', lambda ids: {k: set(v) & set(ids) for k, v in groups.items()})
+    return cached
+
+
+def _down(ids):
+    raise ConnectionError('HTTP 503')
+
+
+def test_fetch_missing_falls_back_to_bulk(monkeypatch, tmp_path):
+    # batch 1 from AIP; batch 2 AIP never answers: from the bulk files, one star there has no spectrum
+    # and one is in no file
+    def aip(ids):
+        if 4 in ids:
+            raise ConnectionError('HTTP 503')
+        return pd.DataFrame({'source_id': ids})
+    cached = _fake_gaia(monkeypatch, aip, lambda ids: pd.DataFrame({'source_id': [i for i in ids if i != 5]}),
+                        groups={'a.csv.gz': {4}, 'b.csv.gz': {5}})
+    fetched, failed = gaiacache.fetch_missing([1, 2, 3, 4, 5, 6], cache_dir=tmp_path, batch_size=3, retries=2,
+                                              wait=0)
+    assert sorted(fetched) == [1, 2, 3, 4] and sorted(cached) == [1, 2, 3, 4]
+    assert dict(zip(failed['source_id'], failed['reason'])) == {5: 'no XP spectrum in Gaia', 6: 'no XP spectrum in Gaia'}
+
+
+def test_fetch_missing_both_down(monkeypatch, tmp_path):
+    _fake_gaia(monkeypatch, _down, _down, groups={'a.csv.gz': {1, 2}})
+    fetched, failed = gaiacache.fetch_missing([1, 2], cache_dir=tmp_path, retries=2, wait=0)
+    assert fetched == []
+    assert set(failed['reason']) == {'service: AIP: HTTP 503; ESA bulk: HTTP 503'}

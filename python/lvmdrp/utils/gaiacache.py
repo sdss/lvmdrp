@@ -36,8 +36,9 @@ in order (default ``utah,gaia``):
   field list copied this way can name stars whose spectra are missing too, so this is done
   twice. The files go through a temporary directory, so the cache can be anywhere.
 * ``gaia``: the stars whose XP spectra are still missing, over all the nights checked, are
-  asked for from Gaia@AIP in batches (with retries); what could not be fetched is listed in
-  ``gaia_cache_fetch_failed.csv``.
+  asked for from Gaia@AIP in batches (with retries); those of the batches AIP did not answer
+  for are then read from the Gaia DR3 bulk files at ESA; what could not be fetched is listed
+  in ``gaia_cache_fetch_failed.csv``.
 
 It then checks again, and ends with a summary, in the log and in ``gaia_cache_fetch_summary.csv``:
 one row per source (how many files or spectra were asked for and obtained; ``ok``, ``partly``,
@@ -445,10 +446,12 @@ def missing_ids(exposures):
 
 
 def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, failed_csv=None):
-    """Fetch missing XP spectra from Gaia@AIP and write them to the cache.
+    """Fetch missing XP spectra from Gaia@AIP, else from the Gaia DR3 bulk files at ESA, and cache them.
 
-    The stars are asked for in batches; a batch that fails is retried after a wait. A star
-    that Gaia returns no spectrum for is recorded as such, not retried.
+    The stars are asked of AIP in batches; a batch that fails is retried after a wait. The
+    stars of the batches AIP never answered for are then read from the bulk files, one file
+    at a time, each with the same retries. A star that Gaia returns no spectrum for is
+    recorded as such, not retried.
 
     Parameters
     ----------
@@ -457,9 +460,9 @@ def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, faile
     cache_dir : str or pathlib.Path, optional
         the Gaia cache; by default :func:`default_cache_dir`
     batch_size : int, optional
-        stars per query, by default 200
+        stars per query to AIP, by default 200
     retries : int, optional
-        attempts per batch, by default 3
+        attempts per batch or bulk file, by default 3
     wait : float, optional
         seconds between attempts, by default 30
     failed_csv : str, optional
@@ -475,34 +478,60 @@ def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, faile
     ids = gaia._not_in_cache(ids)
     log.info(f"fetching {len(ids)} missing XP spectra from Gaia@AIP in batches of {batch_size}")
 
-    fetched, failed = [], []
-    for start in range(0, len(ids), batch_size):
-        batch = ids[start:start + batch_size]
-        coeffs, error = None, None
+    def ask(label, query):
+        """the result of query, retried; or None and the last error"""
+        error = None
         for attempt in range(1, retries + 1):
             try:
-                coeffs = gaia.fetch_xp_coeffs(batch)
-                break
+                return query(), None
             except Exception as e:
                 error = e
-                log.warning(f"batch {start // batch_size + 1}, attempt {attempt} of {retries} failed: {e}")
+                log.warning(f"{label}, attempt {attempt} of {retries} failed: {e}")
                 if attempt < retries:
                     time.sleep(wait)
-        if coeffs is None:
-            reason = "service: " + " ".join(str(error).split())
-            failed.extend({"source_id": sid, "reason": reason} for sid in batch)
-            continue
+        return None, " ".join(str(error).split())
 
+    fetched, failed = [], []
+
+    def store(label, asked, coeffs):
+        """cache the spectra returned; record the stars without one"""
         returned = {int(sid) for sid in coeffs["source_id"]}
-        failed.extend({"source_id": sid, "reason": "no XP spectrum in Gaia"} for sid in batch if sid not in returned)
+        failed.extend({"source_id": sid, "reason": "no XP spectrum in Gaia"} for sid in asked if sid not in returned)
         if returned:
             try:
                 gaia.cache_xp_spectra(coeffs)
             except Exception as e:
                 failed.extend({"source_id": sid, "reason": f"writing the spectrum: {e}"} for sid in sorted(returned))
-                continue
+                return
             fetched.extend(sorted(returned))
-        log.info(f"batch {start // batch_size + 1}: {len(returned)} of {len(batch)} spectra cached")
+        log.info(f"{label}: {len(returned)} of {len(asked)} spectra cached")
+
+    no_answer = {}
+    for start in range(0, len(ids), batch_size):
+        batch = ids[start:start + batch_size]
+        label = f"batch {start // batch_size + 1}"
+        coeffs, error = ask(label, lambda: gaia.fetch_xp_coeffs(batch))
+        # as in fluxcal.GaiaXPSpectra.fetch_xp_spectra: only a batch AIP did not answer goes to the
+        # bulk files; a star missing from an answer is recorded as having no XP spectrum in Gaia
+        if coeffs is None:
+            no_answer.update((sid, error) for sid in batch)
+        else:
+            store(label, batch, coeffs)
+
+    if no_answer:
+        groups = fluxcal.xp_bulk_files_of(no_answer)
+        log.info(f"reading {len(no_answer)} XP spectra AIP did not give from {len(groups)} "
+                 f"Gaia DR3 bulk file(s) at ESA")
+        in_files = set().union(*groups.values())
+        failed.extend({"source_id": sid, "reason": "no XP spectrum in Gaia"} for sid in no_answer if sid not in in_files)
+        for name, group in groups.items():
+            group = sorted(group)
+            coeffs, error = ask(name, lambda: gaia.fetch_xp_coeffs_bulk(group))
+            if coeffs is None:
+                failed.extend({"source_id": sid, "reason": f"service: AIP: {no_answer[sid]}; ESA bulk: {error}"}
+                              for sid in group)
+            else:
+                store(name, group, coeffs)
 
     failed = pd.DataFrame(failed, columns=["source_id", "reason"])
     log.info(f"fetched {len(fetched)} spectra, {len(failed)} not fetched")
@@ -738,7 +767,7 @@ def check_or_fetch(mjds, fetch=False, fetch_from=("utah", "gaia"), cache_dir=Non
         fetch what is missing, then check again; by default only check
     fetch_from : sequence of str, optional
         where to fetch from, in this order: "utah" (field lists and spectra from Utah's cache)
-        and "gaia" (spectra from Gaia@AIP); at Utah "utah" is left out
+        and "gaia" (spectra from Gaia@AIP, else the bulk files at ESA); at Utah "utah" is left out
     cache_dir : str, optional
         the Gaia cache, by default :func:`default_cache_dir`
     table_prefix : str, optional
@@ -817,7 +846,8 @@ def main(argv=None):
                         help="fetch what is missing (see --sources), then check again")
     parser.add_argument("--sources", default="utah,gaia",
                         help="with --fetch, where to fetch from, in this order: utah (field lists and spectra "
-                             "from Utah's cache; left out at Utah), gaia (spectra from Gaia@AIP)")
+                             "from Utah's cache; left out at Utah), gaia (spectra from Gaia@AIP, "
+                             "else the Gaia DR3 bulk files at ESA)")
     args = parser.parse_args(argv)
 
     if "-" in args.mjds:

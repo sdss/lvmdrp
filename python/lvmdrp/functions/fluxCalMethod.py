@@ -2093,8 +2093,108 @@ def star_fiber_distance(ra, dec, fiber_ra, fiber_dec):
     return star.separation(fibers).deg
 
 
+def select_field_stars(stars, fiber_ra, fiber_dec, lim_mag, n_max, r_cut=16.0, r_fiber=35.3/2, flux_frac=0.1):
+    """Choose the field stars for SCI by matching them to fibers first.
+
+    A star is a candidate if it has an XP spectrum, is brighter than ``lim_mag`` and lies
+    within ``r_cut`` of a fiber centre. It is kept if no other star with at least
+    ``flux_frac`` of its flux lies within ``r_fiber`` of that fiber's centre. Of those kept,
+    the ``n_max`` brightest are returned.
+
+    Args:
+        stars (pandas.DataFrame): every star in the IFU at least 2.5 log(1/flux_frac) mag
+            fainter than ``lim_mag`` (`fluxcal.GaiaXPSpectra.fetch_field_stars`).
+        fiber_ra (array-like): right ascensions of the live science fiber centres, in degrees.
+        fiber_dec (array-like): declinations of the live science fiber centres, in degrees.
+        lim_mag (float): faintest G magnitude of a star used.
+        n_max (int): most stars returned.
+        r_cut (float): largest star-fiber distance, in arcsec.
+        r_fiber (float): fiber radius on the sky, in arcsec.
+        flux_frac (float): smallest flux, relative to the star, of another star that spoils it.
+
+    Returns:
+        pandas.DataFrame: the stars kept, brightest first, index from 0, with the fiber index
+        (into ``fiber_ra``) and the distance (arcsec) added as ``fiber`` and ``fiber_dist``.
+    """
+    dmag = -2.5 * np.log10(flux_frac)
+    cand = stars[stars["has_xp_continuous"] & (stars["phot_g_mean_mag"] < lim_mag)]
+    if len(cand) == 0 or len(fiber_ra) == 0:
+        return cand.iloc[0:0].assign(fiber=[], fiber_dist=[]).reset_index(drop=True)
+    fibers = SkyCoord(np.asarray(fiber_ra, dtype=float), np.asarray(fiber_dec, dtype=float), unit="deg")
+    cpos = SkyCoord(cand["ra"].values, cand["dec"].values, unit="deg")
+    fib, sep, _ = cpos.match_to_catalog_sky(fibers)
+    on = sep.arcsec < r_cut
+    cand = cand[on].assign(fiber=fib[on], fiber_dist=sep.arcsec[on])
+    if len(cand) == 0:
+        return cand.reset_index(drop=True)
+
+    # other stars of any kind within the fiber of each candidate
+    allpos = SkyCoord(stars["ra"].values, stars["dec"].values, unit="deg")
+    centres = fibers[cand["fiber"].values]
+    ic, ia, _, _ = allpos.search_around_sky(centres, r_fiber * u.arcsec)
+    gmag_all = stars["phot_g_mean_mag"].values
+    sid_all = stars["source_id"].values
+    gmag_c = cand["phot_g_mean_mag"].values
+    sid_c = cand["source_id"].values
+    other = (sid_all[ia] != sid_c[ic]) & (gmag_all[ia] <= gmag_c[ic] + dmag)
+    spoiled = np.zeros(len(cand), dtype=bool)
+    spoiled[ic[other]] = True
+    kept = cand[~spoiled].sort_values("phot_g_mean_mag").head(n_max).reset_index(drop=True)
+    log.info(f"field stars: {len(stars)} in the IFU, {len(on)} candidates with G < {lim_mag}, "
+             f"{int(on.sum())} within {r_cut}\" of a live fiber, {int((~spoiled).sum())} alone in "
+             f"their fiber, {len(kept)} used")
+    return kept
+
+
+def local_background(rss, fibidx, live, stars, gmag, pitch=37.1, dmag=2.5, min_fibers=3):
+    """Background under a field star from the fibers around its own.
+
+    The median, wavelength by wavelength, of the live science fibers in the ring around the
+    star's fiber (centres within 1.2 fiber pitches), leaving out fibers that hold a star
+    brighter than the field star's G + ``dmag``; if fewer than ``min_fibers`` are left, the
+    next ring is added (2.2 pitches).
+
+    Args:
+        rss (RSS): the frame.
+        fibidx (int): index of the star's fiber in the frame.
+        live (Table): the live science fibers of the slitmap (fiberid, ra, dec).
+        stars (pandas.DataFrame): Gaia stars in the IFU (ra, dec, phot_g_mean_mag), to G + ``dmag`` at least.
+        gmag (float): G magnitude of the field star.
+        pitch (float): distance between fiber centres, in arcsec.
+        dmag (float): stars brighter than ``gmag + dmag`` spoil a background fiber.
+        min_fibers (int): fewest background fibers wanted.
+
+    Returns:
+        tuple: the background spectrum (numpy.ndarray) and the number of fibers used.
+    """
+    fid = fibidx + 1
+    lpos = SkyCoord(np.asarray(live["ra"], dtype=float), np.asarray(live["dec"], dtype=float), unit="deg")
+    own = np.where(np.asarray(live["fiberid"]) == fid)[0]
+    if own.size == 0:
+        return None, 0
+    dist = lpos[own[0]].separation(lpos).arcsec
+    bright = stars[stars["phot_g_mean_mag"] < gmag + dmag]
+    spoiled = np.zeros(len(live), dtype=bool)
+    if len(bright):
+        spos = SkyCoord(bright["ra"].values, bright["dec"].values, unit="deg")
+        idx, sep, _ = spos.match_to_catalog_sky(lpos)
+        spoiled[idx[sep.arcsec < 35.3 / 2]] = True
+    for rmax in (1.2 * pitch, 2.2 * pitch):
+        ring = np.where((dist > 1) & (dist < rmax) & ~spoiled)[0]
+        if ring.size >= min_fibers:
+            break
+    if ring.size == 0:
+        return None, 0
+    rows = np.asarray(live["fiberid"])[ring] - 1
+    data = rss._data[rows, :].astype(float)
+    if rss._mask is not None:
+        data = np.where(rss._mask[rows, :], np.nan, data)
+    return np.nanmedian(data, axis=0), ring.size
+
+
 def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel=(32.0/2)/3600.0, width=3, plot=False,
-                        reference=None):
+                        reference=None, star_selection="brightest", lim_mag=13.5, background="scimed",
+                        off_centre_correction=True):
     '''
     Scale the (assumed known) average sensitivity function of LVMi using GAIA XP spectra of
     bright stars found in the science IFU. Scaling is based on a "broad band" Gaussian filter
@@ -2134,8 +2234,27 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
         m2 = get_z_continuum_mask(obswave)
 
     # get GAIA data, potentially cached
-    gwave, calibrated_spectra, r = fluxcal.get_xp_spectra_from_tile(expnum, ra, dec, lim_mag=13.5, n_spectra=NSCI_MAX,
-                                                               return_table=True, convert_to_cgs=True, cache_dir=GAIA_CACHE_DIR)
+    if star_selection == "brightest":
+        # the NSCI_MAX brightest XP stars with G < lim_mag, then those that fall on fibers
+        gwave, calibrated_spectra, r = fluxcal.get_xp_spectra_from_tile(expnum, ra, dec, lim_mag=lim_mag, n_spectra=NSCI_MAX,
+                                                                   return_table=True, convert_to_cgs=True, cache_dir=GAIA_CACHE_DIR)
+    elif star_selection == "matched":
+        # stars matched to live fibers first, alone in their fiber, then the NSCI_MAX brightest
+        live = slitmap[(slitmap["targettype"] == "science") & (slitmap["fibstatus"] == 0)]
+        gaia = fluxcal.GaiaXPSpectra(cache_dir=GAIA_CACHE_DIR)
+        stars = gaia.fetch_field_stars(expnum, ra, dec, lim_mag=lim_mag + 2.5)
+        r = select_field_stars(stars, live["ra"], live["dec"], lim_mag=lim_mag, n_max=NSCI_MAX,
+                               r_cut=r_spaxel * 3600)
+        gwave, calibrated_spectra = fluxcal.get_xp_spectra_from_ids([int(s) for s in r["source_id"]],
+                                                                    convert_to_cgs=True, cache_dir=GAIA_CACHE_DIR)
+    else:
+        raise ValueError(f"unknown star_selection {star_selection!r}: 'brightest' or 'matched'")
+    if background == "local":
+        live_bg = slitmap[(slitmap["targettype"] == "science") & (slitmap["fibstatus"] == 0)]
+        if star_selection != "matched":
+            stars = fluxcal.GaiaXPSpectra(cache_dir=GAIA_CACHE_DIR).fetch_field_stars(expnum, ra, dec, lim_mag=lim_mag + 2.5)
+    elif background != "scimed":
+        raise ValueError(f"unknown background {background!r}: 'scimed' or 'local'")
     if len(calibrated_spectra) == 0:
         log.warning(f"no Gaia stars with XP spectra found in the science IFU for {expnum = }, skipping science field calibration")
         return rss, res_sci
@@ -2208,15 +2327,28 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=15, r_spaxel
             # far above the sky but can dominate one whose true flux is comparable to
             # or below it. Computed from the raw (pre-correction) fiber data so it's a
             # direct measurement of how vulnerable this star's flux is to sky error.
+            # background under the star: the SCIMED median of all science fibers, or its own neighbours
+            bg = master_sky._data[fibidx[0], :]
+            if background == "local":
+                gstar = data['phot_g_mean_mag']
+                bg_local, nbg = local_background(rss, fibidx[0], live_bg, stars, gstar)
+                if bg_local is None:
+                    log.info(f"no background fibers around star '{data['source_id']}', dropped")
+                    continue
+                bg = bg_local
+                rss.setHdrValue(f"SCI{i+1}NBG", nbg, f"field star {i+1} number of background fibers")
             sky_level = np.nanmedian(master_sky._data[fibidx[0], :])
-            net_level = np.nanmedian(fluxes[fibidx[0], :] - master_sky._data[fibidx[0], :])
+            net_level = np.nanmedian(fluxes[fibidx[0], :] - bg)
             star_sky_ratio = net_level / sky_level if sky_level else np.nan
 
-            # correction for Evelyn's effect
-            radius_fac = np.interp(dmin, np.array([0,4,6,8,10,12,14,16]), 10**(-0.4*np.array([0.0,0.0,0.05,0.12,0.15,0.2,0.2,0.2])))
+            # correction for Evelyn's effect: light assumed lost by a star off the fiber centre
+            # (off_centre_correction=False leaves the star's flux as measured)
+            radius_fac = 1.0
+            if off_centre_correction:
+                radius_fac = np.interp(dmin, np.array([0,4,6,8,10,12,14,16]), 10**(-0.4*np.array([0.0,0.0,0.05,0.12,0.15,0.2,0.2,0.2])))
 
             # subtract sky, correct for radius effect
-            obsflux = (fluxes[fibidx[0],:] - master_sky._data[fibidx[0],:])/radius_fac # observed flux of star
+            obsflux = (fluxes[fibidx[0],:] - bg)/radius_fac # observed flux of star
             # pixels replaced by interpolation below: there the flux is the continuum, without telluric absorption
             interpolated = ~np.isfinite(obsflux) | m | (~m2 if channel == "z" else False)
             obsflux = fluxcal.interpolate_mask(obswave, obsflux, ~np.isfinite(obsflux))
@@ -2409,7 +2541,8 @@ def fluxcal_standard_stars(in_rss, plot=True, GAIA_CACHE_DIR=None):
     return res_std, mean_std, rms_std, rss
 
 
-def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15, reference=None):
+def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15, reference=None,
+                          star_selection="brightest", lim_mag=13.5, background="scimed", off_centre_correction=True):
     """
     Scale the (assumed known) average sensitivity function using XP spectra of stars
     found in the science IFU. Create a calibration table analogue to the one returned
@@ -2451,7 +2584,8 @@ def fluxcal_sci_ifu_stars(in_rss, plot=True, GAIA_CACHE_DIR=None, NSCI_MAX=15, r
     # science fibers with Gaia stars sensitivity curves
     try:
         rss, res_sci = science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, NSCI_MAX=NSCI_MAX, plot=plot,
-                                           reference=reference)
+                                           reference=reference, star_selection=star_selection, lim_mag=lim_mag,
+                                           background=background, off_centre_correction=off_centre_correction)
     except fluxcal.GaiaUnavailable as e:
         # no field-star sensitivities; apply_fluxcal stops if SCI is then needed
         log.warning(f"field-star (SCI) sensitivity not measured: {e}")
