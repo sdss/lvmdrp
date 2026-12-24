@@ -278,7 +278,7 @@ def test_correct_lines_from_neighbors():
     cent[10] += 0.4                      # the whole fiber shifted is not an error
     before = cent.copy()
 
-    flux_c, cent_c, fwhm_c, masked_c, replaced, filled = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+    flux_c, cent_c, fwhm_c, masked_c, replaced, filled, dropped = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
 
     assert [tuple(k) for k in np.argwhere(replaced)] == [(20, 0), (36, 5)]
     assert [tuple(k) for k in np.argwhere(filled)] == [(50, 0)]
@@ -288,6 +288,20 @@ def test_correct_lines_from_neighbors():
     np.testing.assert_array_equal(cent_c[other], before[other])
     np.testing.assert_array_equal(cent, before)
     assert masked_c[60].all() and masked_c[:, 9].all()
+    assert not dropped.any()
+
+
+def test_correct_lines_drops_lone_line():
+    """ a line measured in one fiber and in none of its neighbors is dropped, also next to a dead fiber """
+    waves, flux, cent, fwhm, masked, blocks, _ = _slit_lines()
+    masked[8:30, 7] = True               # the line falls on bad columns in these fibers ...
+    masked[20, 7] = False                # ... with one false detection, 2 pixels off
+    cent[20, 7] += 2.0
+    masked[21, :] = True                 # a dead fiber beside it
+    _, _, _, masked_c, replaced, filled, dropped = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+    assert [tuple(k) for k in np.argwhere(dropped)] == [(20, 7)]
+    assert masked_c[12:26, 7].all() and not masked_c[:8, 7].any() and not masked_c[30:, 7].any()
+    assert not replaced.any() and not filled[12:26, 7].any()
 
 
 def test_correct_lines_wrong_neighbors():
@@ -296,7 +310,7 @@ def test_correct_lines_wrong_neighbors():
     cent[12:20, 6] += 7.0
     cent[16, 6] -= 7.0
     masked[14, 6] = True
-    _, cent_c, _, _, replaced, filled = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
+    _, cent_c, _, _, replaced, filled, _ = rm._correct_lines_from_neighbors(waves, flux, cent, fwhm, masked, blocks)
     assert not replaced[16, 6] and not filled[14, 6]
     assert cent_c[16, 6] == cent[16, 6]
 
@@ -308,7 +322,7 @@ def test_fit_records_rejected_arcs(make_arc, tmp_path):
     for path in (out_wave, out_lsf):
         header = fits.getheader(path)
         assert header["NFRAMES"] == 3 and header["b1 WAVE NREJECT"] == 1 and header["b1 WAVE REJECT"] == "3"
-        assert header["b1 WAVE NREPLACE"] == 0 and "b1 WAVE NFILL" in header
+        assert header["b1 WAVE NREPLACE"] == 0 and "b1 WAVE NFILL" in header and header["b1 WAVE NDROP"] == 0
         assert list(TraceMask.from_file(path).getIndividualFrames()["EXPNUM"]) == [1, 2, 4]
 
 

@@ -452,7 +452,8 @@ def _correct_lines_from_neighbors(ref_lines, flux, cent, fwhm, masked, blocks=No
     the closest fibers of the same fiber block, after removing the offset of the fiber (median over its lines).
     A measured position is replaced if it is off by more than ``nsigma`` times the scatter of that line in all
     fibers, and more than ``min_shift``. A line missing in a fiber (masked) but measured in its neighbors is
-    filled in. The predicted position is used instead of rejecting the line, because without its first or last
+    filled in. A line measured in a fiber but in none of its neighbors is dropped: it is usually a false detection
+    where the line falls on bad pixels (e.g., Ne 6598.95 on the bad columns of r2). The predicted position is used instead of rejecting the line, because without its first or last
     line the solution is extrapolated, with errors several times larger.
 
     The neighbors can be the wrong ones. A predicted position is used only if it does not spoil the fit of the
@@ -478,8 +479,8 @@ def _correct_lines_from_neighbors(ref_lines, flux, cent, fwhm, masked, blocks=No
     -------
     flux, cent, fwhm, masked : numpy.ndarray
         Corrected line measurements, where the lines corrected have the median flux and FWHM of the neighbors
-    replaced, filled : numpy.ndarray[bool]
-        Lines replaced and filled in, shape (nfibers, nlines)
+    replaced, filled, dropped : numpy.ndarray[bool]
+        Lines replaced, filled in and dropped, shape (nfibers, nlines)
     """
     flux, cent, fwhm, masked = flux.copy(), cent.copy(), fwhm.copy(), masked.copy()
     measured = numpy.where(masked, numpy.nan, cent).astype(float)
@@ -493,16 +494,26 @@ def _correct_lines_from_neighbors(ref_lines, flux, cent, fwhm, masked, blocks=No
         poly = polynomial.Polynomial.fit(positions[good], ref_lines[good], deg=poly_disp)
         return numpy.sqrt(numpy.mean((poly(positions[good]) - ref_lines[good]) ** 2))
 
-    predicted = numpy.full(measured.shape, numpy.nan)
+    # closest fibers of each fiber, and the lines it measured alone among those with enough lines
     neighbors = {}
+    dropped = numpy.zeros_like(masked)
+    for i in numpy.flatnonzero(enough):
+        near = numpy.arange(max(0, i - nneighbors), min(nfibers, i + nneighbors + 1))
+        near = near[(near != i) & (blocks[near] == blocks[i])]
+        if near.size >= 4:
+            neighbors[i] = near
+        live = near[enough[near]]
+        if live.size >= 4:
+            alone = numpy.isfinite(measured[i]) & ~numpy.isfinite(measured[live]).any(axis=0)
+            if numpy.isfinite(measured[i]).sum() - alone.sum() > poly_disp + 1:
+                dropped[i] = alone
+    measured[dropped] = numpy.nan
+    masked = masked | dropped
+
+    predicted = numpy.full(measured.shape, numpy.nan)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
-        for i in numpy.flatnonzero(enough):
-            near = numpy.arange(max(0, i - nneighbors), min(nfibers, i + nneighbors + 1))
-            near = near[(near != i) & (blocks[near] == blocks[i])]
-            if near.size < 4:
-                continue
-            neighbors[i] = near
+        for i, near in neighbors.items():
             pos, dist = measured[near], (near - i)[:, None].astype(float)
             a, b = numpy.triu_indices(near.size, 1)
             slope = numpy.nanmedian((pos[a] - pos[b]) / (dist[a] - dist[b]), axis=0)
@@ -531,7 +542,7 @@ def _correct_lines_from_neighbors(ref_lines, flux, cent, fwhm, masked, blocks=No
             flux[i, j], fwhm[i, j] = numpy.nanmedian(flux[near, j]), numpy.nanmedian(fwhm[near, j])
 
     masked = masked & ~filled
-    return flux, cent, fwhm, masked, replaced, filled
+    return flux, cent, fwhm, masked, replaced, filled, dropped
 
 
 def _get_poly_cls(kind, header=None):
@@ -1010,12 +1021,15 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
         fiberids = numpy.asarray(slitmap["fiberid"])
         blocks = numpy.asarray(slitmap["blockid"]) if "blockid" in slitmap.colnames else None
     measured_cent = cent_wave
-    flux, cent_wave, fwhm, masked, replaced, filled = _correct_lines_from_neighbors(
+    flux, cent_wave, fwhm, masked, replaced, filled, dropped = _correct_lines_from_neighbors(
         ref_lines, flux, cent_wave, fwhm, masked, blocks=blocks, poly_disp=fit_kws.get("poly_disp", 6))
-    log.info(f"lines corrected from the neighboring fibers: {replaced.sum()} replaced, {filled.sum()} filled in")
+    log.info(f"lines corrected from the neighboring fibers: {replaced.sum()} replaced, {filled.sum()} filled in, "
+             f"{dropped.sum()} dropped")
     for i, j in numpy.argwhere(replaced):
         log.info(f"fiber {fiberids[i]}, line {ref_lines[j]:.2f} replaced: measured {measured_cent[i, j] - cent_wave[i, j]:+.2f} pixel "
                  "from the position given by its neighbors")
+    for i, j in numpy.argwhere(dropped):
+        log.info(f"fiber {fiberids[i]}, line {ref_lines[j]:.2f} dropped: measured in none of its neighbors")
 
     # combine arcs for QA, masking non-exposed standard fibers
     arc = RSS()
@@ -1032,6 +1046,7 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
         header[f"HIERARCH {camera} WAVE REJECT"] = (",".join(map(str, left_out)), "Arcs left out")
     header[f"HIERARCH {camera} WAVE NREPLACE"] = (int(replaced.sum()), "Lines replaced from neighbor fibers")
     header[f"HIERARCH {camera} WAVE NFILL"] = (int(filled.sum()), "Missing lines filled from neighbor fibers")
+    header[f"HIERARCH {camera} WAVE NDROP"] = (int(dropped.sum()), "Lines dropped, in no neighbor fiber")
 
     wave_trace, fwhm_trace, fwhm_wave = _fit_wavelength_lsf(
         ref_lines, flux, cent_wave, fwhm, masked, pixels=arc._pixels, header=header, qa_path=out_wave,
