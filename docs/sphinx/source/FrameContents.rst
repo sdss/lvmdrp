@@ -103,20 +103,20 @@ What ``SKY`` holds depends on the sky method (``SKYMETH`` in the header; see
    :widths: 22 39 39
 
    * - Fibers
-     - ``skyml-block`` and ``skyml``
+     - ``skyml-block``
      - ``farlines_nearcont`` and ``nearest``
    * - Science (``Sci``)
-     - lvmsky's model of the sky at the science field, rendered with each fiber's
+     - lvmskyml's model of the sky at the science field, rendered with each fiber's
        own line-spread function, so it differs a little from fiber to fiber
      - One sky spectrum, the same in every fiber
    * - Sky (``SkyE``, ``SkyW``)
-     - lvmsky's sky of that telescope, the same for all its fibers
+     - lvmskyml's sky of that telescope, the same for all its fibers
      - The same spectrum as the science fibers
    * - Standard stars (``Spec``), ``fibstatus`` 0
      - The median of the science fibers' sky, taken to the standard's airmass
      - 0: no sky is taken off
    * - ``fibstatus`` 2 (low) and 3 (repaired)
-     - 0: lvmsky takes no sky off them
+     - 0: lvmskyml takes no sky off them
      - As for the other fibers of the telescope
    * - ``fibstatus`` 5
      - NaN (the row has no data)
@@ -129,7 +129,7 @@ so that ``SKY`` is in the units of its own fiber: the sky of the SkyE, SkyW and
 standard-star fibers differs from the science fibers' by the extinction between the
 two airmasses.
 
-``IVAR`` and ``SKY_IVAR`` also depend on the method. With the lvmsky methods the
+``IVAR`` and ``SKY_IVAR`` also depend on the method. With ``skyml-block`` the
 sky has no error estimate: ``SKY_IVAR`` is 0, and ``IVAR`` is the CFrame's
 ``IVAR`` (0 where the sky failed). With ``farlines_nearcont`` and ``nearest``,
 ``SKY_IVAR`` holds the error of the sky spectrum, and ``IVAR`` combines it with the
@@ -142,5 +142,5 @@ The flux calibration takes its own sky off the standard stars to measure the
 sensitivity (the median of the science fibers, scaled to each star's exposure
 time); that sky is not kept in the CFrame. A standard-star fiber's ``FLUX`` in the CFrame is
 therefore star plus sky, per second of the star's own exposure. In the SFrame, the
-lvmsky methods take the science sky off it, which is already in the same units,
+lvmskyml method takes the science sky off it, which is already in the same units,
 since the CFrame divides every fiber by its own exposure time.
