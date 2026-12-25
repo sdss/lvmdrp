@@ -34,7 +34,7 @@ def test_exposed_std_fibers_no_keywords():
 
 
 def test_unlit_std_fibers():
-    """ a named standard fiber far below its science neighbours is found as not lit """
+    """ a named standard fiber far below its science neighbors is found as not lit """
     nfibers, std = 60, (5, 20, 35, 50)
     telescope = np.array(["Sci"] * nfibers, dtype="<U4")
     telescope[list(std)] = "Spec"
@@ -42,7 +42,7 @@ def test_unlit_std_fibers():
                      "telescope": telescope, "fibstatus": np.zeros(nfibers, dtype=int),
                      "orig_ifulabel": [f"P1-{std.index(i) + 1}" if i in std else f"S1-{i + 1}" for i in range(nfibers)]})
     data = np.ones((nfibers, 100), dtype=np.float32)
-    data[20] = 1.08   # lit, a little above its neighbours
+    data[20] = 1.08   # lit, a little above its neighbors
     data[35] = 0.02   # named, but not lit
     data[50] = np.nan  # no data
     fflat = RSS(data=data, error=np.full_like(data, 0.01), mask=~np.isfinite(data), slitmap=slitmap,

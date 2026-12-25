@@ -226,7 +226,7 @@ def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float =
 
     The flat of each such fiber is compared with the median flat of the good science fibers
     within `half_width` slit positions on the same spectrograph. Lit standard fibers are at
-    0.9-1.3 of their neighbours; a fiber named by CALIBFIB that was not lit is near 0.
+    0.9-1.3 of their neighbors; a fiber named by CALIBFIB that was not lit is near 0.
 
     Parameters
     ----------
@@ -235,9 +235,9 @@ def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float =
     select_exposed : numpy.ndarray
         Boolean selection of the standard fibers named as exposed
     threshold : float, optional
-        Lowest ratio to the neighbours counted as lit, by default 0.5
+        Lowest ratio to the neighbors counted as lit, by default 0.5
     half_width : int, optional
-        Half width in slit positions of the neighbourhood, by default 15
+        Half width in slit positions of the neighborhood, by default 15
     expnum : int, optional
         Exposure number, for the log only
 
@@ -261,7 +261,7 @@ def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float =
         if not ratio >= threshold:
             unlit[i] = True
             log.warning(f"  for {expnum = } standard fiber {slitmap['orig_ifulabel'][i]} was named as exposed but is at "
-                        f"{ratio:.3f} of its science neighbours: not lit, interpolated from its slit neighbours")
+                        f"{ratio:.3f} of its science neighbors: not lit, interpolated from its slit neighbors")
     return unlit
 
 
@@ -370,10 +370,10 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     # mask invalid pixels
     mflat._mask |= np.isnan(mflat._data) | (mflat._data <= 0) | np.isinf(mflat._data)
     mflat._mask |= np.isnan(mflat._error) | (mflat._error <= 0) | np.isinf(mflat._error)
-    # record which standard fibers were measured and which are interpolated from their slit neighbours
+    # record which standard fibers were measured and which are interpolated from their slit neighbors
     std_interpolated = select_allstd & mflat._mask.all(axis=1)
     mflat.setHdrValue("STDFMEAS", int((select_allstd & ~std_interpolated).sum()), "standard fibers with a measured flat")
-    mflat.setHdrValue("STDFINTP", int(std_interpolated.sum()), "standard fibers interpolated from slit neighbours")
+    mflat.setHdrValue("STDFINTP", int(std_interpolated.sum()), "standard fibers interpolated from slit neighbors")
     log.info(f"standard fibers: {(select_allstd & ~std_interpolated).sum()} measured, {std_interpolated.sum()} interpolated "
              f"({', '.join(fibermap[std_interpolated]['orig_ifulabel'])})")
     log.info(f"interpolating {mflat._mask.sum()} masked pixels ({mflat._mask.all(axis=1).sum()} fibers)")

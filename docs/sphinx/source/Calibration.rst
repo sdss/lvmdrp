@@ -293,9 +293,9 @@ fiber at the time of the calibration sequence.
    (header keyword ``CALIBFIB``). The flat of each standard fiber is taken from
    the exposure in which it was lit; in the other exposures it is left out.
    A standard fiber named by ``CALIBFIB`` that received no light (below half of
-   its science neighbours) is left out as well.
+   its science neighbors) is left out as well.
 6. Dead or low-S/N fibers, and standard fibers without a lit exposure, are
-   interpolated from their neighbours on the slit. The header keywords
+   interpolated from their neighbors on the slit. The header keywords
    ``STDFMEAS`` and ``STDFINTP`` give the number of standard fibers measured and
    interpolated.
 7. Normalisation is anchored to a reference wavelength (e.g., the [O I]
