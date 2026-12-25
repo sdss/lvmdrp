@@ -1429,13 +1429,11 @@ def combine_skies(in_rss: str, out_rss) -> RSS:
 #   'skyml-block' is the default; an exposure it cannot handle falls back to 'farlines_nearcont'
 #   'farlines_nearcont', 'nearest' -- one sky per telescope from its mean spectrum
 #                                    (``create_skysub_spectrum``)
-#   'skyml'                        -- lvmsky's machine-learning sky subtraction, a sky
+#   'skyml-block'                  -- lvmskyml's machine-learning sky subtraction, a sky
 #                                    for every fiber (core/xsky.py); the R and Z
-#                                    line-spread function is fitted on each Science fiber
-#   'skyml-block'                  -- the same, with the line-spread function fitted on
-#                                    the sky fibers, per spectrograph
-SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml', 'skyml-block')
-SKYML_METHODS = ('skyml', 'skyml-block')
+#                                    line-spread function is fitted on the sky fibers,
+#                                    per spectrograph
+SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml-block')
 DEFAULT_SKY_METHOD = 'skyml-block'
 FALLBACK_SKY_METHOD = 'farlines_nearcont'
 # subdirectory of the ancillary directory for the CFrame copy with every row at the Science airmass
@@ -1456,22 +1454,22 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     skymethod : str, optional
         one of ``SKY_METHODS``, by default "skyml-block"
     sky_model_version : str, optional
-        for 'skyml' and 'skyml-block': the sky-data directory ``sky_models/<version>`` in the
-        calibration directory, holding the model and lvmsky's data bundle
+        for 'skyml-block': the sky-data directory ``sky_models/<version>`` in the
+        calibration directory, holding the models and lvmskyml's data
     sky_data_dir : str, optional
-        for 'skyml' and 'skyml-block': an explicit sky-data directory, overriding
+        for 'skyml-block': an explicit sky-data directory, overriding
         ``sky_model_version``
     sky_jobs : int, optional
-        for 'skyml' and 'skyml-block': number of processes for lvmsky's fits, by default 4
+        for 'skyml-block': number of processes for lvmskyml's fits, by default 4
 
-    'skyml' and 'skyml-block' write lvmsky's own product (``lvmSFrame-skyml-<expnum>.fits``
-    or ``lvmSFrame-skyml-block-<expnum>.fits``) beside the ancillary sky table and take
-    the sky of every fiber from it.  If lvmsky cannot run (no model or data, no PyTorch,
-    an error in lvmsky), the exposure falls back to "farlines_nearcont"; so does a model
-    whose checksum differs from the one in its directory's ``MANIFEST.yaml``.  The SFrame
-    header records the method requested (SKYMREQ), the method used (SKYMETH) and the
-    reason for a fallback (SKYFALLB), and for the lvmsky methods the lvmsky commit
-    (LVMSKYCO), the sky-data directory (SKYMVER) and the model's checksum (SKYMSHA).
+    'skyml-block' writes lvmskyml's own product (``lvmSFrame-skyml-block-<expnum>.fits``)
+    beside the ancillary sky table and takes the sky of every fiber from it.  If lvmskyml
+    cannot run (not installed, no model or data, an error in lvmskyml), the exposure falls
+    back to "farlines_nearcont"; so does a model whose checksum differs from the one in its
+    directory's ``MANIFEST.yaml``.  The SFrame header records the method requested
+    (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB), and for
+    'skyml-block' the lvmskyml commit (LVMSKYCO), the sky-data directory (SKYMVER) and the
+    model's checksum (SKYMSHA).
     """
     if skymethod not in SKY_METHODS:
         raise ValueError(f"unknown sky method {skymethod!r}; choose from {SKY_METHODS}")
@@ -1489,7 +1487,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     # The flux calibration corrects each row at the airmass of its own telescope. The sky
     # taken off a row must be in that row's units, and the sky methods derive the sky of
     # the Science fibers from the SkyE and SkyW rows; so the sky is computed with every
-    # row at the Science airmass (as lvmsky and its model expect), then taken back to
+    # row at the Science airmass (as lvmskyml and its model expect), then taken back to
     # each row's own airmass. Frames made before that convention need no conversion.
     to_sci = extinction.science_airmass_factors(cframe._header, cframe._slitmap, cframe._wave, lsf=cframe._lsf)
     sky_input = in_cframe
@@ -1507,34 +1505,35 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         data = data * to_sci
         error = error * to_sci
     method_used, fallback, cards, skyml = skymethod, None, {}, None
-    if skymethod in SKYML_METHODS:
+    if skymethod == 'skyml-block':
         from lvmdrp.core import xsky
         try:
             sky_dir = xsky.sky_data_dir(sky_model_version, sky_data_dir)
             model_sha = xsky.model_sha256(sky_dir)
             product = os.path.join(os.path.dirname(skytable),
-                                   xsky.PRODUCT_NAMES[skymethod].format(expnum=expnum))
-            product = xsky.run_skyml(sky_input, product, sky_dir, jobs=sky_jobs, method=skymethod)
+                                   xsky.PRODUCT_NAME.format(expnum=expnum))
+            product = xsky.run_skyml(sky_input, product, sky_dir, jobs=sky_jobs)
             skyml = xsky.read_skyml(product)
             if skyml['sky'].shape != data.shape:
-                raise xsky.XSkyError(f"lvmsky sky has shape {skyml['sky'].shape}, CFrame {data.shape}")
+                raise xsky.XSkyError(f"lvmskyml sky has shape {skyml['sky'].shape}, CFrame {data.shape}")
+            xsky.to_science_airmass(skyml, data, cframe._header, cframe._slitmap, cframe._wave)
             quality = xsky.read_fit_quality(product)
             cards = {
-                'LVMSKYCO': (xsky.lvmsky_source().get('commit', '')[:8], 'lvmsky commit used'),
+                'LVMSKYCO': (xsky.lvmskyml_source()['commit'][:8], 'lvmskyml commit used'),
                 'SKYMVER': (sky_dir.name, 'sky-data directory used'),
                 'SKYMSHA': (model_sha, 'SHA-256 of the sky model (model.pt)'),
-                'SKYMLFIL': (os.path.basename(product), 'lvmsky product (ancillary)'),
+                'SKYMLFIL': (os.path.basename(product), 'lvmskyml product (ancillary)'),
             }
             for tel, key in (('Sci', 'SKYCHI2S'), ('SkyE', 'SKYCHI2E'), ('SkyW', 'SKYCHI2W')):
                 if tel in quality:
-                    cards[key] = (round(quality[tel], 3), f'reduced chi2 of lvmsky median-sky fit, {tel}')
+                    cards[key] = (round(quality[tel], 3), f'reduced chi2 of lvmskyml median-sky fit, {tel}')
         except Exception as e:
             log.exception(f"sky method {skymethod} failed for {in_cframe}")
             fallback, skyml = f"{type(e).__name__}: {e}", None
             method_used = FALLBACK_SKY_METHOD
 
     if skyml is not None:
-        # lvmsky's sky for every fiber (zero where it subtracts none: standard-star and
+        # lvmskyml's sky for every fiber (zero where it subtracts none: standard-star and
         # flagged fibers); it sets IVAR to zero and MASK where a channel's sky failed.
         # Its sky has no error (the model uncertainty is not calibrated).
         skyml['sky'] = _standard_star_sky(skyml['sky'], cframe._slitmap)
@@ -1542,10 +1541,10 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         cards['SKYNOSKY'] = (int(nosky.sum()), 'fibers without sky (all flagged in SLITMAP)')
         try:
             size = xsky.slim_product(product)
-            log.info(f"lvmsky product {os.path.basename(product)} kept without the repeated extensions: "
+            log.info(f"lvmskyml product {os.path.basename(product)} kept without the repeated extensions: "
                      f"{size / 1e6:.1f} MB")
         except Exception as e:
-            log.warning(f"could not slim the lvmsky product {product}: {e}")
+            log.warning(f"could not slim the lvmskyml product {product}: {e}")
         skysub_data = data - skyml['sky']
         skysub_error = np.divide(1, skyml['ivar'], where=skyml['ivar'] != 0,
                                  out=np.zeros_like(skyml['ivar']))
@@ -1598,7 +1597,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
     cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
     if fallback:
-        # a header value holds printable ASCII only (lvmsky's messages carry colour codes)
+        # a header value holds printable ASCII only (lvmskyml's messages carry colour codes)
         reason = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', fallback)
         reason = ''.join(c if ' ' <= c <= '~' else ' ' for c in reason)
         reason = ' '.join(reason.split())
@@ -1634,8 +1633,9 @@ def science_airmass_copy(in_cframe, factor, out_cframe):
     """ Writes a copy of a CFrame with every row at the Science airmass
 
     Multiplies the FLUX rows by ``factor`` and the IVAR rows by ``factor**-2`` (see
-    :func:`lvmdrp.core.extinction.science_airmass_factors`); everything else is copied
-    unchanged. lvmsky and the sky tables of the other methods read this copy.
+    :func:`lvmdrp.core.extinction.science_airmass_factors`) and removes the ``EXTAMCON``
+    card, which says the rows are at their own airmass; everything else is copied unchanged.
+    lvmskyml and the sky tables of the other methods read this copy.
 
     Parameters
     ----------
@@ -1651,13 +1651,14 @@ def science_airmass_copy(in_cframe, factor, out_cframe):
         for name, power in (('FLUX', 1), ('IVAR', -2)):
             values = hdus[name].data
             hdus[name].data = (values * factor**power).astype(values.dtype)
+        hdus[0].header.remove(extinction.CONVENTION_KEY, ignore_missing=True)
         hdus.writeto(out_cframe, overwrite=True)
 
 
 def _standard_star_sky(sky, slitmap):
     """ Gives the acquired standard-star fibers the science field's model sky
 
-    lvmsky models only the Sci, SkyE and SkyW fields and leaves the standard-star fibers
+    lvmskyml models only the Sci, SkyE and SkyW fields and leaves the standard-star fibers
     (telescope Spec) with no sky. The acquired ones (fibstatus 0) get the median sky of the
     good Science fibers; the others (never acquired, flagged) are left as they are. No
     exposure-time factor is needed: the flux calibration divides each row by its own
@@ -1666,7 +1667,7 @@ def _standard_star_sky(sky, slitmap):
     Parameters
     ----------
     sky : np.ndarray
-        lvmsky's sky, one row per fiber
+        lvmskyml's sky, one row per fiber
     slitmap : astropy.table.Table
         the slit map, with ``telescope`` and (if present) ``fibstatus``
 

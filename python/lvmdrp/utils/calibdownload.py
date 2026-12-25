@@ -34,7 +34,7 @@ STELLAR_MODELS = (
     'any_Gaia_stars_5-9_ftype_v4',
 )
 
-# the sky-model versions used by the lvmsky sky subtraction: <calib dir>/sky_models/<version>/, each with a
+# the sky-model versions used by the lvmskyml sky subtraction: <calib dir>/sky_models/<version>/, each with a
 # checksum list of its files (as written by `sha256sum`), which tells get-calibs what to download and check
 SKY_MODELS = 'sky_models'
 SKY_CHECKSUMS = 'SHA256SUMS'

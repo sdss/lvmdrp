@@ -1,28 +1,27 @@
 # encoding: utf-8
 #
-"""Run lvmsky's machine-learning sky subtraction (SkyML) for lvmdrp.
+"""Run lvmskyml's machine-learning sky subtraction (SkyML) for lvmdrp.
 
-The lvmsky code is kept as an unmodified copy in ``lvmdrp/external/lvmsky``
-(see ``lvmdrp.external.sync_lvmsky``); this module is the only part of lvmdrp
-that imports it.  It runs lvmsky's own sky subtraction on an lvmCFrame and
-reads back what ``functions/skyMethod.py`` needs to write the SFrame.
+lvmskyml (https://github.com/sdss/lvmskyml) is an installed dependency, fixed to one
+commit in ``setup.cfg``; this module is the only part of lvmdrp that uses it.  It runs
+lvmskyml's own sky subtraction on an lvmCFrame and reads back what
+``functions/skyMethod.py`` needs to write the SFrame.
 
-The lvmsky data bundle and the trained model are in a sky-data directory, by
-default ``<calibration directory>/sky_models/<version>/``, holding ``model.pt``
-and the bundle in ``data/``.  lvmsky finds the bundle through
-``LVMSKY_DATA_ROOT`` and keeps its solar-activity table (downloaded from GFZ,
-refreshed weekly) in ``LVMSKY_SOLAR_ACTIVITY_DIR``, by default
-``~/.cache/lvmsky/solar_activity``.
+The trained models, lvmskyml's data tables and the atmospheric context of the training
+exposures are in a sky-data directory, by default ``<calibration
+directory>/sky_models/<version>/``.  What lvmskyml downloads or computes for new
+exposures goes to its caches: the Gaia cache of lvmdrp (``LVM_GAIA_CACHE_DIR``) and
+``LVMSKY_CACHE_DIR``, by default ``skyml_cache`` beside the default Gaia cache.
 
-lvmsky runs as its own command (``python -m skysub.sky_subtraction``, or
-``python -m skysub.sky_subtraction_block`` for the method that fits the line-spread
-function on the sky fibers) in a child process, as lvmsky's command line does it: its fiber-fit workers need
-one native (BLAS/OpenMP) thread each, which can only be set before numpy is
-imported, and numpy is already loaded in the DRP.
+lvmskyml runs as its own command (``python -m lvmskyml single``) in a child process: its
+fiber-fit workers need one native (BLAS/OpenMP) thread each, which can only be set
+before numpy is imported, and numpy is already loaded in the DRP.
 """
 
 import hashlib
+import importlib.metadata
 import importlib.util
+import json
 import os
 import pathlib
 import subprocess
@@ -33,34 +32,37 @@ import yaml
 from astropy.io import fits
 
 from lvmdrp import log
+from lvmdrp.core import extinction
 from lvmdrp.core.constants import get_masters_dir
 
 
-LVMSKY_DIR = pathlib.Path(__file__).resolve().parent.parent / "external" / "lvmsky"
-DATA_ROOT_ENV = "LVMSKY_DATA_ROOT"
-SOLAR_ENV = "LVMSKY_SOLAR_ACTIVITY_DIR"
-DEFAULT_SOLAR_DIR = pathlib.Path.home() / ".cache" / "lvmsky" / "solar_activity"
-
-# lvmsky's sky-subtraction programs, by lvmdrp sky method, and the names of their products
-LVMSKY_MODULES = {"skyml": "skysub.sky_subtraction", "skyml-block": "skysub.sky_subtraction_block"}
-PRODUCT_NAMES = {"skyml": "lvmSFrame-skyml-{expnum:08d}.fits",
-                 "skyml-block": "lvmSFrame-skyml-block-{expnum:08d}.fits"}
+# name of lvmskyml's product (it requires this prefix)
+PRODUCT_NAME = "lvmSFrame-skyml-block-{expnum:08d}.fits"
+# largest relative difference allowed between the sky-telescope rows lvmskyml used and the
+# ones expected from its airmass convention (they agree to float32 rounding)
+AIRMASS_TOLERANCE = 1e-3
 
 
 class XSkyError(Exception):
-    """The lvmsky sky subtraction cannot run for this exposure (the caller falls back)."""
+    """The lvmskyml sky subtraction cannot run for this exposure (the caller falls back)."""
 
 
-def lvmsky_source():
-    """Return the provenance of the lvmsky copy, from its SOURCE file, as a dict."""
-    info = {}
-    source = LVMSKY_DIR / "SOURCE"
-    if source.exists():
-        for line in source.read_text().splitlines():
-            key, sep, value = line.partition(":")
-            if sep and key.strip() in ("repository", "ref", "commit", "commit date"):
-                info[key.strip()] = value.strip()
-    return info
+def lvmskyml_source():
+    """Return the version and commit of the installed lvmskyml, as a dict.
+
+    The commit is empty when it cannot be known.  It comes from pip's record of an
+    installation from git, or from the git checkout of a development installation.
+    """
+    try:
+        dist = importlib.metadata.distribution("lvmskyml")
+    except importlib.metadata.PackageNotFoundError:
+        return {"version": "", "commit": ""}
+    direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
+    commit = direct_url.get("vcs_info", {}).get("commit_id", "")
+    if not commit:
+        from lvmskyml.provenance import git_revision
+        commit = (git_revision() or {}).get("commit", "")
+    return {"version": dist.version, "commit": commit}
 
 
 def sky_data_dir(version=None, path=None):
@@ -108,80 +110,107 @@ def model_sha256(data_dir):
     return sha
 
 
-THREAD_ENV = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "BLIS_NUM_THREADS",
-              "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS")
+def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
+    """Run lvmskyml's sky subtraction on ``in_cframe``, writing its product to ``out_product``.
 
-
-def _environment(data_root):
-    """Return the environment of the lvmsky process: data bundle, solar-activity cache,
-    the lvmsky copy on the path and one native thread per worker."""
-    env = dict(os.environ)
-    current = env.get(DATA_ROOT_ENV)
-    if current and pathlib.Path(current).resolve() != data_root.resolve():
-        log.warning(f"{DATA_ROOT_ENV}={current} replaced by the sky-data directory's {data_root}")
-    env[DATA_ROOT_ENV] = str(data_root)
-    env.setdefault(SOLAR_ENV, str(DEFAULT_SOLAR_DIR))
-    pathlib.Path(env[SOLAR_ENV]).mkdir(parents=True, exist_ok=True)
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(LVMSKY_DIR), env.get("PYTHONPATH")) if p)
-    env.update({name: "1" for name in THREAD_ENV})
-    env.setdefault("MPLBACKEND", "Agg")
-    env["NO_COLOR"] = "1"  # plain text in lvmsky's messages and tracebacks
-    return env
-
-
-def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None, method="skyml"):
-    """Run lvmsky's sky subtraction on ``in_cframe``, writing its product to ``out_product``.
-
-    ``method`` is "skyml" (lvmsky's ``sky_subtraction``: the R and Z line-spread function
-    fitted on every Science fiber) or "skyml-block" (``sky_subtraction_block``: fitted on
-    the sky fibers, per spectrograph); the product name must be ``PRODUCT_NAMES[method]``.
-    An existing ``out_product`` is replaced.  Raises XSkyError when the sky-data
-    directory or PyTorch is missing, or when lvmsky fails.
+    The product must be named ``PRODUCT_NAME``; an existing one is replaced.  Raises
+    XSkyError when lvmskyml or the sky-data directory is missing, or when lvmskyml fails.
     """
-    if method not in LVMSKY_MODULES:
-        raise ValueError(f"unknown lvmsky method {method!r}; choose from {tuple(LVMSKY_MODULES)}")
     data_dir = pathlib.Path(data_dir)
-    data_root, model = data_dir / "data", data_dir / "model.pt"
-    if not (data_root / "bundle_manifest.json").is_file():
-        raise XSkyError(f"no lvmsky data bundle in {data_root}")
-    if not model.is_file():
-        raise XSkyError(f"no sky model {model}")
-    if importlib.util.find_spec("torch") is None:
-        raise XSkyError("PyTorch is not installed")
+    if not (data_dir / "data" / "bundle_manifest.json").is_file():
+        raise XSkyError(f"no lvmskyml data bundle in {data_dir / 'data'}")
+    if not (data_dir / "model.pt").is_file():
+        raise XSkyError(f"no sky model {data_dir / 'model.pt'}")
+    if importlib.util.find_spec("lvmskyml") is None:
+        raise XSkyError("lvmskyml is not installed")
 
     out_product = pathlib.Path(out_product).resolve()
     out_product.parent.mkdir(parents=True, exist_ok=True)
-    out_product.unlink(missing_ok=True)  # lvmsky never overwrites
-    command = [sys.executable, "-m", LVMSKY_MODULES[method], str(pathlib.Path(in_cframe).resolve()),
-               "--ensemble", str(model.resolve()), "--output", str(out_product), "--jobs", str(jobs)]
+    out_product.unlink(missing_ok=True)  # so that a failed run cannot leave an old product
+    # --sky-model takes the models, the tables and the context from this directory only
+    command = [sys.executable, "-m", "lvmskyml", "--sky-model", str(data_dir.resolve()),
+               "single", str(pathlib.Path(in_cframe).resolve()),
+               "--output", str(out_product), "--nproc", str(jobs)]
     if gaia_dir:
         command += ["--gaia-dir", str(gaia_dir)]
-    log.info(f"running lvmsky {lvmsky_source().get('commit', '?')[:8]} {LVMSKY_MODULES[method]} "
+    env = dict(os.environ)
+    env.setdefault("MPLBACKEND", "Agg")
+    env["NO_COLOR"] = "1"  # plain text in lvmskyml's messages and tracebacks
+    source = lvmskyml_source()
+    log.info(f"running lvmskyml {source['version']} ({source['commit'][:8] or 'unknown commit'}) "
              f"with {data_dir} on {jobs} processes")
-    result = subprocess.run(command, env=_environment(data_root), cwd=out_product.parent,
+    result = subprocess.run(command, env=env, cwd=out_product.parent,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     for line in result.stdout.splitlines():
-        log.debug(f"lvmsky: {line}")
+        log.debug(f"lvmskyml: {line}")
     if result.returncode != 0 or not out_product.is_file():
         last = [line for line in result.stdout.splitlines() if line.strip()][-5:]
-        raise XSkyError(f"lvmsky failed (exit {result.returncode}): " + " | ".join(last))
+        raise XSkyError(f"lvmskyml failed (exit {result.returncode}): " + " | ".join(last))
     return out_product
 
 
 def read_skyml(product):
-    """Return the sky-subtracted flux, sky, IVAR and MASK of an lvmsky product."""
+    """Return the sky-subtracted flux, sky, IVAR and MASK of an lvmskyml product, and the
+    airmass convention of its sky-telescope rows (``skyext``: "own" or "drp")."""
     with fits.open(product) as hdul:
-        return {name.lower(): np.array(hdul[name].data) for name in ("FLUX", "SKY", "IVAR", "MASK")}
+        skyml = {name.lower(): np.array(hdul[name].data) for name in ("FLUX", "SKY", "IVAR", "MASK")}
+        skyml["skyext"] = str(hdul[0].header.get("SKYEXT", "DRP")).strip().lower()
+    return skyml
 
 
-# the extensions of lvmsky's product that repeat the CFrame or the SFrame; the copy kept in
-# ancillary/ leaves them out (about 415 of 430 MB) and keeps what is lvmsky's own: the fit details
+def to_science_airmass(skyml, flux, header, slitmap, wave):
+    """Take lvmskyml's sky and IVAR to the units of the frame it was given.
+
+    lvmskyml is given a frame with every row at the Science airmass.  For a model trained
+    on sky-telescope rows corrected at their own airmass (``skyext`` "own"), it multiplies
+    the SkyE and SkyW rows by ``10**(0.4 k (X_own - X_sci))`` before it uses them, and its
+    SKY and IVAR are in those units; this takes them back.  The telluric correction is not
+    changed by lvmskyml.
+
+    That lvmskyml did use this factor is checked on its product, whose FLUX + SKY is the
+    frame as it used it, so that a change of its convention cannot go unnoticed.
+
+    Args:
+        skyml: the product, as read by :func:`read_skyml`; its sky and ivar are changed.
+        flux: the flux of the frame lvmskyml was given.
+        header: the header of that frame.
+        slitmap: the slit map.
+        wave: the wavelengths in Angstroms.
+
+    Raises:
+        XSkyError: the sky-telescope rows are not in the expected units.
+    """
+    if skyml["skyext"] not in ("own", "drp"):
+        raise XSkyError(f"unknown airmass convention SKYEXT={skyml['skyext']!r} in the lvmskyml product")
+    factor = np.ones(np.shape(skyml["sky"]))
+    if skyml["skyext"] == "own":
+        secz = extinction.row_airmasses(header, slitmap, standards={})
+        k = extinction.extinction_curve(wave)
+        factor = 10 ** (0.4 * k[None, :] * (secz[:, None] - float(header["SCIAM"])))
+
+    telescope = np.char.strip(np.asarray(slitmap["telescope"]).astype(str))
+    used, expected = skyml["flux"] + skyml["sky"], flux * factor
+    for tel in ("SkyE", "SkyW"):
+        rows = telescope == tel
+        good = rows[:, None] & np.isfinite(used) & np.isfinite(expected) & (expected > 0)
+        if not good.any():
+            continue
+        difference = np.median(np.abs(used[good] / expected[good] - 1))
+        if difference > AIRMASS_TOLERANCE:
+            raise XSkyError(f"the {tel} rows lvmskyml used differ by {difference:.1%} from the airmass "
+                            f"convention expected (SKYEXT={skyml['skyext'].upper()})")
+    skyml["sky"] = skyml["sky"] / factor
+    skyml["ivar"] = skyml["ivar"] * factor**2
+
+
+# the extensions of lvmskyml's product that repeat the CFrame or the SFrame; the copy kept in
+# ancillary/ leaves them out (about 415 of 430 MB) and keeps what is lvmskyml's own: the fit details
 REPEATED_EXTENSIONS = ("FLUX", "IVAR", "MASK", "WAVE", "LSF", "SKY", "FLUXCAL_STD", "FLUXCAL_SCI",
                        "FLUXCAL_MOD", "SLITMAP")
 
 
 def read_fit_quality(product):
-    """Return the reduced chi2 of lvmsky's median-sky fit for each telescope ({} if not recorded).
+    """Return the reduced chi2 of lvmskyml's median-sky fit for each telescope ({} if not recorded).
 
     Taken from the MED_QA table of the product: {telescope: reduced chi2}, for the fits whose
     status is 'Solved'.
@@ -195,7 +224,7 @@ def read_fit_quality(product):
 
 
 def slim_product(product):
-    """Rewrite lvmsky's product without the extensions that repeat the CFrame or SFrame.
+    """Rewrite lvmskyml's product without the extensions that repeat the CFrame or SFrame.
 
     Returns:
         The size of the new file in bytes.
