@@ -53,8 +53,8 @@ reduction_steps:
     # sky subtraction: skyml-block (default; lvmskyml's machine-learning sky, line-spread function
     # fitted on the sky fibers), farlines_nearcont or nearest (one sky per telescope from its mean
     # spectrum). skyml-block needs a sky-data directory (sky_models/<sky_model_version> in the
-    # calibration directory, or sky_data_dir); an exposure it cannot handle falls back to
-    # farlines_nearcont.
+    # calibration directory, or sky_data_dir); an exposure it cannot handle fails, and
+    # gets no SFrame.
     # drp run --sky-method overrides skymethod
     skymethod: skyml-block
     sky_model_version: drp1.4.0-alpha-v1

@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -44,7 +45,7 @@ AIRMASS_TOLERANCE = 1e-3
 
 
 class XSkyError(Exception):
-    """The lvmskyml sky subtraction cannot run for this exposure (the caller falls back)."""
+    """The lvmskyml sky subtraction cannot run for this exposure."""
 
 
 def lvmskyml_source():
@@ -110,6 +111,29 @@ def model_sha256(data_dir):
     return sha
 
 
+def failure_reason(output):
+    """Return why an lvmskyml run failed, from what it printed, on one line.
+
+    lvmskyml prints ordinary messages after its traceback, so the last lines need not hold the
+    error.  This takes the last traceback, with those it was raised from: the first error is the
+    cause and comes first, then the error lvmskyml made of it.  Without a traceback it is the
+    last five lines.
+    """
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", output)
+    chain = []
+    for part in re.split(r"^Traceback \(most recent call last\):$", text, flags=re.M)[:0:-1]:
+        if chain and not re.search(r"^(The above exception was the direct cause|During handling of the above)",
+                                   part, flags=re.M):
+            break  # an earlier error, that lvmskyml dealt with
+        error = re.search(r"^[A-Za-z_][\w.]*(?::.*)?$", part, flags=re.M)
+        if error:
+            chain.append(error.group().strip())
+    if not chain:
+        return " | ".join([line.strip() for line in text.splitlines() if line.strip()][-5:])
+    cause, last = chain[-1], chain[0]
+    return cause if cause == last else f"{cause} [then {last}]"
+
+
 def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
     """Run lvmskyml's sky subtraction on ``in_cframe``, writing its product to ``out_product``.
 
@@ -144,8 +168,7 @@ def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
     for line in result.stdout.splitlines():
         log.debug(f"lvmskyml: {line}")
     if result.returncode != 0 or not out_product.is_file():
-        last = [line for line in result.stdout.splitlines() if line.strip()][-5:]
-        raise XSkyError(f"lvmskyml failed (exit {result.returncode}): " + " | ".join(last))
+        raise XSkyError(f"lvmskyml failed (exit {result.returncode}): {failure_reason(result.stdout)}")
     return out_product
 
 

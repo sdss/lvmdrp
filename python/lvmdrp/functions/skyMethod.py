@@ -1426,7 +1426,7 @@ def combine_skies(in_rss: str, out_rss) -> RSS:
 
 # Sky-subtraction methods selectable with ``skymethod`` (``drp run --sky-method``
 # or ``reduction_steps.science_reduction.skymethod`` in lvmdrp.yaml):
-#   'skyml-block' is the default; an exposure it cannot handle falls back to 'farlines_nearcont'
+#   'skyml-block' is the default; an exposure it cannot handle fails, no other method takes its place
 #   'farlines_nearcont', 'nearest' -- one sky per telescope from its mean spectrum
 #                                    (``create_skysub_spectrum``)
 #   'skyml-block'                  -- lvmskyml's machine-learning sky subtraction, a sky
@@ -1435,9 +1435,17 @@ def combine_skies(in_rss: str, out_rss) -> RSS:
 #                                    per spectrograph
 SKY_METHODS = ('farlines_nearcont', 'nearest', 'skyml-block')
 DEFAULT_SKY_METHOD = 'skyml-block'
-FALLBACK_SKY_METHOD = 'farlines_nearcont'
 # subdirectory of the ancillary directory for the CFrame copy with every row at the Science airmass
 SCIENCE_AIRMASS_DIR = 'sciam'
+
+
+def _remove_science_airmass_copy(copy):
+    """Remove a CFrame copy made by ``science_airmass_copy``, and its directory when it is empty."""
+    os.remove(copy)
+    try:
+        os.rmdir(os.path.dirname(copy))
+    except OSError:
+        pass  # not empty: another exposure's copy is being made there
 
 
 def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_METHOD,
@@ -1464,10 +1472,11 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
 
     'skyml-block' writes lvmskyml's own product (``lvmSFrame-skyml-block-<expnum>.fits``)
     beside the ancillary sky table and takes the sky of every fiber from it.  If lvmskyml
-    cannot run (not installed, no model or data, an error in lvmskyml), the exposure falls
-    back to "farlines_nearcont"; so does a model whose checksum differs from the one in its
-    directory's ``MANIFEST.yaml``.  The SFrame header records the method requested
-    (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB), and for
+    cannot run (not installed, no model or data, a model whose checksum differs from the one
+    in its directory's ``MANIFEST.yaml``, an error in lvmskyml), ``xsky.XSkyError`` or the
+    error itself is raised and no SFrame is written: no other method takes its place, so that
+    all SFrames of a reduction have the same kind of sky.  The SFrame header records the
+    method requested (SKYMREQ) and the method used (SKYMETH, always the same), and for
     'skyml-block' the lvmskyml commit (LVMSKYCO), the sky-data directory (SKYMVER) and the
     model's checksum (SKYMSHA), and lvmskyml's quality cards (``xsky.QUALITY_CARDS``).
     """
@@ -1504,7 +1513,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     if to_sci is not None:
         data = data * to_sci
         error = error * to_sci
-    method_used, fallback, cards, skyml = skymethod, None, {}, None
+    cards, skyml = {}, None
     if skymethod == 'skyml-block':
         from lvmdrp.core import xsky
         try:
@@ -1529,9 +1538,10 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
                     cards[key] = (round(quality[tel], 3), f'reduced chi2 of lvmskyml median-sky fit, {tel}')
             cards.update(xsky.read_quality_cards(product))
         except Exception as e:
-            log.exception(f"sky method {skymethod} failed for {in_cframe}")
-            fallback, skyml = f"{type(e).__name__}: {e}", None
-            method_used = FALLBACK_SKY_METHOD
+            log.error(f"sky method {skymethod} failed for {in_cframe}, no SFrame is written: {e}")
+            if to_sci is not None:
+                _remove_science_airmass_copy(sky_input)
+            raise
 
     if skyml is not None:
         # lvmskyml's sky for every fiber (zero where it subtracts none: standard-star and
@@ -1555,9 +1565,9 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         mask = cframe._mask.astype(bool) | (skyml['mask'] != 0)
     else:
         # create spectrum for sky subtraction
-        scisky, scisky_error = create_skysub_spectrum(sky_hdu, tel='sci', method=method_used)
-        skyesky, skyesky_error = create_skysub_spectrum(sky_hdu, tel="skye", method=method_used)
-        skywsky, skywsky_error = create_skysub_spectrum(sky_hdu, tel="skyw", method=method_used)
+        scisky, scisky_error = create_skysub_spectrum(sky_hdu, tel='sci', method=skymethod)
+        skyesky, skyesky_error = create_skysub_spectrum(sky_hdu, tel="skye", method=skymethod)
+        skywsky, skywsky_error = create_skysub_spectrum(sky_hdu, tel="skyw", method=skymethod)
 
         # select correct fibers
         slitmap = Table(cframe._slitmap)
@@ -1589,20 +1599,10 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         # back to the airmass of each row's own telescope
         skysub_data, skysub_error = skysub_data / to_sci, skysub_error / to_sci
         skydata, sky_error = skydata / to_sci, sky_error / to_sci
-        os.remove(sky_input)
-        try:
-            os.rmdir(os.path.dirname(sky_input))
-        except OSError:
-            pass  # not empty: another exposure's copy is being made there
+        _remove_science_airmass_copy(sky_input)
 
     cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
-    cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
-    if fallback:
-        # a header value holds printable ASCII only (lvmskyml's messages carry colour codes)
-        reason = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', fallback)
-        reason = ''.join(c if ' ' <= c <= '~' else ' ' for c in reason)
-        reason = ' '.join(reason.split())
-        cframe._header['SKYFALLB'] = (reason[:68], 'reason the requested sky method fell back')
+    cframe._header['SKYMETH'] = (skymethod, 'sky-subtraction method used')
     for key, value in cards.items():
         cframe._header[key] = value
 
