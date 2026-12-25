@@ -396,10 +396,12 @@ def test_read_fit_quality(tmp_path):
 
 def test_read_quality_cards(tmp_path):
     path = tmp_path / 'p.fits'
-    header = fits.Header({'SKYMLREL': 67108864, 'GAIAFB': False, 'BUBBLE': 1, 'SKYEXT': 'OWN'})
+    header = fits.Header({'SKYMLREL': 67108864, 'GAIAFB': False, 'BUBBLE': 1, 'SKYEXT': 'OWN',
+                          'CTXSUBS': 'ionosphere=UQRG-2d'})
     fits.PrimaryHDU(header=header).writeto(path)
     cards = xsky.read_quality_cards(path)
-    assert {k: v for k, (v, _) in cards.items()} == {'SKYMLREL': 67108864, 'GAIAFB': False, 'BUBBLE': 1}
+    assert {k: v for k, (v, _) in cards.items()} == {'SKYMLREL': 67108864, 'GAIAFB': False, 'BUBBLE': 1,
+                                                       'CTXSUBS': 'ionosphere=UQRG-2d'}
     for key, (value, comment) in cards.items():  # the whole comment fits in the 80 characters of a card
         assert fits.Card(key, value, comment).image.rstrip().endswith(comment)
     assert all(len(comment) <= 47 for comment in xsky.QUALITY_CARDS.values())

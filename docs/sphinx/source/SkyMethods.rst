@@ -203,6 +203,10 @@ The SFrame's primary header says how the sky was made:
      - Where the strength of [O I] 6300 is from: ``oi-model`` (the model that uses the
        whole night), ``oi-model-nofield`` (the model for any exposure) or ``skyml``
        (the network) (lvmskyml method)
+   * - ``CTXSUBS``
+     - What lvmskyml used in place of missing outside data, for example
+       ``ionosphere=UQRG-2d`` for a map two days old, or ``none`` (lvmskyml method; only
+       with a version of lvmskyml that has substitutes)
 
 ``SKYMLREL`` is a sum of:
 
@@ -228,6 +232,9 @@ The SFrame's primary header says how the sky was made:
    * - 67108864
      - warning
      - A plasma bubble near a line of sight (``BUBBLE``)
+   * - 134217728
+     - warning
+     - Outside data were missing and a substitute was used (``CTXSUBS``)
 
 lvmskyml's own product
 ----------------------

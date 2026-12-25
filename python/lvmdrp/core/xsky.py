@@ -252,6 +252,7 @@ QUALITY_CARDS = {
     "GAIAFB": "too few star-free fibers for a median",
     "BUBBLE": "plasma bubble nearby: 1 yes, 0 no, -1 unknown",
     "OI63SRC": "[O I] 6300 from oi-model[-nofield] or skyml",
+    "CTXSUBS": "substitutes for missing outside data",
 }
 
 
