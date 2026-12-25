@@ -137,8 +137,9 @@ downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
   ``LVMSKY_CACHE_DIR``, by default ``skyml_cache`` beside the default Gaia cache.
   ``lvmskyml prepare-context`` obtains them for many exposures beforehand.
 
-**A wind model,** for the same exposures. It is compiled once per machine, and needs
-gfortran:
+**A wind model,** for the same exposures. It is compiled once for each cache
+(``LVMSKY_CACHE_DIR``), and needs ``gfortran``; ``meson`` and ``ninja``, which it also
+needs, are installed with lvmdrp. The command downloads the source code from GitHub:
 
 .. code-block:: console
 
