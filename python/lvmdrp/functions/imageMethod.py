@@ -2280,6 +2280,35 @@ def offsetTrace2_drp(
 # TODO:
 # * define lvm-frame ancillary product to replace for out_rss
 @skip_on_missing_input_path(["in_image", "in_trace"])
+def _exposed_std_fibers(header):
+    """Labels of the standard fibers that received light in an exposure
+
+    In a science exposure these are the fibers of the acquired standards (``STDnFIB`` with
+    ``STDnACQ = True``). In a flat (twilight or dome, ``IMAGETYP = flat``) the fiber named by
+    ``CALIBFIB`` is lit as well: it is kept, so that the fiber flat of each standard fiber is
+    measured in the exposure in which it was lit.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header of the exposure
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Labels of the exposed standard fibers, or None when the header has no ``STDnACQ``
+        keywords (then no standard fiber is masked)
+    """
+    acquired = numpy.array(list(header["STD*ACQ"].values()), dtype=bool)
+    if len(acquired) == 0:
+        return None
+    exposed_std = numpy.array(list(header["STD*FIB"].values()))[acquired]
+    calibfib = header.get("CALIBFIB")
+    if str(header.get("IMAGETYP", "")).strip() == "flat" and calibfib:
+        exposed_std = numpy.append(exposed_std, str(calibfib).strip())
+    return exposed_std
+
+
 def extract_spectra(
     in_image: str,
     out_rss: str,
@@ -2473,11 +2502,10 @@ def extract_spectra(
     slitmap = img.getSlitmap()
     select_spec = slitmap["spectrographid"] == int(img._header["SPEC"][-1])
     slitmap_spec = slitmap[select_spec]
-    exposed_selection = numpy.array(list(img._header["STD*ACQ"].values()))
     # mask fibers that are not exposed
     # TODO: use the more reliable image method get_exposed_std once is merged from addqa branch
-    if len(exposed_selection) != 0:
-        exposed_std = numpy.array(list(img._header["STD*FIB"].values()))[exposed_selection]
+    exposed_std = _exposed_std_fibers(img._header)
+    if exposed_std is not None:
         mask |= (~(numpy.isin(slitmap_spec["orig_ifulabel"], exposed_std))&((slitmap_spec["telescope"] == "Spec")))[:, None]
 
     # mask broken fibers

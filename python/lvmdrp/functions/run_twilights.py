@@ -220,6 +220,51 @@ def to_native_wave(rss, wave=None):
     return new_rss
 
 
+def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float = 0.5, half_width: int = 15,
+                      expnum: int = None) -> np.ndarray:
+    """Find the standard fibers named as exposed in a flat exposure that received no light
+
+    The flat of each such fiber is compared with the median flat of the good science fibers
+    within `half_width` slit positions on the same spectrograph. Lit standard fibers are at
+    0.9-1.3 of their neighbours; a fiber named by CALIBFIB that was not lit is near 0.
+
+    Parameters
+    ----------
+    fflat : RSS
+        Fiber flat of one exposure
+    select_exposed : numpy.ndarray
+        Boolean selection of the standard fibers named as exposed
+    threshold : float, optional
+        Lowest ratio to the neighbours counted as lit, by default 0.5
+    half_width : int, optional
+        Half width in slit positions of the neighbourhood, by default 15
+    expnum : int, optional
+        Exposure number, for the log only
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean selection of the named standard fibers that received no light
+    """
+    slitmap = fflat._slitmap
+    spec = np.asarray(slitmap["spectrographid"])
+    good_sci = (slitmap["telescope"] == "Sci") & (slitmap["fibstatus"] == 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        level = np.nanmedian(np.where(fflat._mask, np.nan, fflat._data), axis=1)
+    unlit = np.zeros(len(slitmap), dtype=bool)
+    for i in np.where(select_exposed)[0]:
+        lo, hi = max(i - half_width, 0), min(i + half_width + 1, len(slitmap))
+        near = np.arange(lo, hi)[good_sci[lo:hi] & (spec[lo:hi] == spec[i])]
+        ref = np.nanmedian(level[near]) if len(near) else np.nan
+        ratio = level[i] / ref if np.isfinite(ref) and ref > 0 else np.nan
+        if not ratio >= threshold:
+            unlit[i] = True
+            log.warning(f"  for {expnum = } standard fiber {slitmap['orig_ifulabel'][i]} was named as exposed but is at "
+                        f"{ratio:.3f} of its science neighbours: not lit, interpolated from its slit neighbours")
+    return unlit
+
+
 def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out_mflat: str, out_lvmflats: List[str],
                               in_cents: List[str], in_widths: List[str],
                               in_waves: List[str], in_lsfs: List[str], comb_method: str = "biweight",
@@ -302,6 +347,8 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
         else:
             select_nonexposed = select_allstd & (fibermap["orig_ifulabel"] != fiber_id)
             log.info(f"  for {expnum = } exposed {fiber_id = }")
+        # a named standard fiber that received no light (CALIBFIB set, nothing lit) is not used
+        select_nonexposed |= _unlit_std_fibers(fflat, select_allstd & ~select_nonexposed, expnum=expnum)
         # put std fibers in the right position
         fflat._data[select_nonexposed] = np.nan
         fflat._error[select_nonexposed] = np.nan
@@ -323,6 +370,12 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     # mask invalid pixels
     mflat._mask |= np.isnan(mflat._data) | (mflat._data <= 0) | np.isinf(mflat._data)
     mflat._mask |= np.isnan(mflat._error) | (mflat._error <= 0) | np.isinf(mflat._error)
+    # record which standard fibers were measured and which are interpolated from their slit neighbours
+    std_interpolated = select_allstd & mflat._mask.all(axis=1)
+    mflat.setHdrValue("STDFMEAS", int((select_allstd & ~std_interpolated).sum()), "standard fibers with a measured flat")
+    mflat.setHdrValue("STDFINTP", int(std_interpolated.sum()), "standard fibers interpolated from slit neighbours")
+    log.info(f"standard fibers: {(select_allstd & ~std_interpolated).sum()} measured, {std_interpolated.sum()} interpolated "
+             f"({', '.join(fibermap[std_interpolated]['orig_ifulabel'])})")
     log.info(f"interpolating {mflat._mask.sum()} masked pixels ({mflat._mask.all(axis=1).sum()} fibers)")
     # interpolate masked fibers if any remaining
     mflat = mflat.interpolate_data(axis="X")
