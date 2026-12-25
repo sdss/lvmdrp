@@ -1469,7 +1469,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     directory's ``MANIFEST.yaml``.  The SFrame header records the method requested
     (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB), and for
     'skyml-block' the lvmskyml commit (LVMSKYCO), the sky-data directory (SKYMVER) and the
-    model's checksum (SKYMSHA).
+    model's checksum (SKYMSHA), and lvmskyml's quality cards (``xsky.QUALITY_CARDS``).
     """
     if skymethod not in SKY_METHODS:
         raise ValueError(f"unknown sky method {skymethod!r}; choose from {SKY_METHODS}")
@@ -1527,6 +1527,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
             for tel, key in (('Sci', 'SKYCHI2S'), ('SkyE', 'SKYCHI2E'), ('SkyW', 'SKYCHI2W')):
                 if tel in quality:
                     cards[key] = (round(quality[tel], 3), f'reduced chi2 of lvmskyml median-sky fit, {tel}')
+            cards.update(xsky.read_quality_cards(product))
         except Exception as e:
             log.exception(f"sky method {skymethod} failed for {in_cframe}")
             fallback, skyml = f"{type(e).__name__}: {e}", None

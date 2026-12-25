@@ -184,6 +184,44 @@ goes on. The SFrame's primary header says what happened:
    * - ``SKYNOSKY``
      - The number of fibers with no sky taken off, all of them flagged in the
        ``SLITMAP`` (lvmskyml method)
+   * - ``SKYMLREL``
+     - lvmskyml's quality flags, a sum of the values below; 0 if there is nothing to
+       report, -1 if they could not be determined (lvmskyml method)
+   * - ``GAIAFB``
+     - Whether too few fibers were free of stars for the median of any telescope, so
+       that the least contaminated ones were used (lvmskyml method)
+   * - ``BUBBLE``
+     - Whether a plasma bubble was near one of the lines of sight: 1 yes, 0 no, -1 not
+       known (lvmskyml method)
+   * - ``OI63SRC``
+     - Where the strength of [O I] 6300 is from: ``oi-model`` (the model that uses the
+       whole night), ``oi-model-nofield`` (the model for any exposure) or ``skyml``
+       (the network) (lvmskyml method)
+
+``SKYMLREL`` is a sum of:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 15 70
+
+   * - Value
+     - Kind
+     - Meaning
+   * - 4
+     - error
+     - The predicted diffuse continuum is zero
+   * - 32
+     - error
+     - The sky telescope nearest to the science field could not be used
+   * - 16777216
+     - warning
+     - Only one sky telescope could be used
+   * - 33554432
+     - warning
+     - Too few star-free fibers for a median (``GAIAFB``)
+   * - 67108864
+     - warning
+     - A plasma bubble near a line of sight (``BUBBLE``)
 
 To find the exposures that fell back in a reduction, compare ``SKYMREQ`` with
 ``SKYMETH``.

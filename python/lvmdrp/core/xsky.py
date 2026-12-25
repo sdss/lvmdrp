@@ -223,6 +223,25 @@ def read_fit_quality(product):
                 if str(s).strip() == "Solved" and np.isfinite(c)}
 
 
+# the quality cards of lvmskyml's product that the SFrame header repeats, with their comments
+QUALITY_CARDS = {
+    "SKYMLREL": "lvmskyml quality flags (bits, 0 = none)",
+    "GAIAFB": "too few star-free fibers for a median",
+    "BUBBLE": "plasma bubble nearby: 1 yes, 0 no, -1 unknown",
+    "OI63SRC": "[O I] 6300 from oi-model[-nofield] or skyml",
+}
+
+
+def read_quality_cards(product):
+    """Return the quality cards of lvmskyml's product, {keyword: (value, comment)}, for those it has.
+
+    ``SKYMLREL`` holds the bits of ``lvmskyml.decomposition.reliability``: values below 65536
+    are errors, larger ones warnings.
+    """
+    header = fits.getheader(product)
+    return {key: (header[key], comment) for key, comment in QUALITY_CARDS.items() if key in header}
+
+
 def slim_product(product):
     """Rewrite lvmskyml's product without the extensions that repeat the CFrame or SFrame.
 

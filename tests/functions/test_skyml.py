@@ -88,6 +88,7 @@ def _fake_lvmskyml(monkeypatch, tmp_path):
     monkeypatch.setattr(xsky, 'read_skyml', lambda p: dict(flux=10.0 - sky, sky=sky, ivar=ivar, mask=mask,
                                                                skyext='drp'))
     monkeypatch.setattr(xsky, 'read_fit_quality', lambda p: {'Sci': 758.6136, 'SkyE': 22.065})
+    monkeypatch.setattr(xsky, 'read_quality_cards', lambda p: {'SKYMLREL': (33554432, 'flags'), 'GAIAFB': (True, 'few')})
     SLIMMED.clear()
     monkeypatch.setattr(xsky, 'slim_product', lambda p: SLIMMED.append(p) or 14_000_000)
     return sky, runs
@@ -101,6 +102,7 @@ def test_per_telescope_method_records_method(sky_step):
     assert cframe._header['SKYMREQ'] == 'farlines_nearcont'
     assert cframe._header['SKYMETH'] == 'farlines_nearcont'
     assert 'SKYFALLB' not in cframe._header
+    assert not set(xsky.QUALITY_CARDS) & set(cframe._header)
 
 
 def test_default_method_is_skyml_block(sky_step, monkeypatch):
@@ -362,6 +364,7 @@ def test_summary_cards(sky_step, monkeypatch):
     assert cframe._header['SKYCHI2S'] == 758.614 and cframe._header['SKYCHI2E'] == 22.065
     assert 'SKYCHI2W' not in cframe._header  # not solved
     assert cframe._header['SKYNOSKY'] == 1
+    assert cframe._header['SKYMLREL'] == 33554432 and cframe._header['GAIAFB'] is True
 
 
 def _product(path):
@@ -380,6 +383,17 @@ def test_read_fit_quality(tmp_path):
     assert xsky.read_fit_quality(_product(tmp_path / 'p.fits')) == {'Sci': 758.6, 'SkyE': 22.1}
     fits.PrimaryHDU().writeto(tmp_path / 'empty.fits')
     assert xsky.read_fit_quality(tmp_path / 'empty.fits') == {}
+
+
+def test_read_quality_cards(tmp_path):
+    path = tmp_path / 'p.fits'
+    header = fits.Header({'SKYMLREL': 67108864, 'GAIAFB': False, 'BUBBLE': 1, 'SKYEXT': 'OWN'})
+    fits.PrimaryHDU(header=header).writeto(path)
+    cards = xsky.read_quality_cards(path)
+    assert {k: v for k, (v, _) in cards.items()} == {'SKYMLREL': 67108864, 'GAIAFB': False, 'BUBBLE': 1}
+    for key, (value, comment) in cards.items():  # the whole comment fits in the 80 characters of a card
+        assert fits.Card(key, value, comment).image.rstrip().endswith(comment)
+    assert all(len(comment) <= 47 for comment in xsky.QUALITY_CARDS.values())
 
 
 def test_slim_product_keeps_lvmskyml_own_extensions(tmp_path):
