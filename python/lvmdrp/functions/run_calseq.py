@@ -2959,6 +2959,13 @@ def reduce_longterm_sequence(mjd, epochs=None, only_cals=CALIBRATION_TYPES - {"d
                   "no ancillary file deleted")
         return None
 
+    # what is wrong with the epoch, in a short list beside the log
+    from lvmdrp.qa.calib_problems import write_epoch_problems
+    try:
+        result["problems"] = write_epoch_problems(mjd, drpver)
+    except Exception as e:
+        log.error(f"the list of problems of epoch {mjd} could not be written: {e}")
+
     # the ancillary files, deleted only once the frame table holds every frame the build chose
     if keep_ancillary:
         note = "ancillary files: kept (--keep-ancillary)"

@@ -1400,6 +1400,38 @@ def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kind
     click.echo(f'{len(table)} masters of {table.epoch.nunique()} epochs written to {output}')
 
 
+@cloup.command('qa-calib-problems', short_help='List what is wrong with the calibration epochs, the errors first', context_settings=dict(show_default=True))
+@click.option('-e', '--epochs', type=IntListType(), default=None, help='MJDs of the calibration epochs. Defaults to all epochs of the epochs file')
+@click.option('--epochs-file', type=str, default=None, help='Path to a calibration epochs file. Defaults to the one in lvmcore')
+@click.option('--calib-dir', type=str, default=None, help='Calibration set directory, one directory per epoch. Defaults to $LVM_MASTER_DIR')
+@click.option('-d', '--drpver', type=str, default=None, help='Check the build of this pipeline version instead of a calibration set')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-problems.txt', help='Text file for the list')
+@cloup.constraint(mutually_exclusive, ['calib_dir', 'drpver'])
+def qa_calib_problems_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, output):
+    """List what is wrong with the calibration epochs: one line per problem, the errors first.
+
+    ERROR: do not use the calibration before someone has looked at it (a master is missing, or fewer than
+    8 standard fibers have a measured twilight flat). WARNING: it can be used, but not everything was as it
+    should be (standard fibers not lit, incomplete arc sets, few exposures, frames marked bad). With
+    --drpver, the warnings of the build and its frame tables are read too; a calibration set holds only
+    masters. Each long-term build writes the same list for its own epoch beside its log.
+    """
+    from lvmdrp.qa.calib_problems import problems_text, set_problems
+    if not epochs:
+        from lvmdrp.functions.run_calseq import load_epochs_file
+        epochs = sorted(load_epochs_file('calibration', epochs_path=epochs_file, verbose=False) or [])
+    if not epochs:
+        raise click.UsageError('no calibration epochs')
+    problems = set_problems(epochs, calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir)
+    label = drpver or (os.path.basename(os.path.normpath(calib_dir)) if calib_dir else None)
+    text = problems_text(problems, epochs, label=label)
+    with open(output, 'w') as f:
+        f.write(text)
+    click.echo(text)
+    click.echo(f'written to {output}')
+
+
 @cloup.command('qa-calib-check', short_help='Check the masters and frames of a calibration epoch and write a summary of the outliers', context_settings=dict(show_default=True))
 @click.option('-e', '--epoch', type=int, default=None, help='MJD of the calibration epoch. Without it, the masters of all the epochs of the master table are checked')
 @click.option('-d', '--drpver', type=str, default=None, help='Pipeline version of the build to check: with -e, its masters of the epoch are measured and its frame table read; without, its master table is checked')
@@ -1684,6 +1716,7 @@ calibrations.add_command(qa_fiberflats_cli)
 calibrations.add_command(qa_calib_frames_cli)
 calibrations.add_command(qa_calib_masters_cli)
 calibrations.add_command(qa_calib_check_cli)
+calibrations.add_command(qa_calib_problems_cli)
 calibrations.add_command(qa_twilights_cli)
 calibrations.add_command(qa_domes_cli)
 calibrations.add_command(qa_wavelengths_cli)
