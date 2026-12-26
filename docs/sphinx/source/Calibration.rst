@@ -177,18 +177,26 @@ to ensure adequate line coverage across the full wavelength range.
 
 1. Arc frames are 2D-reduced and 1D-extracted using the master fiber traces.
 2. A reference fiber spectrum is used to identify known arc lines from a
-   pre-defined line list (pixel–wavelength map stored in ``lvmcore``).
+   pre-defined line list (pixel–wavelength maps in ``lvmdrp/etc/wavelength``).
 3. For each fiber, Gaussian profiles are fitted to the arc lines. This yields
    the line centroid (in wavelength, for the wavelength solution) and the line
    FWHM (in Angstroms, for the LSF). The measurements of all arcs are combined
    per fiber and line by the median, after the shifts between the arcs are
-   removed. A fiber keeps a line only if it was measured in at least half of the
-   arcs able to measure that line (the most arcs measuring it in any fiber), so
-   that a line found in only one or a few arcs cannot pull the fit.
-4. A polynomial (default degree 5 in dispersion) is fitted per fiber to
+   removed; the zero point is the median shift. An arc that measured fewer than
+   half of the lines of the arcs with the same lamps and exposure time, or is
+   shifted by more than half a pixel, is left out. A fiber keeps a line only if
+   it was measured in at least half of the arcs able to measure that line (the
+   most arcs measuring it in any fiber), so that a line found in only one or a
+   few arcs cannot pull the fit. Each line is then compared with the same line in
+   the neighboring fibers: a position that does not agree with them is replaced
+   by the one they give, a missing line is filled in, and a line that none of
+   them measured is dropped. The header of the master counts the arcs left out
+   (``<CAM> WAVE NREJECT``) and the lines replaced, filled in and dropped
+   (``NREPLACE``, ``NFILL``, ``NDROP``).
+4. A polynomial (default degree 6 in dispersion) is fitted per fiber to
    map CCD pixel position to wavelength. Polynomial coefficients are stored in
    a :class:`~lvmdrp.core.tracemask.TraceMask` object.
-5. A separate polynomial (default degree 2) is fitted per fiber to the
+5. A separate polynomial (default degree 4) is fitted per fiber to the
    measured FWHM as a function of wavelength. This is the Line Spread Function
    (LSF) — the Gaussian width of the instrumental profile at each wavelength.
 6. Coefficients for both solutions are interpolated across fibers where fitting
