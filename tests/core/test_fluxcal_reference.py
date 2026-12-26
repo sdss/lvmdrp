@@ -58,9 +58,9 @@ def test_sci_common_factor_without_a_reference(tmp_path):
     assert 'SCIK' not in fits.getheader(paths[0])
 
 
-def _h_file(path, cards, std_upper=6e-14):
+def _h_file(path, cards, std_upper=6e-14, n_negative=0):
     """ a minimal resampled b frame with the SCI table, its stars' curves all 9e-14; STD 6e-14, from 4750 A
-    `std_upper` """
+    `std_upper`; MOD 6e-14, the first `n_negative` stars -6e-14 """
     slitmap = read_fibermap(as_table=True)
     nfib, nwave = len(slitmap), WAVE_B.size
     header = fits.Header({'EXPOSURE': 1, 'CCD': 'b', 'SCIAM': 1.2, 'SKYEAM': 1.2, 'SKYWAM': 1.2, 'EXPTIME': 900.0,
@@ -76,7 +76,7 @@ def _h_file(path, cards, std_upper=6e-14):
     unit = u.Unit('erg / (ct cm2)')
     std = Table({f'STD{i}SEN': np.where(WAVE_B < 4750, 6e-14, std_upper) for i in range(1, 16)})
     sci = Table({f'SCI{i}SEN': np.full(nwave, 9e-14 if i <= 3 else np.nan) for i in range(1, 16)})
-    mod = Table({f'STD{i}SEN': np.full(nwave, 6e-14) for i in range(1, 16)})
+    mod = Table({f'STD{i}SEN': np.full(nwave, -6e-14 if i <= n_negative else 6e-14) for i in range(1, 16)})
     for t in (std, sci, mod):
         for c in t.colnames:
             t[c].unit = unit
@@ -132,3 +132,17 @@ def test_reference_check_without_a_reference(tmp_path):
     assert 'FRFAILB' not in fits.getheader(h)
     fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='STD')
     assert fframe._header['FLUXCAL'] == 'STD'
+
+
+@pytest.mark.parametrize('n_negative, used', [(0, 'MOD'), (3, 'MOD'), (15, 'SCI')])
+@pytest.mark.parametrize('checked', [False, True])
+def test_mod_stars_with_a_negative_sensitivity_are_not_used(tmp_path, reference, n_negative, used, checked):
+    h, _ = _h_file(tmp_path / 'h.fits', {}, n_negative=n_negative)
+    if checked:
+        reference_check([h], reference)
+    fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='MOD', reference=reference)
+    assert fframe._header['FLUXCAL'] == used
+    if used == 'MOD':
+        assert np.allclose(fframe._fluxcal_mod['mean'].value, 6e-14, rtol=1e-6, atol=0)
+    stars = [c for c in fframe._fluxcal_mod.colnames if c not in ('mean', 'rms')]
+    assert np.isnan(fframe._fluxcal_mod[stars].to_pandas().values).all(axis=0).sum() == n_negative

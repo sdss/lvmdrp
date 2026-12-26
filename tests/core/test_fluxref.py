@@ -111,6 +111,9 @@ def test_compare_with_reference():
     # a method without a curve has no level and no reason
     out = fluxref.compare_with_reference({'b': {'STD': (wave['b'], np.full(500, np.nan))}})
     assert np.isnan(out['b']['STD']['level']) and out['b']['STD']['reason'] == ''
+    # a negative curve fails
+    out = fluxref.compare_with_reference({'b': {'MOD': (wave['b'], np.full(500, -0.9))}})
+    assert out['b']['MOD']['reason'] == 'not positive'
 
 
 @pytest.mark.parametrize('method, failed, used', [('MOD', [], 'MOD'), ('STD', ['STD'], 'MOD'),

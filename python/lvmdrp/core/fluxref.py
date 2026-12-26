@@ -173,14 +173,17 @@ def compare_with_reference(ratios: dict, limit: float = CHECK_LIMIT) -> dict:
         ``{channel: {method: dict(level, shape, colour, reason)}}``: ``level`` 100 ln of the median ratio in
         the band (:data:`CHECK_BANDS`), ``shape`` the level of the upper half of the band minus that of the
         lower half, ``colour`` the level minus the median level of the method's channels; ``reason`` is
-        '' if the curve passes (or has no level), else 'shape', 'colour' or 'shape, colour'.
+        '' if the curve passes (or is missing), else 'shape', 'colour', 'shape, colour' or
+        'not positive' (the median of the ratio is not above 0).
     """
-    out = {}
+    out, negative = {}, {}
     for channel, methods in ratios.items():
         lo, mid, hi = CHECK_BANDS[channel]
         out[channel] = {}
         for method, (wave, ratio) in methods.items():
             wave, ratio = np.asarray(wave, float), np.asarray(ratio, float)
+            sel = (wave >= lo) & (wave <= hi) & np.isfinite(ratio)
+            negative[channel, method] = sel.any() and np.median(ratio[sel]) <= 0
             out[channel][method] = dict(level=_log_ratio(wave, ratio, lo, hi),
                                         shape=_log_ratio(wave, ratio, mid, hi) - _log_ratio(wave, ratio, lo, mid))
     for method in {m for c in out.values() for m in c}:
@@ -192,6 +195,8 @@ def compare_with_reference(ratios: dict, limit: float = CHECK_LIMIT) -> dict:
             row = out[c][method]
             row['colour'] = row['level'] - median
             reasons = [name for name in ('shape', 'colour') if np.isfinite(row[name]) and abs(row[name]) > limit]
+            if negative[c, method]:
+                reasons = ['not positive']
             row['reason'] = ', '.join(reasons)
     return out
 

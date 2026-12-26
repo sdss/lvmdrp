@@ -171,7 +171,10 @@ def reference_check(in_rsss, reference, limit=fluxref.CHECK_LIMIT):
         means = {}
         for method, table in (("MOD", rss._fluxcal_mod), ("STD", rss._fluxcal_std)):
             cols = [c for c in table.colnames if c not in ("mean", "rms")]
-            means[method] = biweight_location(table[cols].to_pandas().values, axis=1, ignore_nan=True)
+            curves = table[cols].to_pandas().values
+            if method == "MOD":
+                curves, _ = _positive_stars(curves)
+            means[method] = biweight_location(curves, axis=1, ignore_nan=True)
         with np.errstate(divide="ignore", invalid="ignore"):
             ratios[channel] = {"MOD": (rss._wave, means["MOD"] / ref),
                                "STD": (rss._wave, means["STD"] * trans / ref)}
@@ -208,6 +211,32 @@ def reference_check(in_rsss, reference, limit=fluxref.CHECK_LIMIT):
             hdr[f"FRFAIL{cam}"] = (",".join(failed) or "none", f"methods failing the reference check in {channel}")
             hdr[f"FRREFN{cam}"] = (nights[channel], f"night of the reference curve in {channel}")
     return results
+
+
+def _positive_stars(curves):
+    """The sensitivity curves with those that are not positive (median <= 0) set to NaN.
+
+    A curve is negative if the spectrum of the star is: its fiber saw less light than the sky model,
+    so it holds no star. Such a star must count neither in the mean nor as a good standard.
+
+    Parameters
+    ----------
+    curves : numpy.ndarray
+        One curve per column
+
+    Returns
+    -------
+    numpy.ndarray
+        The curves, a copy
+    numpy.ndarray
+        Which columns were set to NaN
+    """
+    curves = np.array(curves, dtype=float)
+    some = np.isfinite(curves).any(axis=0)
+    bad = np.zeros(curves.shape[1], dtype=bool)
+    bad[some] = np.nanmedian(curves[:, some], axis=0) <= 0
+    curves[:, bad] = np.nan
+    return curves, bad
 
 
 def weighted_biweight_location(data, weights, c=6.0):
@@ -337,6 +366,15 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     # update the fluxcal extension
     fframe._fluxcal_std["mean"] = biweight_location(fframe._fluxcal_std.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
     fframe._fluxcal_std["rms"] = biweight_scale(fframe._fluxcal_std.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
+
+    # a star with a negative sensitivity is not a good standard
+    cols = [c for c in fframe._fluxcal_mod.colnames if c not in ("mean", "rms")]
+    curves, negative = _positive_stars(fframe._fluxcal_mod[cols].to_pandas().values)
+    for i in np.flatnonzero(negative):
+        fframe._fluxcal_mod[cols[i]][:] = np.nan
+    if negative.any():
+        log.warning(f"{negative.sum()} standard stars with a negative MOD sensitivity in {channel}, not used")
+        fframe.add_header_comment(f"{negative.sum()} standard stars with a negative MOD sensitivity in {channel}, not used")
 
     fframe._fluxcal_mod["mean"] = biweight_location(fframe._fluxcal_mod.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
     fframe._fluxcal_mod["rms"] = biweight_scale(fframe._fluxcal_mod.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
