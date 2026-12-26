@@ -289,16 +289,22 @@ fiber at the time of the calibration sequence.
 4. The per-fiber throughput curves are smoothed spatially (across the slit)
    using a polynomial fit and a spline or polynomial smoothing kernel to
    suppress noise while preserving real large-scale throughput gradients.
-5. The standard-star fibers are lit one at a time, one in each twilight exposure
+5. The gradient across the science IFU and the spectrograph factors are removed
+   from each exposure before the exposures are combined: the gradient from the
+   science fibers only, the factors from all fibers. The keywords
+   ``<channel> TWIREM`` of the master give what was removed (median and standard
+   deviation over the exposures: ``GX`` and ``GY`` in % per 10 mm, ``F1`` to
+   ``F3`` in %), and the K-mirror angle, focus and temperatures of the twilights.
+6. The standard-star fibers are lit one at a time, one in each twilight exposure
    (header keyword ``CALIBFIB``). The flat of each standard fiber is taken from
    the exposure in which it was lit; in the other exposures it is left out.
    A standard fiber named by ``CALIBFIB`` that received no light (below half of
    its science neighbors) is left out as well.
-6. Dead or low-S/N fibers, and standard fibers without a lit exposure, are
+7. Dead or low-S/N fibers, and standard fibers without a lit exposure, are
    interpolated from their neighbors on the slit. The header keywords
    ``STDFMEAS`` and ``STDFINTP`` give the number of standard fibers measured and
    interpolated.
-7. Normalisation is anchored to a reference wavelength (e.g., the [O I]
+8. Normalisation is anchored to a reference wavelength (e.g., the [O I]
    5577 Å sky line for the blue channel) to set the absolute scale.
 
 **Outputs**:

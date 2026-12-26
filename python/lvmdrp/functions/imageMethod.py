@@ -2275,11 +2275,6 @@ def offsetTrace2_drp(
     log.close()
 
 
-# TODO: suggestion from Oleg: test a voigt profile for the flux extraction
-# it might be better in dealing with cross-talk
-# TODO:
-# * define lvm-frame ancillary product to replace for out_rss
-@skip_on_missing_input_path(["in_image", "in_trace"])
 def _exposed_std_fibers(header):
     """Labels of the standard fibers that received light in an exposure
 
@@ -2309,6 +2304,11 @@ def _exposed_std_fibers(header):
     return exposed_std
 
 
+# TODO: suggestion from Oleg: test a voigt profile for the flux extraction
+# it might be better in dealing with cross-talk
+# TODO:
+# * define lvm-frame ancillary product to replace for out_rss
+@skip_on_missing_input_path(["in_image", "in_trace"])
 def extract_spectra(
     in_image: str,
     out_rss: str,

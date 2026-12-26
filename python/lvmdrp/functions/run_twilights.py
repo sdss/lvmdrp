@@ -265,6 +265,72 @@ def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float =
     return unlit
 
 
+def _removed_gradient_cards(fflats: List[RSS], channel: str) -> List[Tuple[str, float, str]]:
+    """Header cards with what was removed from the flat exposures of a master flat, and when they were taken
+
+    The IFU gradient and the spectrograph factors removed from each exposure are in its
+    FIBERFLAT GCOEFF and FACTOR keywords (see `fit_fiberflat`). The master has none of them,
+    so it records their median over the exposures and, for the gradient and the factors,
+    their standard deviation. The cards are named `<channel> TWIREM ...`, not FIBERFLAT,
+    because the FIBERFLAT keywords of a master stand for corrections applied to the master.
+
+    Parameters
+    ----------
+    fflats : list[RSS]
+        Fiber flats of the exposures, with the headers written by `fit_fiberflat`
+    channel : str
+        Channel of the flats
+
+    Returns
+    -------
+    list[tuple[str, float, str]]
+        Keyword, value and comment of each card; values missing in all exposures are left out
+    """
+    sci = np.asarray(fflats[0]._slitmap["telescope"] == "Sci")
+    x = np.asarray(fflats[0]._slitmap["xpmm"], dtype=float)[sci]
+    y = np.asarray(fflats[0]._slitmap["ypmm"], dtype=float)[sci]
+
+    removed = {"GX": [], "GY": [], "F1": [], "F2": [], "F3": []}
+    for fflat in fflats:
+        hdr = fflat._header
+        try:
+            coeffs = [float(hdr[f"{channel} FIBERFLAT GCOEFF{i}"]) for i in (1, 2, 3, 4)]
+            factors = np.array([float(hdr[f"{channel} FIBERFLAT FACTOR{i}"]) for i in (1, 2, 3)])
+        except KeyError:
+            continue
+        # coefficients of 1, y, x and xy
+        level = np.nanmean(IFUGradient.ifu_gradient(coeffs, x, y, normalize=False))
+        removed["GX"].append(1000 * coeffs[2] / level)
+        removed["GY"].append(1000 * coeffs[1] / level)
+        for i, factor in enumerate(factors / factors.mean()):
+            removed[f"F{i+1}"].append(100 * (factor - 1))
+
+    cards = [(f"{channel} TWIREM NEXP", len(removed["GX"]), "exposures with gradient and factors removed")]
+    if removed["GX"]:
+        for name, values in removed.items():
+            what, unit = (f"gradient in {name[1].lower()}", "%/10mm") if name[0] == "G" else (f"factor of sp{name[1]}", "%")
+            cards.append((f"{channel} TWIREM {name}", round(float(np.median(values)), 3), f"removed {what}, median [{unit}]"))
+            cards.append((f"{channel} TWIREM {name}SD", round(float(np.std(values)), 3), f"removed {what}, std dev [{unit}]"))
+
+    for name, key, comment in (("KMIRROR", "TESCIKM", "Sci K-mirror angle, median [deg]"),
+                               ("FOCUS", "TESCIFO", "Sci telescope focus, median"),
+                               ("BENTEMPI", "BENTEMPI", "Sci telescope bench temperature, median [degC]"),
+                               ("TEMPSCI", "TEMPSCI", "outside the Sci telescope, median [degC]"),
+                               ("LABTEMP", "LABTEMP", "spectrograph room temperature, median [degC]")):
+        values = []
+        for fflat in fflats:
+            try:
+                value = float(fflat._header[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            # -999 stands for a missing value
+            if np.isfinite(value) and value > -900:
+                values.append(value)
+        if values:
+            cards.append((f"{channel} TWIREM {name}", round(float(np.median(values)), 2), comment))
+    return cards
+
+
 def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out_mflat: str, out_lvmflats: List[str],
                               in_cents: List[str], in_widths: List[str],
                               in_waves: List[str], in_lsfs: List[str], comb_method: str = "biweight",
@@ -366,6 +432,9 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     del mflat._header[f"{channel} FIBERFLAT COADD"]
     del mflat._header["*FIBERFLAT GCOEFF?"]
     del mflat._header["*FIBERFLAT FACTOR?"]
+    # record what was removed from the exposures, and their conditions
+    for keyword, value, comment in _removed_gradient_cards(fflats, channel):
+        mflat.setHdrValue(f"HIERARCH {keyword}", value, comment)
 
     # mask invalid pixels
     mflat._mask |= np.isnan(mflat._data) | (mflat._data <= 0) | np.isinf(mflat._data)
