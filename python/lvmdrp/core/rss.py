@@ -2982,9 +2982,32 @@ class RSS(FiberRows):
         return joint_model, gradient_model, factors_model
 
     def remove_ifu_gradient(self, coeffs, factors=None, groupby=None):
+        """Divide out the gradient across the science IFU and the factors of the fiber groups
+
+        The gradient belongs to the science telescope (it is fitted to the science fibers,
+        see `fit_ifu_gradient`), so it is divided out of the science fibers only, normalized
+        to a mean of 1 over them. The factors are divided out of all fibers.
+
+        Parameters
+        ----------
+        coeffs : sequence of float
+            IFU gradient coefficients
+        factors : sequence of float, optional
+            Factor of each fiber group, by default none are removed
+        groupby : str, optional
+            Fiber grouping of the factors, needed if `factors` is given
+
+        Returns
+        -------
+        RSS
+            A copy with the gradient and the factors removed
+        """
         rss_corr = copy(self)
-        joint_model, _, _ = self.eval_ifu_gradient(coeffs, factors, groupby)
-        rss_corr /= joint_model[:, None]
+        _, gradient_model, factors_model = self.eval_ifu_gradient(coeffs, factors, groupby)
+        model = numpy.array(factors_model, dtype=float)
+        sci = numpy.asarray(self._slitmap["telescope"] == "Sci")
+        model[sci] *= gradient_model[sci] / bn.nanmean(gradient_model[sci])
+        rss_corr /= model[:, None]
         return rss_corr
 
     def reject_fibers(self, cwave, dwave=20, coadd_stat=bn.nanmedian, groupby=None, quantiles=(5,97), ax=None):
