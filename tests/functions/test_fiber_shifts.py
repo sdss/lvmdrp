@@ -79,3 +79,19 @@ def test_block_far_from_the_camera_takes_the_camera_shift(centroids):
     shifts[4] = 2.4
     applied = _shifts(centroids, shifts)
     assert np.allclose(applied, expected[:, None], atol=0.05)
+
+
+def test_block_measured_in_few_columns_takes_the_camera_shift(centroids, monkeypatch):
+    # a faint block: one column within the limit but wrong, one far off, one not measured
+    measure = Image.measure_fiber_shifts
+
+    def noisy(self, ref_image, trace_cent, **kwargs):
+        shifts, matches = measure(self, ref_image, trace_cent, **kwargs)
+        if abs(trace_cent._data[0, 0] - centroids[4 * LVM_BLOCKSIZE]) < 1:
+            shifts = np.array([CAMERA_SHIFT + 0.8, CAMERA_SHIFT - 2.5, np.nan])
+        return shifts, matches
+
+    monkeypatch.setattr(Image, 'measure_fiber_shifts', noisy)
+    expected = np.full(LVM_NBLOCKS, CAMERA_SHIFT)
+    applied = _shifts(centroids, expected)
+    assert np.allclose(applied, expected[:, None], atol=0.05)
