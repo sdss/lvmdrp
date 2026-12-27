@@ -377,6 +377,23 @@ def test_find_flat_models_calibration_epochs(tmp_path, monkeypatch):
         fg.find_flat_models(60516, epochs_kind='nightly')
 
 
+def test_model_targets_add_the_correction_back():
+    """What was applied to the lvmFrames is added to what is left: the error of the flats alone."""
+    table = _drpall()
+    expected = fg.model_targets(table, 'z')
+    applied = np.arange(len(table)) % 2 == 0
+    # half of the exposures corrected with 1.5, -0.5, -1.0 % and 2, -1 %/10 mm: the sky lines show the rest
+    corr = dict(zip(fg.MODEL_COMPONENTS, (1.5, -0.5, -1.0, 2.0, -1.0)))
+    table = table.copy()
+    table['ffcorr_applied'] = np.where(applied, 1.0, 0.0)
+    for comp, value in corr.items():
+        table[f'ffcorr_z_{comp}'] = np.where(applied, value, -999.0)
+        left = np.asarray(table[f'skyplane_z_{comp}'], dtype=float)
+        rest = left / (1 + value / 100) if comp.startswith('f') else left - value
+        table[f'skyplane_z_{comp}'] = np.where(applied, rest, left)
+    np.testing.assert_allclose(fg.model_targets(table, 'z'), expected, atol=1e-8)
+
+
 def test_select_exposures():
     table = _drpall(n=300)
     table.loc[0, 'drpqual'] = 1
@@ -635,8 +652,12 @@ def test_science_reduction_from_cframe(from_cframe_run):
     assert main.science_reduction(44604, from_cframe=True) is None
     assert calls == []
     open(frames['CFrame'], 'w').close()
-    # measured, corrected, written in place, then sky subtraction and drpall from it
-    assert main.science_reduction(44604, from_cframe=True, flatgrad_direct=True)
+    # not corrected by default; written in place, then sky subtraction and drpall from it
+    assert main.science_reduction(44604, from_cframe=True)
+    assert not any(c[0] == 'correct' for c in calls) and ('write', frames['CFrame']) in calls
+    calls.clear()
+    # corrected if asked for
+    assert main.science_reduction(44604, from_cframe=True, flatgrad_cframe=True)
     assert calls == [('read', frames['CFrame']), ('measure',), ('correct', True), ('write', frames['CFrame']),
                      ('sky', frames['CFrame'], frames['SFrame']), ('drpall', frames['SFrame'])]
 
@@ -645,18 +666,70 @@ def test_science_reduction_from_cframe_new_files_and_skip(from_cframe_run):
     main, calls, frames = from_cframe_run
     open(frames['CFrame'], 'w').close()
     # --new-cframe: corrected copies beside the originals, drpall left alone
-    main.science_reduction(44604, from_cframe=True, new_cframe=True)
+    main.science_reduction(44604, from_cframe=True, new_cframe=True, flatgrad_cframe=True, flatgrad_direct=False)
     cnew, snew = (frames[k].replace('.fits', '.flatgrad.fits') for k in ('CFrame', 'SFrame'))
     assert calls[-3:] == [('correct', False), ('write', cnew), ('sky', cnew, snew)]
     # --skip-flatgrad: measured but not corrected
     calls.clear()
-    main.science_reduction(44604, from_cframe=True, skip_flatgrad=True)
+    main.science_reduction(44604, from_cframe=True, flatgrad_cframe=True, skip_flatgrad=True)
     assert ('correct', False) not in calls and ('measure',) in calls
     # alternatives refused
     calls.clear()
     assert main.science_reduction(44604, from_cframe=True, from_frame=True) is None
     assert main.science_reduction(44604, new_cframe=True) is None
     assert calls == []
+
+
+@pytest.fixture
+def frames_run(from_cframe_run, monkeypatch):
+    """science_reduction from the lvmFrames on, each pass over the steps after them recorded"""
+    main, calls, frames = from_cframe_run
+    result = {'corrected': {'mode': 'direct'}}
+
+    def _steps(skip_waveres=False, skip_fluxcal=False, **kw):
+        calls.append(('steps',))
+        return None if skip_fluxcal else main.lvmCFrame()
+
+    def _correct(frame_paths, cframe_path=None, header=None, **kw):
+        calls.append(('frames', 'header' if header is not None else 'file', kw['direct']))
+        return result['corrected']
+
+    monkeypatch.setattr(main, '_frames_to_cframe', _steps)
+    monkeypatch.setattr(main, 'correct_frames', _correct)
+    monkeypatch.setattr(main, 'record_no_correction', lambda rss, **kw: calls.append(('not corrected',)))
+    return main, calls, frames, result
+
+
+def test_science_reduction_corrects_in_one_run(frames_run):
+    main, calls, frames, result = frames_run
+    end = [('write', frames['CFrame']), ('sky', frames['CFrame'], frames['SFrame']), ('drpall', frames['SFrame'])]
+    start = dict(skip_2d=True, skip_1d=True, skip_wavecal=True)
+    # measured in a first lvmCFrame that is not written, then the steps again
+    assert main.science_reduction(44604, **start)
+    assert calls == [('steps',), ('frames', 'header', True), ('steps',)] + end
+    # from the existing lvmFrames: measured before, one pass
+    calls.clear()
+    assert main.science_reduction(44604, from_frame=True)
+    assert calls == [('frames', 'file', True), ('steps',)] + end
+    # left out
+    for option in ('skip_flatgrad', 'skip_waveres'):
+        calls.clear()
+        assert main.science_reduction(44604, **start, **{option: True})
+        assert calls == [('steps',)] + end
+    # the lvmCFrame instead of the lvmFrames, never both
+    calls.clear()
+    assert main.science_reduction(44604, **start, flatgrad_cframe=True)
+    assert calls == [('steps',), ('correct', True)] + end
+
+
+def test_science_reduction_goes_on_uncorrected(frames_run):
+    main, calls, frames, result = frames_run
+    result['corrected'] = None
+    assert main.science_reduction(44604, skip_2d=True, skip_1d=True, skip_wavecal=True)
+    assert calls[:4] == [('steps',), ('frames', 'header', True), ('not corrected',), ('write', frames['CFrame'])]
+    assert calls[-1] == ('drpall', frames['SFrame'])
+    calls.clear()
+    assert main.science_reduction(44604, from_frame=True) and calls[-1] == ('drpall', frames['SFrame'])
 
 
 # ------------------------------------------------------------------ correcting the lvmFrames
@@ -739,10 +812,26 @@ def test_frame_coefficients_with_model(frame):
     # the model alone
     res = fg.frame_coefficients(hdr, models=models, direct=False)
     assert res['mode'] == 'model' and res['coeffs']['r']['gx'] == pytest.approx(0.5 * GX)
-    # b and z disagree by 3 %/10 mm: the guard keeps the model
+    # b and z differ by 3 %/10 mm: recorded, but well measured, so still used
     res = fg.frame_coefficients(_measured_header(_cframe(frame, gx_z=GX + 3.0)), models=models, direct=True)
-    assert res['mode'] == 'model' and res['guard'] == pytest.approx(3.0, abs=0.2)
-    assert res['coeffs']['b']['gx'] == pytest.approx(0.5 * GX)
+    assert res['mode'] == 'direct' and res['guard'] == pytest.approx(3.0, abs=0.2)
+    assert res['coeffs']['b']['gx'] == pytest.approx(GX, abs=0.05)
+    assert res['coeffs']['z']['gx'] == pytest.approx(GX + 3.0, abs=0.1)
+
+
+def test_frame_coefficients_needs_well_measured_lines(frame):
+    """Too much scatter between the fibers, or too few fibers: the model, or nothing without one."""
+    models = {ch: _constant_model(ch, 0.5 * GX, 0.5 * GY) for ch in 'brz'}
+    good = _measured_header(_cframe(frame))
+    n = good['HIERARCH SKYPLANE Z N']
+    rms = fg.MAX_TILT_ERROR * np.sqrt(n / 2) * fg.FIBER_POSITION_RMS / 10    # gives the largest error allowed
+    noisy = _measured_header(_cframe(frame), {'HIERARCH SKYPLANE Z RMS': 1.2 * rms})
+    fine = _measured_header(_cframe(frame), {'HIERARCH SKYPLANE Z RMS': 0.8 * rms})
+    assert fg.frame_coefficients(fine, models=models)['mode'] == 'direct'
+    for hdr, few in ((noisy, 0), (good, n + 1)):
+        res = fg.frame_coefficients(hdr, models=models, min_fibers=few)
+        assert res['mode'] == 'model' and res['coeffs']['b']['gx'] == pytest.approx(0.5 * GX)
+        assert fg.frame_coefficients(hdr, min_fibers=few) is None
 
 
 def test_frame_correction_end_to_end_and_rerun(frame):
@@ -775,7 +864,7 @@ def test_correct_frames(frame, tmp_path, monkeypatch):
     fits.PrimaryHDU(header=_measured_header(rss)).writeto(cframe_path)
     paths = {ch: str(tmp_path / f'lvmFrame-{ch}-00000001.fits') for ch in 'brz'}
     for p in paths.values():
-        open(p, 'w').close()
+        fits.PrimaryHDU(header=fits.Header({'MJD': 60050, 'TESCIFO': 35.4, 'TESCIKM': 10.0})).writeto(p)
     written = {}
 
     class _Frame:
@@ -810,15 +899,35 @@ def test_correct_frames(frame, tmp_path, monkeypatch):
         hdr = written[paths[ch]]._header
         assert hdr[f'HIERARCH FFCORR {ch.upper()} FILE'] == f'lvm-mfiberflat_gradient-{ch}.fits'
         assert hdr[f'HIERARCH FFCORR {ch.upper()} MODELID'] == fits.getheader(files[ch])['MODELID']
-    monkeypatch.setattr(fg, 'find_flat_models', lambda *a, **k: {})
-    # no model and no direct step: nothing is written
-    written.clear()
-    assert fg.correct_frames(paths, cframe_path, mjd=60050, direct=False) is None and not written
-    # no lvmCFrame, or no sky-line planes in it
-    assert fg.correct_frames(paths, str(tmp_path / 'none.fits'), mjd=60050) is None
+    # no sky-line planes, or no lvmCFrame: the model is used
     bare = str(tmp_path / 'bare.fits')
-    fits.PrimaryHDU().writeto(bare)
-    assert fg.correct_frames(paths, bare, mjd=60050) is None
+    fits.PrimaryHDU(header=fits.Header({'MJD': 60050, 'TESCIFO': 35.4, 'TESCIKM': 10.0})).writeto(bare)
+    for source in ({'cframe_path': bare}, {'cframe_path': str(tmp_path / 'none.fits')}, {'header': fits.getheader(bare)}):
+        assert fg.correct_frames(paths, mjd=60050, **source)['mode'] == 'model', source
+    # no model either: the frames keep their flux and say that they were not corrected
+    monkeypatch.setattr(fg, 'find_flat_models', lambda *a, **k: {})
+    for source, direct, reason in ((cframe_path, False, 'no model, sky lines not used'),
+                                   (bare, True, 'no usable sky lines, no model')):
+        written.clear()
+        assert fg.correct_frames(paths, source, mjd=60050, direct=direct) is None
+        assert sorted(written) == sorted(paths.values())
+        zf = written[paths['z']]
+        assert zf._header['HIERARCH FFCORR APPLIED'] is False and zf._header['HIERARCH FFCORR SOURCE'] == 'none'
+        assert zf._header['HIERARCH FFCORR REASON'] == reason
+        np.testing.assert_array_equal(zf._data, rss._data)
+    # corrected later: the reason goes; a frame with a correction is not marked as uncorrected
+    fg.apply_frame_correction(zf, 'z', _coeffs(), source='direct')
+    assert 'HIERARCH FFCORR REASON' not in zf._header and zf._header['HIERARCH FFCORR SOURCE'] == 'direct'
+    assert not fg.record_no_correction(zf) and zf._header['HIERARCH FFCORR APPLIED'] is True
+
+
+def test_correct_cframe_not_after_the_frames(frame):
+    """An exposure whose lvmFrames were corrected is not corrected a second time in the lvmCFrame."""
+    rss = _cframe(frame)
+    rss.setHdrValue('HIERARCH FFCORR APPLIED', True)
+    before = rss._data.copy()
+    assert fg.correct_cframe(rss, mjd=60050) is None
+    np.testing.assert_array_equal(rss._data, before)
 
 
 # ------------------------------------------------------------------ calibration sets
