@@ -36,6 +36,7 @@ import numpy as np
 from lvmdrp import log
 from lvmdrp.core.constants import get_lvmcore_version, get_lvmdrp_version
 from lvmdrp.core.fit_profile import IFUGradient
+from lvmdrp.utils.bitmask import QualityFlag
 
 # fitted lines: arm -> (line center, side bands), Angstrom
 SKYLINES = {
@@ -526,7 +527,8 @@ def model_targets(table, channel: str) -> np.ndarray:
 def select_exposures(table, channel: str, epoch: np.ndarray, minexp: float = 300.0) -> np.ndarray:
     """Selects the exposures used to fit the model of one channel.
 
-    Used: DRPQUAL 0, at least `minexp` seconds, focus and K-mirror angle known,
+    Used: no DRPQUAL flag other than those of the flux calibration and of the sky
+    positions (``QualityFlag.NOT_COUNTS``), at least `minexp` seconds, focus and K-mirror angle known,
     all components measured, at least `MIN_FIBER_FRACTION` of the usual number of
     fibers fitted, and no component more than `OUTLIER_SIGMA` robust standard
     deviations from the median of its epoch.
@@ -546,7 +548,7 @@ def select_exposures(table, channel: str, epoch: np.ndarray, minexp: float = 300
     ok &= np.isfinite(_column(table, 'sci_focpos')) & np.isfinite(_column(table, 'sci_kmpos'))
     ok &= _column(table, 'exptime') >= minexp
     if 'drpqual' in table:
-        ok &= np.asarray(table['drpqual']) == 0
+        ok &= (np.asarray(table['drpqual']).astype(int) & ~QualityFlag.NOT_COUNTS.value) == 0
     if not ok.any():
         return ok
     ok &= nfib >= MIN_FIBER_FRACTION * np.median(nfib[ok])

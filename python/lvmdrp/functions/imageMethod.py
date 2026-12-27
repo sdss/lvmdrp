@@ -51,6 +51,8 @@ from lvmdrp.utils.timer import Timer
 
 
 NQUADS = 4
+# largest value the 16-bit raw frames can hold [ADU]
+SATURATION_LEVEL = 2**16 - 1
 DEFAULT_IMAGETYP = "object"
 DEFAULT_TRIMSEC = [
     "[1:2043, 2041:4080]",
@@ -3009,10 +3011,13 @@ def preproc_raw_frame(
     os_bias_med, os_bias_std = numpy.zeros(NQUADS), numpy.zeros(NQUADS)
     sc_quads, os_quads = [], []
     os_profiles, os_models = [], []
+    nsaturated = 0
     # process each quadrant
     for i, (sc_xy, os_xy) in enumerate(zip(sc_sections, os_sections)):
         # get overscan and science quadrant & convert to electron
         sc_quad = org_img.getSection(section=sc_xy)
+        # count the saturated pixels in the raw values, before the overscan is subtracted
+        nsaturated += int((sc_quad._data >= SATURATION_LEVEL).sum())
         os_quad = org_img.getSection(section=os_xy)
         # subtract overscan bias from image if requested
         if subtract_overscan:
@@ -3134,9 +3139,7 @@ def preproc_raw_frame(
     # create pixel mask on the original image
     log.info("building pixel mask")
     proc_img._mask = master_mask
-    # convert temp image to ADU for saturated pixel masking
-    saturated_mask = proc_img._data >= 2**16
-    proc_img._mask |= saturated_mask
+    # NOTE: saturated pixels are counted for the quality flag, but not masked
 
     # NOTE: this is a patch to mask first/last 3 columns as they don't have any useful data
     proc_img._mask[:, :3] |= True
@@ -3153,7 +3156,8 @@ def preproc_raw_frame(
 
     # update data reduction quality flag
     drpqual = QualityFlag(0)
-    if saturated_mask.sum() / proc_img._mask.size > 0.01:
+    log.info(f"{nsaturated} ({nsaturated / proc_img._mask.size * 100:.2g} %) pixels saturated")
+    if nsaturated / proc_img._mask.size > 0.01:
         drpqual += "SATURATED"
     proc_img.setHdrValue("DRPQUAL", value=drpqual.value, comment="data reduction quality flag")
 

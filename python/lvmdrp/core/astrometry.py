@@ -17,6 +17,7 @@ from warnings import warn
 import numpy as np
 
 from lvmdrp.core.constants import LVM_LAT, LVM_LON, LVM_ELEVATION
+from lvmdrp.utils.bitmask import add_quality_flags
 
 
 GUIDER_IMG_KEYWORDS = [
@@ -181,6 +182,8 @@ def set_telescope_astrometry(telescope, guider_header, img):
     img.setHdrValue(f"{label}DEC", dec_obs, f"{telescope} adopted Dec [deg]")
     img.setHdrValue(f"{label}PA", pa_obs, f"{telescope} adopted PA [deg]")
     img.setHdrValue(f'{label}ASRC', source, comment=f'{telescope} adopted source: {ADOPTED_SOURCES[source]}')
+    if telescope in ("SkyE", "SkyW") and source != 'GDR coadd':
+        add_quality_flags(hdr, "SKYPOSITION")
     if source == 'GDR coadd':
         for kw in GUIDER_IMG_KEYWORDS:
             copy_guider_keyword(guider_header, kw, img)

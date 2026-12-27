@@ -41,6 +41,7 @@ from lvmdrp import log
 
 from lvmdrp.core.plot import plt, create_subplots, save_fig
 from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.utils.bitmask import add_quality_flags
 
 description = "provides flux calibration tasks"
 
@@ -171,6 +172,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     expnum = fframe._header["EXPOSURE"]
     channel = fframe._header["CCD"]
     sci_secz = fframe._header["SCIAM"]
+    requested = method
 
     # set masked pixels to NaN
     fframe.apply_pixelmask()
@@ -212,6 +214,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     if method == "NONE":
         log.info("skipping flux calibration")
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
+        add_quality_flags(fframe._header, "FLUXCALNONE")
         fframe.writeFitsData(out_fframe)
         return fframe
 
@@ -343,6 +346,10 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         rss.add_header_comment("template matching, standard and science field calibration yield unreliable average sensitivity, skipping flux calibration")
 
     fframe.setHdrValue("FLUXCAL", method, "flux calibration method")
+    if method == "NONE":
+        add_quality_flags(fframe._header, "FLUXCALNONE")
+    elif method != requested:
+        add_quality_flags(fframe._header, "FLUXCALFALLBACK")
 
     if method != 'NONE':
         ax.set_title(f"flux calibration for {channel = } with {method = }", loc="left")

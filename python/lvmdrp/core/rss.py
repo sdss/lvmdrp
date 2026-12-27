@@ -29,6 +29,7 @@ from lvmdrp.core import dataproducts as dp
 from lvmdrp.core import extinction
 from lvmdrp.core.fit_profile import IFUGradient
 from lvmdrp.core.plot import plot_gradient_fit
+from lvmdrp.utils.bitmask import add_quality_flags
 
 from lvmdrp import __version__ as drpver
 
@@ -282,6 +283,8 @@ class RSS(FiberRows):
             for hdr in hdrs[1:]:
                 hdr_out.update(hdr._header)
             hdr_out["CCD"] = channel
+            # the flags of all spectrographs, not only of the last one
+            add_quality_flags(hdr_out, *[hdr._header.get("DRPQUAL", 0) for hdr in hdrs])
         else:
             hdr_out = None
             channel = None
@@ -488,6 +491,10 @@ class RSS(FiberRows):
                 new_hdr.set(f'FLUXCAL{channel}', rss._header['FLUXCAL'],
                             f'flux calibration method of channel {channel.lower()}', after=after)
                 after = f'FLUXCAL{channel}'
+        # the flags of all channels, not only of the last one
+        add_quality_flags(new_hdr, *[rss._header.get('DRPQUAL', 0) for rss in rsss])
+        if len({rss._header['FLUXCAL'] for rss in rsss if 'FLUXCAL' in rss._header}) > 1:
+            add_quality_flags(new_hdr, 'FLUXCALMIXED')
 
         # update slitmap
         new_slitmap = rsss[0]._slitmap.copy()

@@ -76,7 +76,8 @@ modelled as
 
 The focus and K-mirror terms are shared by all epochs. All terms are fitted together, by linear
 least squares, to the sky-line measurements in the drpall of a reduction
-(:func:`~lvmdrp.functions.flatgradient.fit_flat_model`). Exposures used: ``DRPQUAL`` 0, at least
+(:func:`~lvmdrp.functions.flatgradient.fit_flat_model`). Exposures used: no ``DRPQUAL``
+flag other than those of the flux calibration and the sky positions, at least
 300 s (``--minexp``), focus and K-mirror angle known, at least 85% of the usual number of fibers
 fitted, and no quantity more than 6 robust standard deviations from the median of its epoch
 (:func:`~lvmdrp.functions.flatgradient.select_exposures`).

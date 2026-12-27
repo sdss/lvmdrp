@@ -8,6 +8,7 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from lvmdrp.utils.bitmask import QualityFlag
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import flatgradient as fg
 
@@ -388,6 +389,12 @@ def test_select_exposures():
     keep = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
     assert not keep[:6].any()
     assert keep[6:].mean() > 0.97
+    # flags of the flux calibration and the sky positions leave an exposure in; saturation does not
+    table['drpqual'] = QualityFlag.NOT_COUNTS.value
+    table.loc[0, 'drpqual'] |= QualityFlag.SATURATED.value
+    again = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
+    assert not again[0]
+    assert (again[1:] == keep[1:]).all()
 
 
 def test_fit_flat_model_too_few_exposures():

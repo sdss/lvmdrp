@@ -26,12 +26,9 @@ class BaseBitmask(IntFlag):
         return fmt_string.format(self.value)
 
     def get_name(self):
-        if self.name is not None:
-            return self.name
-        else:
-            bits = list(map(int, self._as_bitmask()))[::-1]
-            names = list(self.__class__.__members__.keys())
-            return ",".join([names[i] for i in range(len(names)) if bits[i]])
+        """names of the flags set, separated by commas ('' if none)"""
+        # NOTE: Python >= 3.11 gives combined flags a name of its own, 'A|B'
+        return ",".join(name for name, flag in self.__class__.__members__.items() if self.value & flag.value)
 
     def __str__(self):
         return f"{self.value}"
@@ -181,7 +178,39 @@ class QualityFlag(BaseBitmask):
     NOSPEC3 = auto()  # No data from spec3.
     BLOWTORCH = auto()  # Blowtorch artifact detected.
     SEVEREBT = auto()  # Severe blowtorch artifact.
-    SATURATED = auto()  # X% of saturated pixels in this frame.
+    SATURATED = auto()  # More than 1% of the pixels of a camera saturated.
+    # NOTE: only SATURATED and the flags below are set by the pipeline
+    FLUXCALNONE = auto()  # At least one channel is not flux calibrated.
+    FLUXCALFALLBACK = auto()  # At least one channel calibrated with another method than the one requested.
+    FLUXCALMIXED = auto()  # The channels are calibrated with different methods.
+    SKYPOSITION = auto()  # Position of a sky telescope not from its guider.
+
+    @classproperty
+    def NOT_COUNTS(cls):
+        """the flags that say nothing against the counts: flux calibration and sky positions"""
+        return cls.FLUXCALNONE | cls.FLUXCALFALLBACK | cls.FLUXCALMIXED | cls.SKYPOSITION
+
+
+def add_quality_flags(header, *flags):
+    """Adds flags to the DRPQUAL card of a header, in place, keeping those already set
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        header to update; without a DRPQUAL card, one is added
+    flags : str, int or QualityFlag
+        flags to add
+
+    Returns
+    -------
+    QualityFlag
+        the updated flags
+    """
+    quality = QualityFlag(int(header.get("DRPQUAL", 0)))
+    for flag in flags:
+        quality += flag
+    header["DRPQUAL"] = (quality.value, "data reduction quality flag")
+    return quality
 
 
 class PixMask(BaseBitmask):

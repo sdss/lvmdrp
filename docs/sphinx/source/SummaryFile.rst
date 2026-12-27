@@ -75,6 +75,14 @@ Identification and DRP Status
      - ``DRPQUAL``
      - Overwrites a same-named column already present from the raw exposure
        metadata (see :ref:`summary-non-header-columns`); the header value wins.
+       The flags are listed in :ref:`summary-quality-flags`.
+   * - ``qaqual``
+     - ``QAQUAL``
+     - Quality of the raw data: ``GOOD`` or ``BAD``. It is ``GOOD`` unless a header
+       fix in ``lvmcore`` says otherwise.
+   * - ``qaflag``
+     - ``QAFLAG``
+     - Flags of the raw data, a string of bits (e.g. ``0010``), from the header fixes
    * - ``dpos``
      - ``DPOS``
      -
@@ -84,6 +92,45 @@ Identification and DRP Status
    * - ``obstime``
      - ``OBSTIME``
      -
+
+.. _summary-quality-flags:
+
+Quality Flags
+~~~~~~~~~~~~~
+
+``DRPQUAL`` (column ``drpqual``) is a sum of the values below; 0 means that no flag is set.
+An exposure has the flags of all its spectrographs and channels. The flags record what the
+pipeline knows while it runs; they do not judge the finished spectra. The other names in
+:class:`~lvmdrp.utils.bitmask.QualityFlag` are not set by the pipeline.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 60
+
+   * - Flag
+     - Value
+     - Meaning
+   * - ``SATURATED``
+     - 4194304
+     - More than 1% of the pixels of a camera are at the largest value of the raw data
+   * - ``FLUXCALNONE``
+     - 8388608
+     - At least one channel is not flux calibrated
+   * - ``FLUXCALFALLBACK``
+     - 16777216
+     - At least one channel is calibrated with another method than the one requested
+   * - ``FLUXCALMIXED``
+     - 33554432
+     - The channels are calibrated with different methods (see ``fluxcal_b``, ``fluxcal_r``,
+       ``fluxcal_z``)
+   * - ``SKYPOSITION``
+     - 67108864
+     - The position of SkyE or SkyW is not from its guider (see ``skye_astsrc``, ``skyw_astsrc``)
+
+To get the names of the flags of an exposure::
+
+    from lvmdrp.utils.bitmask import QualityFlag
+    QualityFlag(25165824).get_name()        # 'FLUXCALNONE,FLUXCALFALLBACK'
 
 Flux Calibration
 ~~~~~~~~~~~~~~~~~
