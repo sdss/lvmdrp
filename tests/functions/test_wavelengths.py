@@ -256,6 +256,17 @@ def test_check_arcs_keeps_when_not_clear(make_arc):
     assert not rejected.any() and np.isnan(fractions[4:]).all()
 
 
+def test_find_warm_arcs(make_arc):
+    """ an arc taken with a warm detector is found; arcs without a temperature are not judged """
+    lvmarcs = _fake_lvmarcs(make_arc, [0.0] * 4)
+    for lvmarc, temperature in zip(lvmarcs, [-107.0, 23.0, None, "unknown"]):
+        if temperature is not None:
+            lvmarc._header["CCDTEMP1"] = temperature
+    np.testing.assert_array_equal(rm._find_warm_arcs(lvmarcs), [False, True, False, False])
+    assert rm._find_warm_arcs(lvmarcs[:2]).tolist() == [False, True]
+    assert not rm._find_warm_arcs(lvmarcs[1:2]).any()    # nothing is left if all are warm
+
+
 def _slit_lines(nfibers=72, nlines=17):
     """ combined line positions curved along the slit, two blocks of fibers with a jump between them """
     rng = np.random.default_rng(5)
@@ -324,6 +335,16 @@ def test_fit_records_rejected_arcs(make_arc, tmp_path):
         assert header["NFRAMES"] == 3 and header["b1 WAVE NREJECT"] == 1 and header["b1 WAVE REJECT"] == "3"
         assert header["b1 WAVE NREPLACE"] == 0 and "b1 WAVE NFILL" in header and header["b1 WAVE NDROP"] == 0
         assert list(TraceMask.from_file(path).getIndividualFrames()["EXPNUM"]) == [1, 2, 4]
+
+
+def test_fit_leaves_out_warm_arc(make_arc, tmp_path):
+    """ a warm arc is left out also with too few arcs to compare them, and is listed in the header """
+    out_wave, out_lsf = str(tmp_path / "lvm-mwave-b1.fits"), str(tmp_path / "lvm-mlsf-b1.fits")
+    lvmarcs = _fake_lvmarcs(make_arc, [0.0, 3.0])
+    lvmarcs[0]._header["CCDTEMP1"], lvmarcs[1]._header["CCDTEMP1"] = -107.0, 23.0
+    rm._fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=30, poly_disp=3, poly_fwhm=1)
+    header = fits.getheader(out_wave)
+    assert header["NFRAMES"] == 1 and header["b1 WAVE NREJECT"] == 1 and header["b1 WAVE REJECT"] == "2"
 
 
 def test_measure_arc_lines_cc_guess(make_arc, tmp_path):

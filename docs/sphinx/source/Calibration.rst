@@ -182,7 +182,8 @@ to ensure adequate line coverage across the full wavelength range.
    the line centroid (in wavelength, for the wavelength solution) and the line
    FWHM (in Angstroms, for the LSF). The measurements of all arcs are combined
    per fiber and line by the median, after the shifts between the arcs are
-   removed; the zero point is the median shift. An arc that measured fewer than
+   removed; the zero point is the median shift. An arc taken with a warm detector
+   (above -80 °C) is left out. An arc that measured fewer than
    half of the lines of the arcs with the same lamps and exposure time, or is
    shifted by more than half a pixel, is left out. A fiber keeps a line only if
    it was measured in at least half of the arcs able to measure that line (the

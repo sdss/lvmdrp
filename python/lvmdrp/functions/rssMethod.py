@@ -888,6 +888,43 @@ def _combine_lvmarcs_lines(lvmarcs):
     return ref_lines[sort], flux[..., sort], cent[..., sort], fwhm[..., sort], masked[..., sort]
 
 
+def _find_warm_arcs(lvmarcs, max_temperature=-80.0):
+    """Finds the arcs taken while the detector was warm
+
+    The detectors are normally at -90 to -115 degrees Celsius. In a warm one the dark current saturates the
+    frame, and the few lines that can be measured are at the wrong positions. Arcs without a temperature in
+    their header are not judged. If all the arcs are warm they are all kept, with a warning.
+
+    Parameters
+    ----------
+    lvmarcs : list[lvmdrp.core.rss.lvmArc]
+        Arcs with line measurements, all of the same camera
+    max_temperature : float, optional
+        Highest detector temperature (``CCDTEMP1``) of a good arc in degrees Celsius, by default -80
+
+    Returns
+    -------
+    numpy.ndarray[bool]
+        Arcs to leave out, shape (narcs,)
+    """
+    temperatures = numpy.full(len(lvmarcs), numpy.nan)
+    for iarc, lvmarc in enumerate(lvmarcs):
+        try:
+            temperatures[iarc] = float(lvmarc._header.get("CCDTEMP1"))
+        except (TypeError, ValueError):
+            pass
+
+    warm = temperatures > max_temperature
+    keep_all = warm.all()
+    for iarc in numpy.flatnonzero(warm):
+        log.warning(f"arc {lvmarcs[iarc]._header.get('EXPOSURE')} was taken with a warm detector "
+                    f"({temperatures[iarc]:+.0f} C), {'kept in' if keep_all else 'left out of'} the combination")
+    if keep_all:
+        log.warning("all the arcs were taken with a warm detector: keeping all")
+        warm[:] = False
+    return warm
+
+
 def _check_arcs(lvmarcs, min_lines_fraction=0.5, warn_shift=0.25, max_shift=0.5, max_reject=1/3, min_lines=3):
     """Finds the arcs that do not agree with the others of the same set
 
@@ -998,10 +1035,15 @@ def _measure_and_fit_arc(arc, qa_path, measure_kws, fit_kws, display_plots=False
 def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100.0, numpy.inf], display_plots=False, **fit_kws):
     """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions
 
-    Arcs that do not agree with the others (see `_check_arcs`) are left out and recorded in the header.
+    Arcs taken with a warm detector (see `_find_warm_arcs`), and arcs that do not agree with the others (see
+    `_check_arcs`), are left out and recorded in the header.
     """
+    warm = _find_warm_arcs(lvmarcs)
+    left_out = [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, warm) if reject]
+    lvmarcs = [lvmarc for lvmarc, reject in zip(lvmarcs, warm) if not reject]
+
     rejected, _, _ = _check_arcs(lvmarcs)
-    left_out = [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, rejected) if reject]
+    left_out += [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, rejected) if reject]
     lvmarcs = [lvmarc for lvmarc, reject in zip(lvmarcs, rejected) if not reject]
 
     ref_lines, flux, cent_wave, fwhm, masked = _combine_lvmarcs_lines(lvmarcs)
