@@ -23,6 +23,26 @@ spectra. Only if every route fails is the exposure stopped. The cache is ``$SAS_
 or ``$LVM_GAIA_CACHE_DIR`` if it is set, whichever calibration directory is used;
 ``envcheck`` shows where it is.
 
+.. _gaia-data-sky:
+
+Gaia Data for Sky Subtraction
+-----------------------------
+
+The ``skyml-block`` sky method uses the G magnitudes of all the Gaia DR3 stars in each fiber,
+of any brightness, to find the fibers without starlight. The sky step asks for them, after
+flux calibration, and keeps them in the same cache, one file for each exposure
+(``lvmGAIA-sources-<expnum>.fits``). The file is valid only for the same fiber positions. These
+routes are asked in turn, each three times, until one answers; the stars are the same from each:
+
+1. MAST;
+2. the ESA archive, as an asynchronous job;
+3. Gaia@AIP, as an asynchronous job;
+4. the Gaia DR3 bulk files at ESA, which depend on no query service. This takes a minute or
+   more for each exposure, and reads up to about 1 GB; only the stars in the fibers are kept.
+
+If every route fails, the exposure gets no SFrame, and has to be reduced again later.
+``drp gaia-cache`` does not retrieve these stars yet.
+
 Retrieving the Gaia Data in Advance
 -----------------------------------
 

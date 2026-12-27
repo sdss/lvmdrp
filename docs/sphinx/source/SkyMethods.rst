@@ -130,8 +130,9 @@ downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 
 **Network access,** for outside data, each kept in a cache once obtained:
 
-- Gaia DR3 stars in each fiber, queried from MAST (``LVMSKY_GAIA_SERVICE`` chooses
-  another service) and kept in the DRP's Gaia cache (``LVM_GAIA_CACHE_DIR``).
+- Gaia DR3 stars in each fiber. The DRP retrieves them before it starts lvmskyml, and
+  keeps them in its Gaia cache (``LVM_GAIA_CACHE_DIR``). It asks several services in turn
+  until one answers; see :ref:`gaia-data-sky`.
 - For an exposure that is not among the training exposures: solar activity (GFZ
   Potsdam), maps of the ionosphere and GNSS data. They are kept in
   ``LVMSKY_CACHE_DIR``, by default ``skyml_cache`` beside the default Gaia cache.

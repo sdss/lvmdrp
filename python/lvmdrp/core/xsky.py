@@ -33,8 +33,9 @@ import yaml
 from astropy.io import fits
 
 from lvmdrp import log
-from lvmdrp.core import extinction
+from lvmdrp.core import extinction, skygaia
 from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.core.fluxcal import GaiaUnavailable
 
 
 # name of lvmskyml's product (it requires this prefix)
@@ -137,6 +138,9 @@ def failure_reason(output):
 def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
     """Run lvmskyml's sky subtraction on ``in_cframe``, writing its product to ``out_product``.
 
+    The Gaia stars in the fibers are put in the Gaia cache first (:mod:`lvmdrp.core.skygaia`),
+    unless ``gaia_dir`` has lvmskyml's per-fiber tables.
+
     The product must be named ``PRODUCT_NAME``; an existing one is replaced.  Raises
     XSkyError when lvmskyml or the sky-data directory is missing, or when lvmskyml fails.
     """
@@ -147,6 +151,11 @@ def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
         raise XSkyError(f"no sky model {data_dir / 'model.pt'}")
     if importlib.util.find_spec("lvmskyml") is None:
         raise XSkyError("lvmskyml is not installed")
+    if not gaia_dir:
+        try:
+            skygaia.cache_fiber_stars(in_cframe)
+        except GaiaUnavailable as e:
+            raise XSkyError(f"no Gaia stars for the sky subtraction; reduce this exposure again later: {e}") from e
 
     out_product = pathlib.Path(out_product).resolve()
     out_product.parent.mkdir(parents=True, exist_ok=True)

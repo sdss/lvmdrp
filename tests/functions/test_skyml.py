@@ -216,6 +216,7 @@ def _sky_model(tmp_path):
 def test_run_skyml_runs_the_command_line(tmp_path, monkeypatch):
     _sky_model(tmp_path)
     monkeypatch.setattr(xsky.importlib.util, 'find_spec', lambda name: object())
+    monkeypatch.setattr(xsky.skygaia, 'cache_fiber_stars', lambda path: 'cache')
     monkeypatch.setattr(xsky, 'lvmskyml_source', lambda: {'version': '0.1.0', 'commit': ''})
     out = tmp_path / 'anc' / xsky.PRODUCT_NAME.format(expnum=40650)
     calls = []
