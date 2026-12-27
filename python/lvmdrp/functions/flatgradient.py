@@ -1333,10 +1333,12 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
 
     - With `direct`, if b and z are well measured (at least `min_fibers` fibers, and an
       error of the plane of at most `max_error`): b and z take their measured errors. With
-      `models`, r takes the model plus the mean of what b and z show beyond their models,
-      averaged with its own r OH residual if that agrees to within `rguard`. Without
-      models, r takes its r OH factors (6364 if r OH is missing) and the mean of the b and
-      z planes, averaged with the r OH plane if it agrees to within `rguard`.
+      `models`, the r plane is the model plus the mean of what b and z show beyond their
+      models, averaged with its own r OH residual if that agrees to within `rguard`; the r
+      factors are its own (r OH, or 6364 if r OH is not well measured), because the
+      factors of r do not follow those of b and z. Without models, r takes its r OH
+      factors (6364 if r OH is missing) and the mean of the b and z planes, averaged with
+      the r OH plane if it agrees to within `rguard`.
     - Otherwise the models (evaluated from MJD, TESCIFO and TESCIKM), if there are any.
 
     The b and z planes can really differ, so a difference beyond the models of more than
@@ -1403,8 +1405,15 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
             if out['rguard'] <= rguard:
                 rres = {k: 0.5 * (own[k] + rres[k]) for k in keys}
                 out['rmode'] = 'oh+bz'
-        out['coeffs'] = {'b': {k: b[k] for k in keys}, 'z': {k: z[k] for k in keys},
-                         'r': _combine(values['r'], rres)}
+        r = _combine(values['r'], rres)
+        # the factors of r do not follow those of b and z: its own, if one of its lines is well measured
+        own_r = [m for m in (roh, measured['r'])
+                 if m is not None and m['n'] >= min_fibers and m['err'] <= max_error]
+        if own_r:
+            r.update({k: own_r[0][k] for k in ('f1', 'f2', 'f3')})
+        else:
+            log.warning('r sky lines not well measured: factors of r from the model and the b and z lines')
+        out['coeffs'] = {'b': {k: b[k] for k in keys}, 'z': {k: z[k] for k in keys}, 'r': r}
         out['mode'] = 'direct'
         return out
     if values is not None:
