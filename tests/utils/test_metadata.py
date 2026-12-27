@@ -68,15 +68,16 @@ def test_collect_header_data(make_framefits):
                'std_rms_senb': 2.0e-14, 'std_rms_senr': 2.0e-14, 'std_rms_senz': 2.0e-14,
                'sci_rms_senb': 2.0e-14, 'sci_rms_senr': 2.0e-14, 'sci_rms_senz': 2.0e-14,
                'mod_rms_senb': 2.0e-14, 'mod_rms_senr': 2.0e-14, 'mod_rms_senz': 2.0e-14,
-               'fluxcal': "MOD", 'fluxcal_b': None, 'fluxcal_r': None, 'fluxcal_z': None}
+               'fluxcal': "MOD", 'fluxcal_b': None, 'fluxcal_r': None, 'fluxcal_z': None,
+               'ffcorr_reason': None}
 
     assert {k: hdr_data[k] for k in expdata} == expdata
     # the sky-line plane columns are there, empty for a frame without the keywords
     skyplane = {k: v for k, v in hdr_data.items() if k.startswith('skyplane_')}
     assert len(skyplane) == 59 and all(v is None for v in skyplane.values())
-    # and the flat-field correction columns, empty too
-    corr = {k: v for k, v in hdr_data.items() if k.startswith(('ffcorr_', 'flatgrad_'))}
-    assert len(corr) == 61 and all(v is None for v in corr.values())
+    # and the other flat-field correction columns, empty too
+    corr = {k: v for k, v in hdr_data.items() if k.startswith(('ffcorr_', 'flatgrad_')) and k not in expdata}
+    assert len(corr) == 60 and all(v is None for v in corr.values())
     assert set(hdr_data) == set(expdata) | set(skyplane) | set(corr)
 
 
