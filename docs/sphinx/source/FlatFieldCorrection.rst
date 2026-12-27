@@ -130,7 +130,7 @@ are then repeated, and the final lvmCFrame and the sky subtraction follow.
    * - The lines in b and z are well measured: in enough fibers, and with an error of the plane of
        at most 1 %/10 mm (from the scatter between the fibers)
      - its own measurement; r takes the mean of the b and z planes, averaged with its own OH plane
-       where that agrees
+       where that agrees, and the factors from its own lines
      - ``direct``
    * - The lines are not well measured, but the calibration epoch has model files
      - the model

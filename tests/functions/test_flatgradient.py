@@ -819,6 +819,29 @@ def test_frame_coefficients_with_model(frame):
     assert res['coeffs']['z']['gx'] == pytest.approx(GX + 3.0, abs=0.1)
 
 
+def test_frame_coefficients_r_factors_are_its_own(frame):
+    """The factors of r differ from those of b and z, and the model is wrong: r still gets its own."""
+    models = {ch: _constant_model(ch, 0.5 * GX, 0.5 * GY) for ch in 'brz'}
+    own, line = np.array([0.964, 1.013, 1.023]), np.array([0.970, 1.010, 1.020])
+    extra = {f'HIERARCH SKYPLANE ROH F{k + 1}': own[k] for k in range(3)}
+    extra.update({f'HIERARCH SKYPLANE R F{k + 1}': line[k] for k in range(3)})
+    hdr = _measured_header(_cframe(frame), extra)
+    b = _coeffs()
+    for mod in (models, None):
+        res = fg.frame_coefficients(hdr, models=mod)
+        for k in ('f1', 'f2', 'f3'):
+            assert res['coeffs']['r'][k] == pytest.approx(_coeffs(factors=own)[k], abs=1e-6)
+            assert res['coeffs']['b'][k] == pytest.approx(b[k], abs=0.05)
+        assert res['coeffs']['r']['gx'] == pytest.approx(GX, abs=0.05)
+    # r OH too noisy: 6364; both too noisy: not its own
+    hdr['HIERARCH SKYPLANE ROH RMS'] = 1e4
+    res = fg.frame_coefficients(hdr, models=models)
+    assert res['coeffs']['r']['f1'] == pytest.approx(_coeffs(factors=line)['f1'], abs=1e-6)
+    hdr['HIERARCH SKYPLANE R RMS'] = 1e4
+    res = fg.frame_coefficients(hdr, models=models)
+    assert res['mode'] == 'direct' and abs(res['coeffs']['r']['f1'] - _coeffs(factors=line)['f1']) > 0.1
+
+
 def test_frame_coefficients_needs_well_measured_lines(frame):
     """Too much scatter between the fibers, or too few fibers: the model, or nothing without one."""
     models = {ch: _constant_model(ch, 0.5 * GX, 0.5 * GY) for ch in 'brz'}
