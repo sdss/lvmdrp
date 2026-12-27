@@ -195,9 +195,10 @@ def cli(ctx):
 @click.option('-fl', '--skip-fluxcal', is_flag=True, default=False, help='Skip flux calibration')
 @click.option('-sk', '--skip-skysub', is_flag=True, default=False, help='Skip sky subtraction')
 @click.option('-da', '--skip-drpall', is_flag=True, default=False, help='Skip create/update drpall summary file')
-@click.option('--skip-flatgrad', is_flag=True, default=False, help='Skip the large-scale flat-field correction of the lvmCFrames')
-@click.option('--flatgrad-direct', is_flag=True, default=False, help='Also apply the direct fit of the flat-field error left after the model')
-@click.option('--from-cframe', is_flag=True, default=False, help='Start from the existing lvmCFrames: measure, correct the flat-field gradient and replace them, then redo the sky subtraction and the drpall')
+@click.option('--skip-flatgrad', is_flag=True, default=False, help='Skip the large-scale flat-field correction')
+@click.option('--flatgrad-direct/--no-flatgrad-direct', default=True, help="Correct the large-scale flat field with what the exposure's own sky lines show, and with the model where they can't be used (default); or always with the model")
+@click.option('--flatgrad-cframe', is_flag=True, default=False, help='Correct the science fibers of the lvmCFrames, with the model of the ffactor epoch, instead of the lvmFrames')
+@click.option('--from-cframe', is_flag=True, default=False, help='Start from the existing lvmCFrames: redo the sky subtraction and the drpall (with --flatgrad-cframe, correct them first)')
 @click.option('--from-frame', is_flag=True, default=False, help='Start from the existing lvmFrames: correct all fibers for the flat-field error measured in the lvmCFrame (and the model, if any), then redo the sky, resampling, flux calibration, joining, sky subtraction and the drpall')
 @click.option('--new-cframe', is_flag=True, default=False, help='With --from-cframe, write the corrected frames as new .flatgrad.fits files and leave the originals and the drpall as they are (for testing)')
 @click.option('-c', '--clean-ancillary', is_flag=True, default=False, help='Remove ancillary paths after run')
@@ -213,6 +214,7 @@ def cli(ctx):
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])
 def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range, exp_file, fluxcal_method,
          skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, skip_flatgrad, flatgrad_direct,
+         flatgrad_cframe,
          from_cframe, from_frame, new_cframe, clean_ancillary, debug_mode, force_run, force_excluded, use_nightly_cals,
          use_untagged_cals, calib_dir, sky_method):
     """ Run the DRP reduction for a given MJD or range of MJDs
@@ -258,6 +260,7 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
             force_excluded=force_excluded,
              skip_flatgrad=skip_flatgrad,
              flatgrad_direct=flatgrad_direct,
+             flatgrad_cframe=flatgrad_cframe,
              from_cframe=from_cframe,
              from_frame=from_frame,
              new_cframe=new_cframe,

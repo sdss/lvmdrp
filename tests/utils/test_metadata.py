@@ -76,7 +76,7 @@ def test_collect_header_data(make_framefits):
     assert len(skyplane) == 59 and all(v is None for v in skyplane.values())
     # and the flat-field correction columns, empty too
     corr = {k: v for k, v in hdr_data.items() if k.startswith(('ffcorr_', 'flatgrad_'))}
-    assert len(corr) == 60 and all(v is None for v in corr.values())
+    assert len(corr) == 61 and all(v is None for v in corr.values())
     assert set(hdr_data) == set(expdata) | set(skyplane) | set(corr)
 
 
