@@ -162,7 +162,7 @@ def test_summary_all_failed(monkeypatch, tmp_path):
     assert table.loc['utah', 'asked'] == '7' and table.loc['utah', 'got'] == '0'
     assert table.loc['gaia', 'status'] == 'failed' and table.loc['gaia', 'detail'] == 'HTTP 503'
     assert table.loc['still missing', 'status'] == 'incomplete'
-    assert table.loc['still missing', 'detail'] == '3 spectra, 1 field lists'
+    assert table.loc['still missing', 'detail'] == '3 spectra, 1 field lists, sky stars of 0 exposures'
     assert set(table['nights']) == {'61389-61391'} and table['host'].iloc[0]
 
 
@@ -263,3 +263,65 @@ def test_fetch_missing_both_down(monkeypatch, tmp_path):
     fetched, failed = gaiacache.fetch_missing([1, 2], cache_dir=tmp_path, retries=2, wait=0)
     assert fetched == []
     assert set(failed['reason']) == {'service: AIP: HTTP 503; ESA bulk: HTTP 503'}
+
+
+# the stars for the sky subtraction
+def _stars(ra, dec):
+    from astropy.table import Table
+    return Table({'source_id': range(1, len(ra) + 1), 'ra': ra, 'dec': dec, 'phot_g_mean_mag': [15.0] * len(ra),
+                  'phot_g_mean_flux_over_error': [9.0] * len(ra)})
+
+
+def _positions(ra=10.0):
+    from astropy.io import fits
+    return fits.Header({'POSCIRA': ra, 'POSCIDE': -60.0, 'POSKYERA': 40.0, 'POSKYEDE': 10.0})
+
+
+def _no_coadds(monkeypatch):
+    monkeypatch.setattr(gaiacache.path, 'full', lambda *a, **k: '/nowhere/coadd.fits')
+
+
+def test_sky_stars_checked_and_fetched(monkeypatch, tmp_path):
+    _no_coadds(monkeypatch)
+    asked = []
+
+    def fetch(circles, what):
+        asked.append(len(circles))
+        return _stars([10.0, 40.0], [-60.0, 10.0]), 'MAST'
+    monkeypatch.setattr(gaiacache.skygaia, 'fetch_circles', fetch)
+
+    def check(expnum, header):
+        return gaiacache.check_sky_stars(60502, expnum, header, gaiacache.cached_files(tmp_path), tmp_path)
+    headers = {1: _positions(), 2: _positions(10.01), 3: _positions(30.0)}
+    rows = pd.DataFrame([{'mjd': 60502, 'expnum': e, **dict(zip(('sky_stars', 'sky_missing'), check(e, h)))}
+                         for e, h in headers.items()])
+    missing = gaiacache.sky_missing(rows)
+    assert [(m[1], len(m[2])) for m in missing] == [(1, 2), (2, 2), (3, 2)]
+    done, failed = gaiacache.fetch_sky_stars(missing, cache_dir=tmp_path)
+    assert done == [1, 2, 3] and not len(failed)
+    assert asked == [2, 1]  # exposure 2 is dithered from 1; 3 has another tile and the same sky field
+    assert all(check(e, h) == (True, '') for e, h in headers.items())
+    # the telescope was elsewhere than when the stars were fetched
+    assert check(1, _positions(12.0))[0] is False
+    # the stars in the fibers, left by an earlier reduction, are enough
+    (tmp_path / 'lvmGAIA-sources-00000009.fits').touch()
+    assert check(9, _positions(12.0)) == (True, '')
+
+
+def test_sky_stars_not_fetched(monkeypatch, tmp_path):
+    def fetch(circles, what):
+        raise gaiacache.fluxcal.GaiaUnavailable('no Gaia route answered')
+    monkeypatch.setattr(gaiacache.skygaia, 'fetch_circles', fetch)
+    done, failed = gaiacache.fetch_sky_stars([(60502, 1, [(10.0, -60.0, 0.27)]), (60502, 2, [])], cache_dir=tmp_path,
+                                             failed_csv=tmp_path / 'failed.csv')
+    assert done == [] and failed['reason'].tolist() == ['service: no Gaia route answered', 'no telescope position']
+    assert len(pd.read_csv(tmp_path / 'failed.csv')) == 2
+
+
+def test_either_sky_file_from_utah_is_enough():
+    rows = pd.DataFrame([{'mjd': 60502, 'expnum': 5, 'field_list': True, 'note': '', 'sky_stars': False,
+                          'sky_missing': '10,-60,0.27'}])
+    names = gaiacache.missing_files(rows)
+    assert names == ['lvmGAIA-field-00000005.fits', 'lvmGAIA-sources-00000005.fits']
+    assert len(gaiacache._needs(names)) == 1
+    assert gaiacache.still_missing(rows) == (0, 0, 1)

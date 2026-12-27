@@ -158,3 +158,43 @@ def test_no_route_fails_the_sky_step(monkeypatch, tmp_path):
     monkeypatch.setattr(xsky.subprocess, 'run', lambda *a, **k: pytest.fail('lvmskyml was run'))
     with pytest.raises(xsky.XSkyError, match='reduce this exposure again later'):
         xsky.run_skyml('in.fits', tmp_path / 'out.fits', tmp_path)
+
+
+def test_field_kept_in_advance(monkeypatch, tmp_path):
+    """ the sky step takes the stars in the fibers from the field file, and asks no service """
+    skyml_gaia = pytest.importorskip('lvmskyml.medians.gaia')
+    monkeypatch.setenv('LVM_GAIA_CACHE_DIR', str(tmp_path / 'cache'))
+    slit = Table({'fiberid': [1, 2], 'telescope': ['Sci', 'SkyE'], 'ra': [10.0, 40.0], 'dec': [-60.0, 10.0]})
+    frame = tmp_path / 'lvmCFrame-00000077.fits'
+    fits.HDUList([fits.PrimaryHDU(header=fits.Header({'EXPOSURE': 77})),
+                  fits.BinTableHDU(slit, name='SLITMAP')]).writeto(frame)
+    circles = [skygaia.field_circle('Sci', 10.0, -60.0), skygaia.field_circle('SkyE', 40.0, 10.0)]
+    skygaia.write_field(77, circles, _stars([40.0, 40.03], [10.0, 10.0]), 'MAST')
+    monkeypatch.setattr(skygaia, 'fetch_circles', lambda *a: pytest.fail('a service was asked'))
+    assert skygaia.cache_fiber_stars(frame) == 'field file'
+    assert skyml_gaia.cached_sources(frame)['source_id'].tolist() == [1]
+
+
+def test_field_that_does_not_cover_the_fibers(monkeypatch, tmp_path, slitmap):
+    pytest.importorskip('lvmskyml.medians.gaia')
+    monkeypatch.setenv('LVM_GAIA_CACHE_DIR', str(tmp_path))
+    frame = tmp_path / 'lvmCFrame-00000077.fits'
+    fits.HDUList([fits.PrimaryHDU(header=fits.Header({'EXPOSURE': 77})),
+                  fits.BinTableHDU(slitmap, name='SLITMAP')]).writeto(frame)
+    skygaia.write_field(77, [skygaia.field_circle('SkyE', 40.0, 10.0)], _stars([40.0], [10.0]), 'MAST')
+    monkeypatch.setattr(skygaia, 'fetch_circles', lambda circles, what: (_stars([40.0], [10.0]), 'AIP'))
+    assert skygaia.cache_fiber_stars(frame) == 'AIP'
+
+
+def test_field_covered():
+    circle = skygaia.field_circle('Sci', 10.0, -60.0)
+    dithered = skygaia.field_circle('Sci', 10.0, -60.0 + 22 / 3600)
+    assert skygaia.field_covered(dithered, [circle]) == circle
+    assert skygaia.field_covered(skygaia.field_circle('Sci', 10.0, -59.97), [circle]) is None
+    assert skygaia.field_covered(skygaia.field_circle('SkyE', 10.0, -60.1), [circle]) == circle
+
+
+def test_damaged_field_file(tmp_path):
+    assert skygaia.read_field(5, tmp_path) == (None, None)
+    skygaia.field_file(5, tmp_path).write_text('not FITS')
+    assert skygaia.read_field(5, tmp_path) == (None, None)

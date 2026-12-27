@@ -12,8 +12,14 @@ Gaia DR3 bulk files at ESA, which depend on no query service.
 Every route is asked for all the stars in a few circles, one around the fibers of each telescope
 (one around each standard star); the stars are then matched to the fibers here, so that the
 result does not depend on the route.
+
+The exact fiber positions are known only once an exposure is reduced. ``drp gaia-cache --fetch``
+therefore keeps all the stars in circles somewhat larger than the fields, around the positions of
+the telescopes, in ``lvmGAIA-field-<expnum>.fits``; the sky step takes the stars in the fibers
+from that file and then needs no service.
 """
 
+import os
 import pathlib
 import urllib.request
 import warnings
@@ -47,6 +53,12 @@ JOB_MAX_ROWS = 3_000_000
 GAIA_SOURCE_BULK_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/gaia_source/"
 
 
+def _positions(slitmap):
+    """Right ascension and declination of the fibers, and which have a position."""
+    ra, dec = (np.ma.filled(np.ma.asarray(slitmap[c], dtype=float), np.nan) for c in ("ra", "dec"))
+    return ra, dec, np.isfinite(ra) & np.isfinite(dec) & ~((ra == 0) & (dec == 0))  # (0, 0): a fiber not used
+
+
 def fiber_circles(slitmap):
     """Circles that hold all the fibers with a position.
 
@@ -55,9 +67,8 @@ def fiber_circles(slitmap):
     list[tuple[float, float, float]]
         Right ascension, declination and radius of each circle, in degrees.
     """
-    ra, dec = (np.ma.filled(np.ma.asarray(slitmap[c], dtype=float), np.nan) for c in ("ra", "dec"))
+    ra, dec, good = _positions(slitmap)
     telescope = np.char.strip(np.asarray(slitmap["telescope"]).astype(str))
-    good = np.isfinite(ra) & np.isfinite(dec) & ~((ra == 0) & (dec == 0))  # (0, 0): a standard-star fiber not used
     margin = APERTURE_ARCSEC / 3600 + 1e-3
     circles = []
     for tel in np.unique(telescope[good]):
@@ -209,8 +220,8 @@ def _merge(tables):
 
 def match_fibers(stars, slitmap, expnum):
     """The stars in each fiber, one row for each fiber and star, as lvmskyml's own query gives them."""
-    ra, dec = (np.ma.filled(np.ma.asarray(slitmap[c], dtype=float), np.nan) for c in ("ra", "dec"))
-    good = np.flatnonzero(np.isfinite(ra) & np.isfinite(dec))
+    ra, dec, good = _positions(slitmap)
+    good = np.flatnonzero(good)
     if len(stars) and len(good):
         i_star, i_fiber, _, _ = SkyCoord(ra[good], dec[good], unit="deg").search_around_sky(
             SkyCoord(stars["ra"], stars["dec"], unit="deg"), APERTURE_ARCSEC * u.arcsec)
@@ -225,41 +236,140 @@ def match_fibers(stars, slitmap, expnum):
     return matched
 
 
-def fetch_stars(slitmap, expnum):
-    """The Gaia stars in every fiber, from the first route that answers.
+def fetch_circles(circles, what):
+    """All the Gaia stars in the circles, from the first route that answers.
+
+    Parameters
+    ----------
+    circles : list[tuple[float, float, float]]
+        Right ascension, declination and radius of each circle, in degrees.
+    what : str
+        What the stars are for, for the messages.
 
     Returns
     -------
     tuple[astropy.table.Table, str]
-        The stars, and the route they came from.
+        The stars, and the route they came from. There can be stars outside the circles.
 
     Raises
     ------
     lvmdrp.core.fluxcal.GaiaUnavailable
         If no route answered.
     """
-    circles = fiber_circles(slitmap)
     # "ESA async", "AIP": the names flux calibration uses, so that a service that is down is not asked again
     routes = [("MAST", lambda: stars_from_mast(circles)),
               ("ESA async", lambda: stars_from_job(ESA_TAP, circles)),
               ("AIP", lambda: stars_from_job(fluxcal.AIP_TAP, circles)),
               ("ESA bulk", lambda: stars_from_bulk(circles))]
-    stars, route = fluxcal.query_gaia_routes(
-        f"the stars in the fibers of {expnum}",
-        [(name, lambda name=name, query=query: (query(), name)) for name, query in routes])
+    return fluxcal.query_gaia_routes(
+        what, [(name, lambda name=name, query=query: (query(), name)) for name, query in routes])
+
+
+def fetch_stars(slitmap, expnum):
+    """The Gaia stars in every fiber, and the route they came from (see :func:`fetch_circles`)."""
+    stars, route = fetch_circles(fiber_circles(slitmap), f"the stars in the fibers of {expnum}")
     return match_fibers(stars, slitmap, expnum), route
+
+
+# the stars of a field, kept in advance ---------------------------------------------------------
+
+# largest distance of a fiber center from the center of its telescope (deg), measured on 63 frames
+FIBER_REACH = {"Sci": 0.2472, "SkyE": 0.0412, "SkyW": 0.0412}
+# the circles kept are larger than the field by this (deg), so that a small change of the
+# position, or an exposure dithered from this one, needs no new query
+FIELD_MARGIN = 0.02
+# and a circle is good for a field that it covers with this left over (deg)
+FIELD_SPARE = 0.002
+
+
+def field_circle(telescope, ra, dec):
+    """The circle to keep the stars of, for a telescope pointed at a position (deg)."""
+    return float(ra), float(dec), FIBER_REACH[telescope] + APERTURE_ARCSEC / 3600 + FIELD_MARGIN
+
+
+def field_covered(circle, others):
+    """The first of the other circles that covers the field of ``circle`` (see :func:`field_circle`), or None."""
+    ra, dec, radius = circle
+    need = radius - FIELD_MARGIN + FIELD_SPARE
+    for other in others:
+        distance = SkyCoord(ra, dec, unit="deg").separation(SkyCoord(other[0], other[1], unit="deg")).deg
+        if distance + need <= other[2]:
+            return other
+    return None
+
+
+def fibers_covered(slitmap, circles):
+    """Whether every fiber with a position lies wholly in one of the circles."""
+    ra, dec, good = _positions(slitmap)
+    fibers = SkyCoord(ra[good], dec[good], unit="deg")
+    covered = np.zeros(len(fibers), dtype=bool)
+    for ra0, dec0, radius in circles:
+        covered |= fibers.separation(SkyCoord(ra0, dec0, unit="deg")).deg + APERTURE_ARCSEC / 3600 <= radius
+    return bool(covered.all())
+
+
+def in_circle(stars, circle):
+    """The stars in a circle."""
+    ra, dec, radius = circle
+    if not len(stars):
+        return stars
+    return stars[SkyCoord(stars["ra"], stars["dec"], unit="deg").separation(
+        SkyCoord(ra, dec, unit="deg")).deg <= radius]
+
+
+def field_file(expnum, cache_dir=None):
+    """The file of the stars kept in advance for an exposure."""
+    return pathlib.Path(cache_dir or get_gaia_cache_dir()) / f"lvmGAIA-field-{int(expnum):08d}.fits"
+
+
+def write_field(expnum, circles, stars, route, cache_dir=None):
+    """Keep all the stars of the circles, for :func:`cache_fiber_stars`; see :func:`field_file`."""
+    target = field_file(expnum, cache_dir)
+    header = fits.Header()
+    header["EXPNUM"] = int(expnum)
+    header["GAIADR"] = ("DR3", "Gaia data release")
+    header["ROUTE"] = (route, "where the stars came from")
+    stars = Table({c: np.asarray(stars[c], dtype=np.int64 if c == "source_id" else
+                                 np.float64 if c in ("ra", "dec") else np.float32) for c in COLUMNS})
+    table = Table(rows=[tuple(map(float, c)) for c in circles], names=("ra", "dec", "radius"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        fits.HDUList([fits.PrimaryHDU(header=header), fits.BinTableHDU(table, name="CIRCLES"),
+                      fits.BinTableHDU(stars, name="STARS")]).writeto(temporary, overwrite=True)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
+
+
+def read_field(expnum, cache_dir=None, stars=True):
+    """The circles kept in advance for an exposure and, unless ``stars`` is False, their stars.
+
+    ``(None, None)`` when there is no file, or it cannot be read.
+    """
+    try:
+        with fits.open(field_file(expnum, cache_dir)) as hdul:
+            circles = [tuple(map(float, row)) for row in hdul["CIRCLES"].data]
+            return circles, (Table(hdul["STARS"].data) if stars else None)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log.warning(f"cannot read {field_file(expnum, cache_dir)}: {e}")
+    return None, None
 
 
 def cache_fiber_stars(in_cframe):
     """Put the Gaia stars in the fibers of a CFrame into the Gaia cache, where lvmskyml reads them.
 
-    Nothing is asked when they are there already for these fiber positions. lvmskyml's own
+    Nothing is asked when they are there already for these fiber positions, or when the stars
+    of the field were kept in advance (:func:`write_field`). lvmskyml's own
     functions name, write and check the file, so that it is in the form the installed version reads.
 
     Returns
     -------
     str
-        ``cache``, or the route the stars came from.
+        ``cache``; ``field file``, for the stars kept in advance; or the route they came from.
 
     Raises
     ------
@@ -274,7 +384,13 @@ def cache_fiber_stars(in_cframe):
     header = fits.getheader(in_cframe)
     slitmap = Table.read(in_cframe, hdu="SLITMAP")
     expnum = int(header["EXPOSURE"])
-    stars, route = fetch_stars(slitmap, expnum)
+    circles, stars = read_field(expnum)
+    if circles is not None and fibers_covered(slitmap, circles):
+        stars, route = match_fibers(stars, slitmap, expnum), "field file"
+    else:
+        if circles is not None:
+            log.warning(f"the Gaia stars kept for {expnum} do not cover all its fibers: asked for again")
+        stars, route = fetch_stars(slitmap, expnum)
 
     if skyml_gaia.APERTURE_ARCSEC != APERTURE_ARCSEC:
         raise RuntimeError(f"lvmskyml uses fibers of {skyml_gaia.APERTURE_ARCSEC} arcsec, not {APERTURE_ARCSEC}")
