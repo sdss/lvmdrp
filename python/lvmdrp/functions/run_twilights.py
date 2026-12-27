@@ -26,6 +26,7 @@ from lvmdrp.core.spectrum1d import Spectrum1D
 from lvmdrp.core.rss import RSS, lvmFrame
 from lvmdrp.core.fluxcal import butter_lowpass_filter
 from lvmdrp.core.fit_profile import IFUGradient
+from lvmdrp.utils import progress
 from lvmdrp.core import dataproducts as dp
 from lvmdrp.core.plot import plt, slit, plot_gradient_fit, plot_flat_consistency, save_fig
 from lvmdrp import main as drp
@@ -262,6 +263,7 @@ def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float =
             unlit[i] = True
             log.warning(f"  for {expnum = } standard fiber {slitmap['orig_ifulabel'][i]} was named as exposed but is at "
                         f"{ratio:.3f} of its science neighbors: not lit, interpolated from its slit neighbors")
+            progress.note(f"WARNING standard fiber {slitmap['orig_ifulabel'][i]} not lit in twilight {expnum}")
     return unlit
 
 
@@ -443,6 +445,8 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     std_interpolated = select_allstd & mflat._mask.all(axis=1)
     mflat.setHdrValue("STDFMEAS", int((select_allstd & ~std_interpolated).sum()), "standard fibers with a measured flat")
     mflat.setHdrValue("STDFINTP", int(std_interpolated.sum()), "standard fibers interpolated from slit neighbors")
+    missing = sorted(int(label.split("-")[1]) for label in fibermap[std_interpolated]["orig_ifulabel"] if label.startswith("P1-"))
+    mflat.setHdrValue("STDFMISS", ",".join(map(str, missing)), "P1 standard fibers not measured")
     log.info(f"standard fibers: {(select_allstd & ~std_interpolated).sum()} measured, {std_interpolated.sum()} interpolated "
              f"({', '.join(fibermap[std_interpolated]['orig_ifulabel'])})")
     log.info(f"interpolating {mflat._mask.sum()} masked pixels ({mflat._mask.all(axis=1).sum()} fibers)")
