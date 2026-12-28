@@ -396,6 +396,10 @@ checked. If the table named there is missing or cannot be read, ``drp run`` stop
 start: get it with ``drp get-calibs``, or leave the name empty. The header keyword
 ``FLUXREF`` of the frames records the table used, or ``none``.
 
+An exposure whose science telescope has no position (``SCIRA`` and ``SCIDEC`` are 0) gets no
+``SCI`` calibration, because the stars in its field are not known. It is calibrated with the
+standard stars if it has them; otherwise ``FLUXCAL`` is ``NONE``.
+
 The field stars give a level that differs from that of ``MOD`` by a few percent and changes
 slowly with time. It is measured in the exposures that have both, reduced with a reference
 table, and added to the table::

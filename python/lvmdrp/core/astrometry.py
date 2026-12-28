@@ -70,7 +70,7 @@ def load_guider_header(in_guider_path):
     return mfheader
 
 
-def _valid_position(ra, dec):
+def valid_position(ra, dec):
     """True if a header RA/Dec pair holds a position (not missing, -999 or 0, 0)"""
     try:
         ra, dec = float(ra), float(dec)
@@ -111,7 +111,7 @@ def telescope_center(telescope, guider_header, header):
         label = telescope.upper()
         if telescope in ("SkyE", "SkyW"):
             ra_tel, dec_tel = header.get(f'TE{label}RA'), header.get(f'TE{label}DE')
-            if _valid_position(ra_tel, dec_tel):
+            if valid_position(ra_tel, dec_tel):
                 pa_obs = header.get(f'PO{label}PA', 0.0) or 0.0
                 return float(ra_tel), float(dec_tel), pa_obs, 'TES position'
         ra_obs = header.get(f'PO{label}RA', 0.0) or 0.0
@@ -309,7 +309,7 @@ def name_sky_fields(img, sky_fields=None, tolerance=SKY_NAME_TOLERANCE):
         else:
             names, positions = sky_fields
             ra, dec = hdr.get(f"{label}RA"), hdr.get(f"{label}DEC")
-            if not _valid_position(ra, dec):
+            if not valid_position(ra, dec):
                 outcome = "unmatched"
             else:
                 separation = SkyCoord(float(ra), float(dec), unit="deg").separation(positions).deg

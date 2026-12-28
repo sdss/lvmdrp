@@ -6,9 +6,11 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
+from astropy import units as u
 from astropy.table import Table
 
 from lvmdrp.core.fluxcal import GaiaXPSpectra
+from lvmdrp.functions import fluxCalMethod
 from lvmdrp.functions.fluxCalMethod import choose_field_stars, local_background, select_field_stars
 
 ARCSEC = 1 / 3600
@@ -185,3 +187,21 @@ def test_choose_field_stars_none(tmp_path):
     slitmap['targettype'], slitmap['fibstatus'] = ['science'] * len(FRA), 0
     assert len(choose_field_stars(7, RA0, DEC0, slitmap, cache_dir=str(tmp_path))[1]) == 0
     assert len(Table.read(tmp_path / '7_sci_stars.ecsv', format='ascii.ecsv')) == 0
+
+
+@pytest.mark.parametrize('position', [{'SCIRA': 0.0, 'SCIDEC': 0.0}, {}])
+def test_science_sensitivity_without_a_position(monkeypatch, position):
+    """Without a position of the science telescope no field star is looked for or measured."""
+    def not_called(*args, **kwargs):
+        raise AssertionError('looked for field stars without a position')
+
+    monkeypatch.setattr(fluxCalMethod, 'choose_field_stars', not_called)
+    slitmap = Table({'fiberid': [975], 'ra': [0.0] * u.deg, 'dec': [0.0] * u.deg})
+    header = {'EXPOSURE': 7355, 'EXPTIME': 10.0, 'CCD': 'b', 'SCIAM': 1.0, **position}
+    comments = []
+    rss = SimpleNamespace(_data=np.ones((1, 5)), _wave=np.arange(5.0), _header=header, _slitmap=slitmap,
+                          add_header_comment=comments.append)
+    res = Table({'SCI1SEN': np.full(5, np.nan)})
+    _, out = fluxCalMethod.science_sensitivity(rss, res, None, './')
+    assert np.isnan(out['SCI1SEN']).all()
+    assert len(comments) == 1
