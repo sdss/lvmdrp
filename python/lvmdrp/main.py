@@ -38,6 +38,7 @@ from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correc
 from lvmdrp.core import fluxcal, fluxref
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection, \
     sci_common_factor, reference_check, choose_field_stars
+from lvmdrp.utils import stopped
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
                                    update_summary_file, convert_h5_to_fits, drpall_path)
@@ -1419,8 +1420,7 @@ def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal
     # stitch channels
     fframe_paths = sorted(path.expand('lvm_frame', mjd=mjd, tileid=tileid, drpver=drpver, kind='FFrame-?', expnum=expnum))
     if len(fframe_paths) == 0:
-        log.error('No fframe files found.  Cannot join spectrograph channels. Exiting pipeline.')
-        return None
+        raise stopped.ReductionStopped('no lvmFFrame files, the channels cannot be joined')
 
     with Timer(name=f'Join Channels {expnum}', logger=log.info):
         cframe = join_spec_channels(in_fframes=fframe_paths, out_cframe=None, use_weights=True)
@@ -1636,8 +1636,7 @@ def science_reduction(expnum: int,
             with Timer(name='Stack Spectrographs '+xsci_path, logger=log.info):
                 stack_spectrographs(in_rsss=xsci_paths, out_rss=xsci_path)
             if not os.path.exists(xsci_path):
-                log.error(f'No stacked file found: {xsci_path}. Skipping remaining pipeline.')
-                return
+                raise stopped.ReductionStopped(f'no stacked file {os.path.basename(xsci_path)}')
 
             # wavelength calibrate
             with Timer(name='Wavelengths '+wsci_path, logger=log.info):
@@ -1692,8 +1691,7 @@ def science_reduction(expnum: int,
 
     if from_cframe:
         if not os.path.isfile(cframe_path):
-            log.error(f"no lvmCFrame to start from: {cframe_path}")
-            return
+            raise stopped.ReductionStopped(f'no lvmCFrame to start from: {os.path.basename(cframe_path)}')
         cframe = lvmCFrame.from_file(cframe_path)
         if 'HIERARCH SKYPLANE Z GX' not in cframe._header:
             with Timer(name='Sky-line planes '+cframe_path, logger=log.info):
@@ -2043,6 +2041,9 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             if sky_method is not None:
                 kwargs['skymethod'] = sky_method
             for expnum in sci['expnum'].unique():
+                # a trial that writes other files says nothing about the exposure
+                if not new_cframe:
+                    stopped.started(drpver, tileid, mjd, expnum)
                 with Timer(name=f'Reduction EXPNUM {expnum}', logger=log.info):
                     try:
                         completed = science_reduction(expnum,
@@ -2072,18 +2073,58 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                         update_error_file(tileid, mjd, expnum, trace)
                         log.info(f"the log file can be found here: {logfile_path}")
                         outcomes[int(expnum)] = 'failed'
+                        if not new_cframe:
+                            _summarize_stopped(tileid, mjd, expnum, e, skip_drpall=skip_drpall, cframe=skip_skysub)
                         continue
                     if completed is True:
                         outcomes[int(expnum)] = 'done'
+                        if not new_cframe:
+                            stopped.finished(drpver, tileid, expnum)
                     else:
                         log.error(f'the reduction of exposure {expnum} stopped before its end')
                         outcomes[int(expnum)] = 'failed'
+                        if not new_cframe:
+                            _summarize_stopped(tileid, mjd, expnum, stopped.ReductionStopped('stopped before its end, see the log'),
+                                               skip_drpall=skip_drpall, cframe=skip_skysub)
 
         # create done status on successful run
         if not status_file_exists(tileid, mjd, status='error'):
             create_status_file(tileid, mjd, status='done')
 
     return outcomes
+
+
+def _calib_epoch(mjd: int) -> int:
+    """ The calibration epoch of a night, -999 if there is none (which may be why an exposure stopped) """
+    try:
+        return int(get_master_mjd(mjd))
+    except Exception:
+        return -999
+
+
+def _summarize_stopped(tileid: int, mjd: int, expnum: int, error: Exception, skip_drpall: bool = False,
+                       cframe: bool = False):
+    """ Records why the reduction of an exposure stopped, on disk and in the drpall
+
+    Parameters
+    ----------
+    tileid, mjd, expnum : int
+        the exposure
+    error : Exception
+        what stopped it
+    skip_drpall : bool, optional
+        leave the drpall as it is; ``drp summary`` adds the row later, by default False
+    cframe : bool, optional
+        the summary of the lvmCFrames (a run without sky subtraction), by default False
+    """
+    reason = stopped.stopped(drpver, tileid, mjd, expnum, error)
+    if skip_drpall:
+        return
+    try:
+        update_summary_file(None, tileid=tileid, mjd=mjd, expnum=expnum, master_mjd=_calib_epoch(mjd),
+                            stopped=reason, cframe=cframe)
+    except Exception as err:
+        log.error(f"could not add the stopped exposure {expnum} to the drpall: {err}")
 
 
 def _science_expnums(frames: pd.DataFrame) -> set:
@@ -2189,8 +2230,22 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
             failed.append(sframe_path)
             continue
 
+    # exposures whose last reduction did not finish; an lvmSFrame of theirs is from an earlier one
+    records = stopped.read_records(drp_version)
+    nstopped = 0
+    for record in records:
+        try:
+            update_summary_file(None, tileid=record['tileid'], mjd=record['mjd'], expnum=record['expnum'],
+                                master_mjd=_calib_epoch(record['mjd']), drpver=drp_version, output_dir=output_dir,
+                                stopped=record['reason'], cframe=cframe)
+            nstopped += 1
+        except Exception as e:
+            log.error(f"while adding the stopped exposure {record['expnum']} to the drpall: {e}")
+    if records:
+        log.warning(f"{nstopped} exposures whose reduction did not finish (column `stopped`)")
+
     log.info(f"finished summarizing {nframes-nfailed} lvm{kind}s in {drpall_h5}")
-    if nfailed == nframes:
+    if nfailed == nframes and not nstopped:
         log.error("all attempted frames failed:")
         log.error(f"{failed = }")
         return

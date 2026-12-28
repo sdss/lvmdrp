@@ -93,6 +93,25 @@ Identification and DRP Status
      - ``OBSTIME``
      -
 
+.. _summary-stopped:
+
+Exposures That Stopped
+~~~~~~~~~~~~~~~~~~~~~~
+
+An exposure whose reduction stopped has a row too, although it has no lvmSFrame:
+
+- ``status``: 2 if the reduction finished, 4 if it stopped, 1 if it started and nothing is known of its end
+  (it is running, or the process was killed)
+- ``stopped``: why it stopped, ``None`` if it finished
+- ``filename`` and ``location`` are ``None``, and the columns from the header -999 or ``None``
+
+**Select** ``status == 2`` **to get the exposures that have an lvmSFrame.**
+
+The reason comes from a record that the run writes, ``<tilegrp>/<tileid>/logs/lvm-stopped-<expnum>.json``
+(:mod:`lvmdrp.utils.stopped`). It is removed when a later reduction of the exposure finishes. ``drp summary`` reads
+the records as well, so the rows are there also after a run on a cluster. Exposures left out on purpose
+(excluded, or marked as bad in the raw data) are not listed.
+
 .. _summary-quality-flags:
 
 Quality Flags

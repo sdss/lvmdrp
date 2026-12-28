@@ -28,6 +28,7 @@ from lvmdrp.utils.bitmask import (
 )
 from lvmdrp import log, __version__, path
 from lvmdrp.utils.hdrfix import apply_hdrfix
+from lvmdrp.utils.stopped import MAX_REASON, NOT_FINISHED
 from lvmdrp.utils.convert import dateobs_to_sjd, correct_sjd, tileid_grp
 
 pd.set_option('io.hdf.default_format', 'table')
@@ -1551,23 +1552,8 @@ def _geocoronal_columns() -> dict:
     return geocoronal_columns()
 
 
-def _collect_header_data(filename: str) -> dict:
-    """ Collect the relevant header information from a file
-
-    Get the relevant header keys from the lvmSFrame (or lvmCFrame) file.  Remaps
-    some of the keys into new, cleaner column names for the summary
-    file.
-
-    Parameters
-    ----------
-    filename : str
-        the lvmSFrame or lvmCFrame filename
-
-    Returns
-    -------
-    dict
-        the extracted header key/values
-    """
+def _header_columns() -> dict:
+    """ The drpall columns taken from the header of a frame: {column: keyword} """
     hdr_dict_mapping = {'drpver': 'DRPVER', 'drpqual': 'DRPQUAL', 'drpchk': 'DRPCHK',
                         'drpqual_b': 'DRPQUALB', 'drpqual_r': 'DRPQUALR', 'drpqual_z': 'DRPQUALZ',
                         'drpchk_b': 'DRPCHKB', 'drpchk_r': 'DRPCHKR', 'drpchk_z': 'DRPCHKZ',
@@ -1615,6 +1601,27 @@ def _collect_header_data(filename: str) -> dict:
     hdr_dict_mapping.update({k: v[0] for k, v in _correction_columns().items()})
     # the geocoronal Halpha estimate of each telescope
     hdr_dict_mapping.update({k: v[0] for k, v in _geocoronal_columns().items()})
+    return hdr_dict_mapping
+
+
+def _collect_header_data(filename: str) -> dict:
+    """ Collect the relevant header information from a file
+
+    Get the relevant header keys from the lvmSFrame (or lvmCFrame) file.  Remaps
+    some of the keys into new, cleaner column names for the summary
+    file.
+
+    Parameters
+    ----------
+    filename : str
+        the lvmSFrame or lvmCFrame filename
+
+    Returns
+    -------
+    dict
+        the extracted header key/values
+    """
+    hdr_dict_mapping = _header_columns()
 
     with fits.open(filename) as hdulist:
         hdr = hdulist['PRIMARY'].header
@@ -1668,7 +1675,8 @@ def drpall_path(drpver: str, cframe: bool = False, output_dir: str = None) -> st
 
 
 def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expnum: int = None,
-                        master_mjd: int = None, drpver: str = None, output_dir: str = None):
+                        master_mjd: int = None, drpver: str = None, output_dir: str = None,
+                        stopped: str = None, cframe: bool = False):
     """ Update the DRPall summary file
 
     Update the LVM DRPall summary file with a new row of data for a given lvmSFrame file.
@@ -1681,7 +1689,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     Parameters
     ----------
     filename : str
-        the lvmSFrame or lvmCFrame filepath
+        the lvmSFrame or lvmCFrame filepath; None for an exposure that stopped
     tileid : int, optional
         the tileid of the exposure, by default None
     mjd : int, optional
@@ -1693,6 +1701,11 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     output_dir : str, optional
         write the drpall summary file to this directory instead of the standard
         SAS redux location, by default None (use the standard location)
+    stopped : str, optional
+        why the reduction of the exposure stopped: it gets a row with what is known of it, ``status``
+        FAILED (or IN_PROGRESS, if it only started) and this text in ``stopped``; by default None
+    cframe : bool, optional
+        for an exposure that stopped, use the summary of the lvmCFrames, by default False
     """
     # get DRP version
     drpver = drpver or DRPVER
@@ -1709,16 +1722,24 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     row = row[['tilegrp', 'tileid', 'mjd', 'expnum', 'exptime', 'stage', 'status', 'drpqual']]
 
     # collect header info
-    hdr_data = _collect_header_data(filename)
+    hdr_data = _collect_header_data(filename) if stopped is None else dict.fromkeys(_header_columns())
 
     # add additional metadata
     # get SAS location and name
-    kind = 'CFrame' if os.path.basename(filename).startswith('lvmCFrame') else 'SFrame'
+    if stopped is None:
+        cframe = os.path.basename(filename).startswith('lvmCFrame')
+        status = ReductionStatus.FINISHED
+    else:
+        status = ReductionStatus.IN_PROGRESS if stopped == NOT_FINISHED else ReductionStatus.FAILED
+    kind = 'CFrame' if cframe else 'SFrame'
     location = path.location("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=kind)
     name = path.name("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=kind)
     gdr_location = path.location('lvm_agcam_coadd', mjd=mjd, specframe=expnum, tel='sci')
-    hdr_data['filename'] = name
-    hdr_data['location'] = location
+    # an exposure that stopped has no file
+    hdr_data['filename'] = name if stopped is None else 'None'
+    hdr_data['location'] = location if stopped is None else 'None'
+    hdr_data['status'] = status.value
+    hdr_data['stopped'] = 'None' if stopped is None else stopped[:MAX_REASON]
     hdr_data['agcam_location'] = gdr_location
     hdr_data['calib_mjd'] = master_mjd
     hdr_data['calibdir'] = get_masters_dir() or ''
@@ -1784,7 +1805,17 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
                     'object': 24, 'filename': 120, 'obstime': 23, 'drpver': 15,
                     'qaqual': 8, 'qaflag': 8, 'fluxcal': 5, 'fluxcal_b': 5, 'fluxcal_r': 5, 'fluxcal_z': 5, 'sci_astsrc': 15, 'skye_astsrc': 15, 'skyw_astsrc': 15}
     min_itemsize.update({colname: 12 for colname, (_, dt) in corrections.items() if dt == 'str'})
+    min_itemsize['stopped'] = MAX_REASON
     min_itemsize.update({f'sci_flag_{channel}': 10 for channel in 'brz'})
+
+    if stopped is not None:
+        # nothing came from a header: keep the type that each column has for the other exposures
+        strings = set(min_itemsize) | {c for c, (_, dt) in _geocoronal_columns().items() if dt == 'str'}
+        for colname in _header_columns():
+            if colname in strings:
+                df[colname] = df[colname].replace(-999, 'None').astype(str)
+            else:
+                df[colname] = pd.to_numeric(df[colname])
 
     # write to pytables hdf5
     try:
