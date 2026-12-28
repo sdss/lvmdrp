@@ -430,8 +430,11 @@ reference.
 Quality of the SCI Calibration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``SCI`` is applied when the standard stars can't be used, whatever its quality. The header of
-the frames and the summary file say how far to trust it, for each channel ``<C>``:
+``SCI`` is applied when the standard stars can't be used, also when its quality is poor. There
+is one exception: a mean sensitivity above 1e-12 erg / (ct cm2), more than 10 times the normal
+value. If ``SCI`` is ``ok`` it is kept, since the exposure may have lost most of its light; if it
+is ``unreliable``, ``STD`` is used in all three channels. The header of the frames and the
+summary file say how far to trust ``SCI``, for each channel ``<C>``:
 
 - ``SCINST<C>``: the number of field stars used;
 - ``SCIERR<C>``: the error in percent expected from the scatter between the stars, their number
