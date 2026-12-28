@@ -43,11 +43,16 @@ from lvmdrp import log
 from lvmdrp.core.plot import plt, create_subplots, save_fig
 from lvmdrp.core.constants import get_masters_dir
 from lvmdrp.qa import quality
+from lvmdrp.utils.bitmask import ChannelQuality
 
 description = "provides flux calibration tasks"
 
 # Default PWV value [mm] used when PWV calculation fails for all standard stars
 DEFAULT_PWV = 15.0
+
+# fewest good standard stars for STD and MOD, and for MOD if a camera is masked: its stars are lost in all channels
+MIN_STANDARDS = 8
+MIN_STANDARDS_MASKED = 6
 
 # Telluric-free continuum regions for PWV fitting (wavelengths in Angstroms)
 # Regions between these windows contain telluric absorption (O2, H2O bands)
@@ -526,10 +531,10 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             log.warning("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             rss.add_header_comment("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             method = 'SCI'
-        # fall back to science field if less than 8 standard stars
-        elif (~np.isnan(sens_arr).all(axis=0)).sum() < 8:
-            log.warning("less than 8 good standard fibers, falling back to science field calibration")
-            rss.add_header_comment("less than 8 good standard fibers, falling back to science field calibration")
+        # fall back to science field if there are too few standard stars
+        elif (~np.isnan(sens_arr).all(axis=0)).sum() < MIN_STANDARDS:
+            log.warning(f"less than {MIN_STANDARDS} good standard fibers, falling back to science field calibration")
+            rss.add_header_comment(f"less than {MIN_STANDARDS} good standard fibers, falling back to science field calibration")
             method = "SCI"
 
     if method == 'MOD':
@@ -587,11 +592,11 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             log.warning("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             rss.add_header_comment("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             method = 'SCI'
-        # fall back to science field if less than 8 standard stars
-        elif (~np.isnan(sens_arr).all(axis=0)).sum() < 8:
+        # fall back to science field if there are too few standard stars
+        elif (~np.isnan(sens_arr).all(axis=0)).sum() < (min_standards := fframe._header.get("MODMIN", MIN_STANDARDS)):
             log.warning(f"{(~np.isnan(sens_arr).all(axis=0)).sum()} good standard fibers")
-            log.warning("less than 8 good standard fibers, falling back to science field calibration")
-            rss.add_header_comment("less than 8 good standard fibers, falling back to science field calibration")
+            log.warning(f"less than {min_standards} good standard fibers, falling back to science field calibration")
+            rss.add_header_comment(f"less than {min_standards} good standard fibers, falling back to science field calibration")
             method = "SCI"
 
     # fall back to science ifu field stars if above failed or if instructed to use this method
@@ -765,6 +770,22 @@ def logscale_to_linear(wl_regular, wl_log, flux_log, shift=0):
     #print(np.exp(wl_log[rec]+shift))
     flux = np.interp(wl_regular, np.exp(wl_log[rec]+shift), flux_log[rec])
     return flux
+
+def _min_standards(in_rss):
+    """Fewest standard stars for MOD in an exposure: fewer if a camera is masked because it lacks a calibration
+
+    Parameters
+    ----------
+    in_rss : list of str
+        the files of the three channels; a camera masked in one of them costs its stars in all
+    """
+    for path in in_rss:
+        header = fits.getheader(path)
+        flags, _ = quality.read(header, header["CCD"][0].lower())
+        if ChannelQuality.CALIBMISSING in flags:
+            return MIN_STANDARDS_MASKED
+    return MIN_STANDARDS
+
 
 def prepare_spec(in_rss, width=3):
     '''
@@ -1334,6 +1355,8 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
     GAIA_CACHE_DIR = "./" if GAIA_CACHE_DIR is None else GAIA_CACHE_DIR
     log.info(f"Using Gaia CACHE DIR '{GAIA_CACHE_DIR}'")
 
+    min_standards = _min_standards(in_rss)
+
     # Prepare the spectra
     (w, nns, gaia_ids, fibers, std_spectra_all_bands, normalized_spectra_unconv_all_bands,
      normalized_spectra_all_bands, std_errors_all_bands, lsf_all_bands,
@@ -1731,6 +1754,7 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
         pwv_mean_err = -999.9 if np.isnan(pwv_mean_err) else pwv_mean_err
         pwv_median_err = -999.9 if np.isnan(pwv_median_err) else pwv_median_err
 
+        rss.setHdrValue("MODMIN", min_standards, "fewest standard stars for MOD")
         rss.setHdrValue("PWV_MEAN", pwv_mean, "Mean PWV value (-999.9 if failed)")
         rss.setHdrValue("PWV_MED", pwv_median, "Median PWV value (-999.9 if failed)")
         rss.setHdrValue("PWV_STD", pwv_std, "Std dev of PWV (-999.9 if failed)")

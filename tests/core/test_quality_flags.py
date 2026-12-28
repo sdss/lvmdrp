@@ -365,3 +365,25 @@ def test_standard_star_without_data(tmp_path, monkeypatch, lost):
         assert [len(channel) for channel in kind] == [2, 2, 2]
     for channel in original:
         assert np.median(channel[1]) / np.median(channel[0]) == pytest.approx(3.0, rel=1e-3)
+
+
+@pytest.mark.parametrize('stars, masked, method', [
+    (8, False, 'MOD'), (7, False, 'SCI'), (7, True, 'MOD'), (6, True, 'MOD'), (5, True, 'SCI')])
+def test_fewest_standards_with_a_masked_camera(tmp_path, monkeypatch, stars, masked, method):
+    """ the stars lost with a camera of one channel are lost in all of them: MOD is kept with fewer """
+    class NoTellurics:
+        def match_to_data(self, wave, *args, **kwargs):
+            return np.ones_like(wave)
+    monkeypatch.setattr(fluxcal, 'TelluricCalculator', NoTellurics)
+    files = [_h_file(tmp_path / f'lvm-hobject-{c}-00000001.fits', GOOD, GOOD, channel=c) for c in 'br']
+    with fits.open(files[1], mode='update') as hdul:
+        quality.record(hdul[0].header, 'CALIBMISSING', masked, 'r')
+    minimum = fluxCalMethod._min_standards(files)
+    assert minimum == (6 if masked else 8)
+    with fits.open(files[0], mode='update') as hdul:
+        hdul[0].header['MODMIN'] = minimum
+        for i in range(1, stars + 1):
+            hdul['FLUXCAL_MOD'].data[f'STD{i}SEN'] = GOOD
+    fframe = apply_fluxcal(in_rss=files[0], out_fframe=str(tmp_path / 'f.fits'), method='MOD')
+    assert fframe._header['FLUXCAL'] == method
+    assert _names(fframe._header, 'b') >= ({'FLUXCALFALLBACK'} if method == 'SCI' else set())
