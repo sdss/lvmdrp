@@ -387,3 +387,18 @@ def test_fewest_standards_with_a_masked_camera(tmp_path, monkeypatch, stars, mas
     fframe = apply_fluxcal(in_rss=files[0], out_fframe=str(tmp_path / 'f.fits'), method='MOD')
     assert fframe._header['FLUXCAL'] == method
     assert _names(fframe._header, 'b') >= ({'FLUXCALFALLBACK'} if method == 'SCI' else set())
+
+
+def test_calibration_problems():
+    errors = {'b': [], 'r': ['bias', 'twilight'], 'z': []}
+    header = fits.Header()
+    quality.start(header)
+    # no list: not checked
+    quality.record_calibration_problems(header, None, 'r')
+    assert 'DRPCHKR' not in header
+    for channel in 'br':
+        quality.record_calibration_problems(header, errors, channel)
+        assert _names(header, channel, checks=True) == {'CALIBPROBLEM'}
+    assert _names(header, 'b') == set() and 'B CALIB PROBLEM' not in header
+    assert _names(header, 'r') == {'CALIBPROBLEM'} and header['R CALIB PROBLEM'] == 'bias, twilight'
+    assert _names(header) == {'CHANNELR'}

@@ -291,6 +291,22 @@ def test_tag_epoch_masters_replaces_links(source_set, tmp_path):
     assert 'epoch 60465: copied from cstag1: bias, centroids' in (out / 'README.txt').read_text()
     assert not any(calibset.check_calibration_set(str(out)).values())
     assert calibset.read_manifest(str(out))[os.path.join('60465', 'lvm-mwave-z3.fits')]['type'] == 'file'
+    # with the list of problems of the epoch
+    assert os.path.join('60465', 'lvm-mproblems-all.fits') in calibset.read_manifest(str(out))
+
+
+def test_old_list_of_problems_is_removed_if_no_new_one(source_set, tmp_path, monkeypatch):
+    from lvmdrp.qa import calib_problems
+    (source_set / '60465' / 'lvm-mproblems-all.fits').write_text('of the old masters')
+    out = _linked_set(source_set, tmp_path)
+    _reduction_masters('cstag7', 60465, kinds=calibset.TAG_MASTERS)
+    def fails(*args, **kwargs):
+        raise OSError('no')
+    monkeypatch.setattr(calib_problems, 'write_set_problems', fails)
+    assert len(calibset.tag_epoch_masters(str(out), 'cstag7', 60465)['copied']) == 57
+    assert not os.path.lexists(out / '60465' / 'lvm-mproblems-all.fits')
+    assert (source_set / '60465' / 'lvm-mproblems-all.fits').read_text() == 'of the old masters'
+    assert not any(calibset.check_calibration_set(str(out)).values())
 
 
 def test_tag_epoch_masters_refuses_sandbox_calib(source_set, monkeypatch):

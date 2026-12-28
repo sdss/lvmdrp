@@ -14,6 +14,10 @@ Each problem has a level:
 The long-term build writes the list of its epoch beside its log (:func:`epoch_problems_path`);
 :func:`set_problems` makes one list for all the epochs of a build or calibration set. Everything is
 read from the files a build leaves, so the list can also be made for an older one.
+
+A calibration set has a list for each epoch beside the masters (:func:`write_set_problems`), as a table.
+The reduction of a science exposure reads it to flag the channels with an ``ERROR``
+(:func:`lvmdrp.qa.quality.record_calibration_problems`).
 """
 
 import os
@@ -25,16 +29,19 @@ from astropy.io import fits
 from lvmdrp import log
 from lvmdrp.core.constants import CAMERAS
 from lvmdrp.qa.calibrations import (MASTER_KINDS, epoch_progress_path, epoch_summary_path, frame_qa_path,
-                                    master_path, read_qa_table)
+                                    master_path, read_qa_table, write_qa_table)
 from lvmdrp.utils.bitmask import QualityFlag
 
 
-COLUMNS = ['epoch', 'level', 'calib', 'problem']
+COLUMNS = ['epoch', 'level', 'calib', 'problem', 'channels']
 LEVELS = ('ERROR', 'WARNING')
 CALIBS = ('build', 'bias', 'trace', 'wave', 'dome', 'twilight')
 # calibration each kind of master belongs to
 KIND_CALIB = {'bias': 'bias', 'centroids': 'trace', 'sigmas': 'trace', 'wave': 'wave', 'lsf': 'wave',
               'fiberflat_twilight': 'twilight'}
+
+# list of an epoch in a calibration set, named like the masters so that drp get-calibs downloads it with them
+PROBLEMS_LIST = 'lvm-mproblems-all.fits'
 
 # standard fibers of the ring in use, one lit per twilight, and arcs of a complete set (one per standard fiber)
 N_STANDARDS = 12
@@ -46,11 +53,14 @@ MIN_BIAS = 30
 
 _SKIPPED_RE = re.compile(r'^(?P<what>.*\barc \d+ skipped) in camera (?P<camera>[brz][123])$')
 _LAMPS_RE = re.compile(r'^(?P<what>.*\b)arc (?P<expnum>\d+) (?P<has>has (lamps|no camera) .*)$')
+_STOPPED_RE = re.compile(r'^STOPPED in step (?P<step>\w+)')
 _UNLIT_RE = re.compile(r'^standard fiber (?P<fiber>P\d-\d+) not lit in twilight (?P<expnum>\d+)')
 
 
-def _problem(epoch, level, calib, problem):
-    return {'epoch': int(epoch), 'level': level, 'calib': calib, 'problem': problem}
+def _problem(epoch, level, calib, problem, cameras='brz'):
+    """One row of the table; `cameras` are the cameras or channels that have the problem"""
+    channels = ''.join(c for c in 'brz' if any(name.startswith(c) for name in cameras))
+    return {'epoch': int(epoch), 'level': level, 'calib': calib, 'problem': problem, 'channels': channels}
 
 
 def _table(rows):
@@ -79,7 +89,7 @@ def build_problems(epoch, drpver, redux_dir=None):
     Returns
     -------
     pandas.DataFrame
-        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``
+        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``, ``channels``
     """
     path = epoch_progress_path(epoch, drpver, redux_dir=redux_dir)
     if not os.path.isfile(path):
@@ -116,7 +126,7 @@ def build_problems(epoch, drpver, redux_dir=None):
         arcs = f'arc {expnums[0]} {has}' if len(expnums) == 1 else f'arcs {", ".join(expnums)}: each {has}'
         rows.append(_problem(epoch, 'WARNING', step, f'{what}{arcs}'))
     for (step, what), cameras in skipped.items():
-        rows.append(_problem(epoch, 'WARNING', step, f'{what} in camera {", ".join(dict.fromkeys(cameras))}'))
+        rows.append(_problem(epoch, 'WARNING', step, f'{what} in camera {", ".join(dict.fromkeys(cameras))}', cameras))
     by_step = {}
     for (step, fiber), expnums in unlit.items():
         by_step.setdefault(step, []).append(f'{fiber} ({", ".join(map(str, sorted(expnums)))})')
@@ -132,7 +142,7 @@ def _few(epoch, calib, what, numbers, expected):
     for n in sorted({n for n in numbers.values() if n is not None and n < expected}):
         cameras = [c for c, m in numbers.items() if m == n]
         rows.append(_problem(epoch, 'WARNING', calib, f'master {what} made from {n} exposures (fewer than {expected}): '
-                             f'{", ".join(cameras) if len(cameras) < len(CAMERAS) else "all cameras"}'))
+                             f'{", ".join(cameras) if len(cameras) < len(CAMERAS) else "all cameras"}', cameras))
     return rows
 
 
@@ -170,7 +180,7 @@ def master_problems(epoch, calib_dir=None, drpver=None, redux_dir=None):
     Returns
     -------
     pandas.DataFrame
-        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``
+        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``, ``channels``
     """
     rows, headers = [], {}
     for kind, per_camera in MASTER_KINDS.items():
@@ -184,10 +194,10 @@ def master_problems(epoch, calib_dir=None, drpver=None, redux_dir=None):
             try:
                 headers[kind, name] = fits.getheader(path, 0)
             except (OSError, ValueError) as e:
-                rows.append(_problem(epoch, 'ERROR', KIND_CALIB[kind], f'cannot read {os.path.basename(path)}: {e}'))
+                rows.append(_problem(epoch, 'ERROR', KIND_CALIB[kind], f'cannot read {os.path.basename(path)}: {e}', [name]))
         if missing:
             which = 'all' if len(missing) == len(names) else ', '.join(missing)
-            rows.append(_problem(epoch, 'ERROR', KIND_CALIB[kind], f'no master {kind}: {which}'))
+            rows.append(_problem(epoch, 'ERROR', KIND_CALIB[kind], f'no master {kind}: {which}', missing))
 
     for kind, expected in (('bias', MIN_BIAS), ('wave', N_ARCS)):
         numbers = {c: headers[kind, c].get('NFRAMES') for c in CAMERAS if (kind, c) in headers}
@@ -200,7 +210,7 @@ def master_problems(epoch, calib_dir=None, drpver=None, redux_dir=None):
             if problem is not None:
                 found.setdefault(problem, []).append(channel)
     for (level, text), channels in found.items():
-        rows.append(_problem(epoch, level, 'twilight', f'channel {", ".join(channels)}: {text}'))
+        rows.append(_problem(epoch, level, 'twilight', f'channel {", ".join(channels)}: {text}', channels))
     return _table(rows)
 
 
@@ -222,7 +232,7 @@ def frame_problems(epoch, drpver, redux_dir=None):
     Returns
     -------
     pandas.DataFrame
-        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``
+        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``, ``channels``
     """
     path = frame_qa_path(epoch, drpver, redux_dir=redux_dir)
     if not os.path.isfile(path):
@@ -257,7 +267,7 @@ def epoch_problems(epoch, calib_dir=None, drpver=None, redux_dir=None):
     Returns
     -------
     pandas.DataFrame
-        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``
+        one row per problem: ``epoch``, ``level``, ``calib``, ``problem``, ``channels``
     """
     tables = [master_problems(epoch, calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir)]
     if drpver is not None:
@@ -335,3 +345,93 @@ def write_epoch_problems(epoch, drpver, redux_dir=None):
     text = f'problems of epoch {epoch}: {errors} errors, {len(problems) - errors} warnings, listed in {path}'
     (log.error if errors else log.warning if len(problems) else log.info)(text)
     return path
+
+
+def set_problems_path(epoch, calib_dir=None):
+    """Path of the list of problems of an epoch in a calibration set, beside its masters"""
+    return os.path.join(os.path.dirname(master_path(epoch, 'bias', 'b1', calib_dir=calib_dir)), PROBLEMS_LIST)
+
+
+def _notes_of_copied(epoch, drpver, copied, redux_dir=None):
+    """Problems a build noted about the calibrations in `copied`, without those read from the masters"""
+    rows = []
+    for table in (build_problems(epoch, drpver, redux_dir=redux_dir), frame_problems(epoch, drpver, redux_dir=redux_dir)):
+        for row in table.to_dict('records'):
+            stopped = _STOPPED_RE.match(row['problem'])
+            if stopped and stopped['step'] in CALIBS:
+                # the steps before the one that stopped were finished
+                if any(CALIBS.index(calib) >= CALIBS.index(stopped['step']) for calib in copied):
+                    rows.append(row)
+            elif row['calib'] == 'build' or row['calib'] in copied:
+                rows.append(row)
+    return rows
+
+
+def write_set_problems(epoch, calib_dir, drpver=None, kinds=(), redux_dir=None):
+    """Writes the list of problems of an epoch of a calibration set, beside its masters.
+
+    The masters of the set are read again. What the builds noted is not in the masters: it is added for
+    the masters copied from a build, and kept from the list already there for the others. The list is
+    written also if it is empty, which says that the epoch was looked at.
+
+    Parameters
+    ----------
+    epoch : int
+        MJD of the calibration epoch
+    calib_dir : str
+        calibration set directory
+    drpver : str, optional
+        version label of the build some masters were copied from
+    kinds : iterable of str, optional
+        kinds of the masters copied from it, e.g. 'bias'
+    redux_dir : str, optional
+        reductions root directory for ``drpver``
+
+    Returns
+    -------
+    str
+        path of the list
+    """
+    path = set_problems_path(epoch, calib_dir)
+    copied = {KIND_CALIB.get(kind, 'trace') for kind in kinds}
+    replaced = copied | ({'build'} if copied >= set(KIND_CALIB.values()) else set())
+    rows = master_problems(epoch, calib_dir=calib_dir).assign(source='masters').to_dict('records')
+    if os.path.isfile(path):
+        old = read_qa_table(path)
+        rows += old[(old.source == 'build') & ~old.calib.isin(replaced)].to_dict('records')
+    if drpver is not None:
+        rows += [{**row, 'source': 'build'} for row in _notes_of_copied(epoch, drpver, copied, redux_dir=redux_dir)]
+    table = pd.DataFrame(rows, columns=COLUMNS + ['source']).drop_duplicates()
+    # never through a link, which leads to another calibration set
+    if os.path.islink(path):
+        os.remove(path)
+    write_qa_table(table, path)
+    errors = int((table.level == 'ERROR').sum())
+    (log.error if errors else log.info)(f'problems of epoch {epoch} in {calib_dir}: {errors} errors, '
+                                        f'{len(table) - errors} warnings')
+    return path
+
+
+def channel_errors(path):
+    """The calibrations with a problem of level ``ERROR``, for each channel.
+
+    Parameters
+    ----------
+    path : str
+        list of an epoch of a calibration set (:func:`set_problems_path`)
+
+    Returns
+    -------
+    dict or None
+        {channel: calibrations with an error, e.g. ['twilight']}; None if there is no list or it can't be read
+    """
+    if not os.path.isfile(path):
+        return None
+    try:
+        table = read_qa_table(path)
+        errors = [row for row in table.to_dict('records') if row['level'] == 'ERROR']
+        return {channel: list(dict.fromkeys(row['calib'] for row in errors if channel in row['channels']))
+                for channel in 'brz'}
+    except Exception as e:
+        log.warning(f'cannot read the problems of the calibrations in {path}: {e}')
+        return None

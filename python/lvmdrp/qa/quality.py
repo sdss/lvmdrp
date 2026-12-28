@@ -174,6 +174,28 @@ def record_missing_calibrations(header, missing, slitmap=None):
     record(header, 'CALIBMISSING', bool(missing), camera[0])
 
 
+def record_calibration_problems(header, errors, channel):
+    """Records whether the calibrations of a channel have a known problem of level ``ERROR``
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        header of the frame; the calibrations go into ``<channel> CALIB PROBLEM``
+    errors : dict or None
+        {channel: calibrations with an error} (:func:`lvmdrp.qa.calib_problems.channel_errors`); None if
+        the epoch has no list of problems: the check is not made
+    channel : str
+        'b', 'r' or 'z'
+    """
+    card = f'{channel.upper()} CALIB PROBLEM'
+    header.remove(card, ignore_missing=True)
+    if errors is None:
+        return
+    if errors[channel]:
+        header[f'HIERARCH {card}'] = (', '.join(errors[channel]), 'calibrations with a problem')
+    record(header, 'CALIBPROBLEM', bool(errors[channel]), channel)
+
+
 def uncalibrated_fibers(slitmap, channel):
     """Boolean mask of the fibers whose camera lacks a calibration, see :func:`record_missing_calibrations`"""
     return (fiber_flags(slitmap) & int(FiberQuality[f'CALIBMISSING{channel.upper()}'])) != 0

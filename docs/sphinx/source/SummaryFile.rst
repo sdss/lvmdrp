@@ -231,7 +231,7 @@ Channel:
      - The SCI flux calibration was used, and is unreliable (SCIFLG)
    * - ``CALIBPROBLEM``
      - 4096
-     - The calibrations used have a known problem (not set yet)
+     - The calibrations used have an ``ERROR`` in the list of problems of their epoch (:ref:`calibration-problems`); not checked if the epoch has no list
    * - ``CALIBMISSING``
      - 8192
      - A camera has no bias, pixel flat, pixel mask or gain; its fibers are masked

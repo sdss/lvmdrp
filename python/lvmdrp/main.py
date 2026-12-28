@@ -45,6 +45,8 @@ from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_mas
                                    update_summary_file, convert_h5_to_fits, drpall_path)
 from lvmdrp.utils.excludes import load_excludes, remove_excluded_frames
 from lvmdrp.utils.convert import tileid_grp
+from lvmdrp.qa.calib_problems import PROBLEMS_LIST, channel_errors
+from lvmdrp.qa.quality import record_calibration_problems
 from lvmdrp.utils.paths import get_master_mjd, mjd_from_expnum, get_calib_paths, group_calib_paths
 from lvmdrp.utils.timer import Timer
 
@@ -1638,6 +1640,9 @@ def science_reduction(expnum: int,
         mwave_groups = group_calib_paths(calibs["wave"])
         mlsf_groups = group_calib_paths(calibs["lsf"])
 
+        calib_errors = channel_errors(os.path.join(os.path.dirname(calibs["wave"]["b1"]), PROBLEMS_LIST))
+        if calib_errors is None:
+            log.warning(f"no list of problems for the calibrations of epoch {cals_mjd}")
         masked = []
         for channel in "brz":
             xsci_paths = sorted(path.expand('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
@@ -1669,6 +1674,10 @@ def science_reduction(expnum: int,
             # correct thermal shift in wavelength direction
             with Timer(name='Thermal Shifts '+frame_path, logger=log.info):
                 shift_wave_skylines(in_frame=frame_path, out_frame=frame_path)
+
+            # what is known to be wrong with the calibrations of the epoch
+            with fits.open(frame_path, mode="update") as frame:
+                record_calibration_problems(frame[0].header, calib_errors, channel)
 
             # cameras without all their calibrations
             masked += mask_uncalibrated_cameras(frame_path)

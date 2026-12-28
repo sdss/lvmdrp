@@ -393,6 +393,7 @@ def build_calibration_set(out_dir: str, source_dir: Optional[str] = None, master
                 os.remove(dst)
             shutil.copy2(src, dst)
             result['copied'].append(dst)
+        update_problems(out_dir, e, masters_from, result['kinds'][e])
     log.info(f'{result["links"]} links made, {len(result["copied"])} masters copied into {out_dir}')
 
     stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -554,6 +555,58 @@ def record_tagging(set_dir: str, command: str, lines: Sequence[str], copied: Seq
         log.info(f'{MANIFEST} of {set_dir} updated: {nrows} files')
 
 
+def update_problems(set_dir: str, epoch: int, masters_from: Optional[str] = None,
+                    kinds: Sequence[str] = ()) -> Optional[str]:
+    """Writes the list of problems of an epoch of a set again, after masters were copied into it.
+
+    See :func:`lvmdrp.qa.calib_problems.write_set_problems`. If that fails the old list is removed, since
+    it is about other masters; the masters stay.
+
+    Args:
+        set_dir: the calibration set.
+        epoch: the calibration epoch.
+        masters_from: the version label of the reduction the masters were copied from.
+        kinds: the kinds of master copied.
+
+    Returns:
+        The path of the list, None if it could not be written.
+    """
+    from lvmdrp.qa.calib_problems import set_problems_path, write_set_problems
+    try:
+        return write_set_problems(epoch, set_dir, drpver=masters_from, kinds=kinds)
+    except Exception as err:
+        log.error(f'epoch {epoch}: the list of problems could not be written: {err}')
+        path = set_problems_path(epoch, set_dir)
+        if os.path.lexists(path):
+            os.remove(path)
+        return None
+
+
+def write_problem_lists(calib_dir: str, epochs: Optional[Sequence[int]] = None, into_sandbox_calib: bool = False,
+                        accept_changes: bool = False) -> List[str]:
+    """Writes the lists of problems of a calibration set that has none, or brings them up to date.
+
+    Args:
+        calib_dir: the calibration set.
+        epochs: the epochs; default: all in the set.
+        into_sandbox_calib: allow writing into ``sandbox/calib``.
+        accept_changes: go ahead although the set differs from its manifest.
+
+    Returns:
+        The paths written.
+
+    Raises:
+        FileNotFoundError, ValueError, CalibrationSetChanged: as :func:`tag_epoch_masters`.
+    """
+    calib_dir = tag_target(calib_dir, into_sandbox_calib=into_sandbox_calib)
+    there = sorted(int(d) for d in os.listdir(calib_dir) if d.isdigit())
+    todo = [e for e in there if epochs is None or e in set(epochs)]
+    check = check_before_tagging(calib_dir, accept_changes=accept_changes)
+    written = [path for path in (update_problems(calib_dir, e) for e in todo) if path]
+    record_tagging(calib_dir, 'qa-calib-problems --into-set', [f'lists of problems of {len(written)} epochs'], written, check)
+    return written
+
+
 def tag_epoch_masters(calib_dir: str, masters_from: str, epoch: int, kinds: Sequence[str] = TAG_MASTERS,
                       into_sandbox_calib: bool = False, dry_run: bool = False,
                       accept_changes: bool = False) -> Dict:
@@ -615,8 +668,9 @@ def tag_epoch_masters(calib_dir: str, masters_from: str, epoch: int, kinds: Sequ
     links = sum(1 for w in result['replaced'].values() if w == 'link')
     log.info(f'epoch {epoch}: {len(result["copied"])} masters copied into {calib_dir}'
              + (f' ({links} in place of links)' if links else ''))
+    problems = update_problems(calib_dir, epoch, masters_from, result['kinds'])
     record_tagging(calib_dir, 'create-tag', [f'epoch {epoch}: copied from {masters_from}: {", ".join(result["kinds"])}'],
-                   result['copied'], check)
+                   result['copied'] + ([problems] if problems else []), check)
     return result
 
 

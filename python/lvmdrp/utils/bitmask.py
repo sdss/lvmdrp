@@ -187,7 +187,7 @@ class ChannelQuality(BaseBitmask):
     SATURATED = 1 << 9  # Many pixels of a camera are saturated.
     SKYFAIL = 1 << 10  # No sky subtracted from the science fibers.
     SCIUNRELIABLE = 1 << 11  # The SCI flux calibration was used, and is unreliable (SCIFLG).
-    CALIBPROBLEM = 1 << 12  # The calibrations used have a known problem (not set yet).
+    CALIBPROBLEM = 1 << 12  # The calibrations used have an ERROR in the list of problems of their epoch.
     CALIBMISSING = 1 << 13  # A camera without bias, pixel flat, pixel mask or gain, which is masked.
 
     @classproperty

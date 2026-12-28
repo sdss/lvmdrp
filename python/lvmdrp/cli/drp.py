@@ -1480,8 +1480,10 @@ def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kind
 @click.option('-d', '--drpver', type=str, default=None, help='Check the build of this pipeline version instead of a calibration set')
 @click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
 @click.option('-o', '--output', type=str, default='lvm-calibrations-problems.txt', help='Text file for the list')
+@click.option('--into-set', is_flag=True, default=False, help='Also write the list of each epoch into the set of --calib-dir, beside its masters, where the reductions read it')
+@click.option('--accept-changes', is_flag=True, default=False, help='With --into-set, go ahead although the set differs from its MANIFEST.csv')
 @cloup.constraint(mutually_exclusive, ['calib_dir', 'drpver'])
-def qa_calib_problems_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, output):
+def qa_calib_problems_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, output, into_set, accept_changes):
     """List what is wrong with the calibration epochs: one line per problem, the errors first.
 
     ERROR: do not use the calibration before someone has looked at it (a master is missing, or fewer than
@@ -1489,7 +1491,13 @@ def qa_calib_problems_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, out
     should be (standard fibers not lit, incomplete arc sets, few exposures, frames marked bad). With
     --drpver, the warnings of the build and its frame tables are read too; a calibration set holds only
     masters. Each long-term build writes the same list for its own epoch beside its log.
+
+    A calibration set has the list of each epoch beside its masters (lvm-mproblems-all.fits), written by
+    create-tag and build-calib-set; the reductions flag the channels with an ERROR (CALIBPROBLEM). For a
+    set made before that, --into-set writes the lists; the shared sandbox/calib is refused.
     """
+    if into_set and not calib_dir:
+        raise click.UsageError('--into-set needs --calib-dir, the set to write into')
     from lvmdrp.qa.calib_problems import problems_text, set_problems
     if not epochs:
         from lvmdrp.functions.run_calseq import load_epochs_file
@@ -1503,6 +1511,13 @@ def qa_calib_problems_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, out
         f.write(text)
     click.echo(text)
     click.echo(f'written to {output}')
+    if into_set:
+        from lvmdrp.utils.calibset import CalibrationSetChanged, write_problem_lists
+        try:
+            written = write_problem_lists(calib_dir, epochs, accept_changes=accept_changes)
+        except (CalibrationSetChanged, ValueError, FileNotFoundError) as err:
+            raise click.ClickException(str(err)) from err
+        click.echo(f'lists of {len(written)} epochs written into {calib_dir}')
 
 
 @cloup.command('qa-calib-check', short_help='Check the masters and frames of a calibration epoch and write a summary of the outliers', context_settings=dict(show_default=True))
