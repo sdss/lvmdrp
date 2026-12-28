@@ -21,8 +21,70 @@ def fake_env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_check_environment_no_problems(fake_env):
-    assert envcheck.check_environment() == []
+@pytest.fixture
+def calibrations(fake_env, monkeypatch):
+    """A calibration directory with every file, with a table and a sky model named, and one epoch of two in lvmcore"""
+    import lvmdrp
+    from lvmdrp.core import fluxref
+    from lvmdrp.core.constants import CAMERAS
+    from lvmdrp.utils import calibdownload as cd
+    calib = fake_env / 'LVM_MASTER_DIR'
+    monkeypatch.setattr(envcheck, 'calibration_dir', lambda: (str(calib), 'LVM_MASTER_DIR'))
+    monkeypatch.setattr(envcheck, '_lvmcore_epochs', lambda: ['60465', '60511'])
+    monkeypatch.setitem(lvmdrp.config, 'geocoronal_table', 'geo.fits')
+    section = lvmdrp.config['reduction_steps']['science_reduction']
+    monkeypatch.setitem(section, 'sky_model_version', 'v1')
+    monkeypatch.setitem(section, 'fluxcal_reference', 'ref.fits')
+    monkeypatch.setattr(fluxref.FluxReference, 'from_file', classmethod(lambda cls, path: 'table'))
+    fluxref._load.cache_clear()
+    files = [f'pixelmasks/lvm-m{k}-{c}.fits' for k in ('pixmask', 'pixflat') for c in CAMERAS]
+    files += [f'stellar_models/lvm-m{k}-all.fits' for k in cd.STELLAR_MODELS]
+    files += ['geocoronal/geo.fits', 'fluxcal/ref.fits', 'sky_models/v1/a.txt']
+    files += [f'60465/lvm-m{k}-{c}.fits' for k in envcheck.EPOCH_MASTERS for c in CAMERAS]
+    files += [f'60465/lvm-mfiberflat_twilight-{c}.fits' for c in 'brz']
+    for f in files:
+        (calib / f).parent.mkdir(parents=True, exist_ok=True)
+        (calib / f).write_text('x')
+    (calib / 'sky_models' / 'v1' / cd.SKY_CHECKSUMS).write_text('0123  a.txt\n')
+    yield calib
+    fluxref._load.cache_clear()
+
+
+def test_check_environment_no_problems(calibrations, caplog):
+    import logging
+    with caplog.at_level(logging.INFO):
+        assert envcheck.check_environment() == []
+    # an epoch of lvmcore that is not here is told, but is no problem: a copy may hold the epochs needed only
+    assert '1 of the 2 in lvmcore: 60511' in caplog.text
+
+
+@pytest.mark.parametrize('removed, problem', [
+    ('pixelmasks/lvm-mpixflat-b1.fits', 'pixel masks and flats: 1 of 18 files missing'),
+    ('stellar_models/lvm-models_ambre-all.fits', 'stellar models: 1 of 4 files missing'),
+    ('fluxcal/ref.fits', 'stops drp run: the flux-calibration reference'),
+    ('sky_models/v1/a.txt', 'sky model v1: 1 of 1 files missing'),
+    ('sky_models/v1/SHA256SUMS', 'sky model v1: not there'),
+    ('geocoronal/geo.fits', 'geocoronal table geo.fits not there'),
+    ('60465/lvm-mwave-z3.fits', 'incomplete epochs: 60465')])
+def test_missing_calibration_file(calibrations, removed, problem):
+    """ each file is missed, with what to do; only the one without which drp run stops gives an error """
+    os.remove(calibrations / removed)
+    problems = envcheck.check_environment()
+    assert len(problems) == 1 and problems[0].startswith(problem) and 'drp get-calibs' in problems[0]
+    with pytest.raises(SystemExit) as exit_:
+        envcheck.check_environment_variables([])
+    assert exit_.value.code == (1 if problem.startswith('stops') else 0)
+
+
+def test_new_installation(fake_env, monkeypatch):
+    """ no calibration directory yet, or an empty one: one problem, which says what comes next, and no error """
+    for d in ('not_yet', 'LVM_MASTER_DIR'):
+        monkeypatch.setattr(envcheck, 'calibration_dir', lambda: (str(fake_env / d), 'calib_dir in lvmdrp.yaml'))
+        problems = envcheck.check_environment()
+        assert len(problems) == 1 and 'the next step is drp get-calibs' in problems[0]
+        with pytest.raises(SystemExit) as exit_:
+            envcheck.check_environment_variables([])
+        assert exit_.value.code == 0
 
 
 def test_check_environment_missing_and_unwritable(fake_env, monkeypatch):
@@ -42,7 +104,7 @@ def test_calibration_dir(fake_env, monkeypatch):
     monkeypatch.setattr(constants, 'configured_calib_dir', lambda config: str(fake_env / 'calib_set'), raising=False)
     calib_dir, source = envcheck.calibration_dir()
     assert calib_dir == str(fake_env / 'calib_set') and source.startswith('calib_dir in lvmdrp.yaml')
-    assert f'calibration directory {fake_env / "calib_set"} not found' in envcheck.check_environment()
+    assert any('no calibration files yet' in p for p in envcheck.check_environment())
 
 
 def test_writable(tmp_path):

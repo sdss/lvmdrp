@@ -72,9 +72,12 @@ class FluxReference:
         breaks: the first nights of the segments after the first.
         header: the primary header of the table.
         levels: {channel: the level of SCI against MOD at each night, 100 ln}, or None if not measured.
+        name: the file name of the table.
     """
 
-    def __init__(self, mjds, waves: dict, curves: dict, breaks=DEFAULT_BREAKS, header=None, levels=None):
+    def __init__(self, mjds, waves: dict, curves: dict, breaks=DEFAULT_BREAKS, header=None, levels=None,
+                 name: str = ''):
+        self.name = name
         self.mjds = np.asarray(mjds, dtype=int)
         self.waves = {c: np.asarray(w, dtype=float) for c, w in waves.items()}
         self.curves = {c: np.asarray(v, dtype=float) for c, v in curves.items()}
@@ -95,7 +98,8 @@ class FluxReference:
                 table = Table(hdus['SCI_LEVEL'].data)
                 levels = {c: np.array(table[f'LEVEL_{c.upper()}']) for c in CHANNELS}
         breaks = [int(b) for b in str(header.get('BREAKS', '')).split(',') if b.strip()]
-        return cls(nights['MJD'], waves, curves, breaks=breaks, header=header, levels=levels)
+        return cls(nights['MJD'], waves, curves, breaks=breaks, header=header, levels=levels,
+                   name=os.path.basename(path))
 
     def night(self, channel: str, mjd: int) -> Optional[int]:
         """The night of the table whose curve `mjd` takes: the nearest of its segment with a curve."""
@@ -157,22 +161,29 @@ def table_path(name: str, calib_dir: Optional[str] = None) -> str:
     return os.path.join(calib_dir, TABLE_DIR, name)
 
 
+class FluxReferenceError(RuntimeError):
+    """The reference table that lvmdrp.yaml names is missing or cannot be read."""
+
+
 @functools.lru_cache(maxsize=4)
-def _load(path: str) -> Optional[FluxReference]:
+def _load(path: str) -> FluxReference:
+    calib_dir = os.path.dirname(os.path.dirname(path))
+    advice = (f'get it with drp get-calibs --calib-dir {calib_dir}, or leave fluxcal_reference in lvmdrp.yaml '
+              'empty to reduce without one')
     if not os.path.isfile(path):
-        log.warning(f'no flux-calibration reference {path}: SCI scales the fixed mean curves')
-        return None
+        raise FluxReferenceError(f'the flux-calibration reference {path} does not exist: {advice}')
     try:
         return FluxReference.from_file(path)
     except (OSError, KeyError, ValueError) as e:
-        log.warning(f'cannot read the flux-calibration reference {path} ({e}): SCI scales the fixed mean curves')
-        return None
+        raise FluxReferenceError(f'cannot read the flux-calibration reference {path} ({e}): {advice}') from e
 
 
 def load_reference(name: Optional[str], calib_dir: Optional[str] = None) -> Optional[FluxReference]:
     """The reference table `name` (``fluxcal_reference`` in lvmdrp.yaml) of the calibration directory.
 
-    None if no name is given, or if the table is missing or cannot be read (with a warning).
+    None if no name is given. A table that is named must be there: without it the SCI calibration would be
+    poorer and no calibration would be checked, so a :class:`FluxReferenceError` is raised if it is missing
+    or cannot be read.
     """
     if not name:
         return None

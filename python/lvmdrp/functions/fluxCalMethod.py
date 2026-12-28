@@ -206,6 +206,15 @@ def sci_common_factor(in_rsss, reference=None):
     return factor
 
 
+def _sci_above_limit(reference, factor, night):
+    """Whether a SCI that scales the reference has a mean sensitivity above the limit in any channel.
+
+    One answer for the exposure: the channels share the factor, so they must not end with different methods.
+    """
+    curves = [reference.curve(c, night) for c in reference.curves]
+    return any(c is not None and factor * np.nanmean(c) > fluxref.MAX_MEAN_SENSITIVITY for c in curves)
+
+
 def reference_check(in_rsss, reference, limit=fluxref.CHECK_LIMIT):
     """Check the flux calibrations of an exposure against the reference curves of its night.
 
@@ -468,6 +477,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     sci_weights = _sci_star_weights(fframe._header, sci_cols, channel)
     sci_mean = np.array([weighted_biweight_location(sci_arr[k, :], sci_weights) for k in range(sci_arr.shape[0])])
     sci_rms = np.array([weighted_biweight_scale(sci_arr[k, :], sci_weights) for k in range(sci_arr.shape[0])])
+    fframe.setHdrValue("FLUXREF", "none" if reference is None else reference.name, "flux-calibration reference table")
     # SCI that scales the reference: one factor for the three channels (sci_common_factor) times
     # the reference of the night, free of the atmosphere like MOD
     sci_scaled = False
@@ -607,7 +617,16 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         sens_ave_sci = sens_ave
         log.warning("standard calibration has average sensitivity > 1e-12, falling back to science field calibration")
         rss.add_header_comment("standard calibration has average sensitivity > 1e-12, falling back to science field calibration")
-    if method == "SCI" and np.nanmean(fframe._fluxcal_sci["mean"]) > 1e-12:
+    # SCI: a high sensitivity is no error if the field stars measure it well, as in an exposure that got light
+    # for only part of its time. A SCI that scales the reference is replaced only if it is also unreliable,
+    # and then in all three channels
+    if sci_scaled:
+        sci_reliable = fframe._header.get(f"SCIFLG{channel.upper()}") == "ok"
+        sci_too_high = not sci_reliable and _sci_above_limit(reference, sci_factor, int(ref_night))
+    else:
+        sci_reliable = False
+        sci_too_high = np.nanmean(fframe._fluxcal_sci["mean"]) > 1e-12
+    if method == "SCI" and sci_too_high:
         _require_gaia(fframe._header, 'STD')
         method = "STD"
         sens_arr = fframe._fluxcal_std.to_pandas().values[:, :-2]
@@ -628,7 +647,8 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     #     sens_ave = biweight_location(sens_arr, axis=1, ignore_nan=True)
     #     sens_rms = biweight_scale(sens_arr, axis=1, ignore_nan=True)
 
-    if np.nanmean(sens_ave) > 1e-12 or np.isnan(sens_ave).all() or (sens_ave == 0).all():
+    too_high = np.nanmean(sens_ave) > 1e-12 and not (method == "SCI" and sci_reliable)
+    if too_high or np.isnan(sens_ave).all() or (sens_ave == 0).all():
         method = "NONE"
         log.warning("template matching, standard and science field calibration yield unreliable average sensitivity, skipping flux calibration")
         rss.add_header_comment("template matching, standard and science field calibration yield unreliable average sensitivity, skipping flux calibration")

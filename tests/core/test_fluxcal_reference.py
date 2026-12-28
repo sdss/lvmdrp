@@ -149,18 +149,44 @@ def _h_file(path, cards, std_upper=6e-14, n_negative=0):
 
 @pytest.fixture
 def reference():
-    return fluxref.FluxReference([60500], {'b': WAVE_B}, {'b': np.full((1, WAVE_B.size), 5e-14)}, breaks=())
+    return fluxref.FluxReference([60500], {'b': WAVE_B}, {'b': np.full((1, WAVE_B.size), 5e-14)}, breaks=(),
+                                 name='ref.fits')
 
 
 def test_apply_fluxcal_sci_scales_the_reference(tmp_path, reference):
     h, slitmap = _h_file(tmp_path / 'h.fits', {'SCIK': 1.1, 'SCIREFN': 60500})
     fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='SCI', reference=reference)
     assert fframe._header['FLUXCAL'] == 'SCI'
+    assert fframe._header['FLUXREF'] == 'ref.fits'
     assert np.allclose(fframe._fluxcal_sci['mean'].value, 1.1 * 5e-14, rtol=1e-6, atol=0)
     # science rows: the reference times the factor, with the telluric transmission at the Science airmass
     expected = 1.1 * 5e-14 / TRANSMISSION * 10 ** (0.4 * extinction.extinction_curve(WAVE_B) * 1.2) / 900.0
     row = np.flatnonzero(slitmap['targettype'] == 'science')[0]
     assert np.allclose(fframe._data[row], expected, rtol=1e-5, atol=0)
+
+
+@pytest.mark.parametrize('flag, method', [
+    # well measured: kept, however high (an exposure that got light for part of its time)
+    ('ok', 'SCI'),
+    # unreliable and too high in r: STD, also in b, where SCI is below the limit
+    ('unreliable', 'STD')])
+def test_apply_fluxcal_high_sci_is_decided_for_the_exposure(tmp_path, flag, method):
+    curves = {'b': np.full((1, WAVE_B.size), 4e-14), 'r': np.full((1, WAVE_B.size), 8e-14)}
+    ref = fluxref.FluxReference([60500], {c: WAVE_B for c in curves}, curves, breaks=())
+    # factor 16: a mean sensitivity of 6.4e-13 in b and 1.28e-12 in r; the limit is 1e-12
+    h, _ = _h_file(tmp_path / 'h.fits', {'SCIK': 16.0, 'SCIREFN': 60500, 'SCIFLGB': flag})
+    fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='SCI', reference=ref)
+    assert fframe._header['FLUXCAL'] == method
+
+
+@pytest.mark.parametrize('flag, method', [('ok', 'SCI'), ('unreliable', 'STD')])
+def test_apply_fluxcal_high_sci_in_the_channel_itself(tmp_path, flag, method):
+    ref = fluxref.FluxReference([60500], {'b': WAVE_B}, {'b': np.full((1, WAVE_B.size), 8e-14)}, breaks=())
+    h, _ = _h_file(tmp_path / 'h.fits', {'SCIK': 16.0, 'SCIREFN': 60500, 'SCIFLGB': flag})
+    fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='SCI', reference=ref)
+    assert fframe._header['FLUXCAL'] == method
+    if method == 'SCI':
+        assert np.allclose(fframe._fluxcal_sci['mean'].value, 16 * 8e-14, rtol=1e-6, atol=0)
 
 
 def test_apply_fluxcal_sci_without_the_factor(tmp_path, reference):

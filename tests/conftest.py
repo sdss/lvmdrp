@@ -50,6 +50,13 @@ def no_configured_calib_dir(monkeypatch):
     monkeypatch.setitem(lvmdrp.config, 'calib_dir', None)
 
 
+@pytest.fixture(autouse=True)
+def no_fluxcal_reference(monkeypatch):
+    """ Ignore the flux-calibration reference named in lvmdrp.yaml: the table is not in the calibration
+    directories of the tests; tests of it name their own """
+    monkeypatch.setitem(lvmdrp.config['reduction_steps']['science_reduction'], 'fluxcal_reference', None)
+
+
 @pytest.fixture(scope='module')
 def datadir():
     """ fixture factory to create an empty data directory for an mjd """
