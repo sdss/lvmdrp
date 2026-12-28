@@ -171,6 +171,35 @@ def _nonlinearity_correction(ptc_params: None | numpy.ndarray, nominal_gain: flo
     return gain_map
 
 
+def _exposed_std_fibers(header):
+    """Labels of the standard fibers that received light in an exposure
+
+    In a science exposure these are the fibers of the acquired standards (``STDnFIB`` with
+    ``STDnACQ = True``). In a flat (twilight or dome, ``IMAGETYP = flat``) the fiber named by
+    ``CALIBFIB`` is lit as well: it is kept, so that the fiber flat of each standard fiber is
+    measured in the exposure in which it was lit.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        Header of the exposure
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Labels of the exposed standard fibers, or None when the header has no ``STDnACQ``
+        keywords (then no standard fiber is masked)
+    """
+    acquired = numpy.array(list(header["STD*ACQ"].values()), dtype=bool)
+    if len(acquired) == 0:
+        return None
+    exposed_std = numpy.array(list(header["STD*FIB"].values()))[acquired]
+    calibfib = header.get("CALIBFIB")
+    if str(header.get("IMAGETYP", "")).strip() == "flat" and calibfib:
+        exposed_std = numpy.append(exposed_std, str(calibfib).strip())
+    return exposed_std
+
+
 def _create_trace_regions(out_trace, table_data, table_poly, table_poly_all, label=None, display_plots=False):
     """Creates three DS9 region files with the trace data
 
@@ -2296,35 +2325,6 @@ def offsetTrace2_drp(
     )
     img.writeFitsHeader(image)
     log.close()
-
-
-def _exposed_std_fibers(header):
-    """Labels of the standard fibers that received light in an exposure
-
-    In a science exposure these are the fibers of the acquired standards (``STDnFIB`` with
-    ``STDnACQ = True``). In a flat (twilight or dome, ``IMAGETYP = flat``) the fiber named by
-    ``CALIBFIB`` is lit as well: it is kept, so that the fiber flat of each standard fiber is
-    measured in the exposure in which it was lit.
-
-    Parameters
-    ----------
-    header : astropy.io.fits.Header
-        Header of the exposure
-
-    Returns
-    -------
-    numpy.ndarray or None
-        Labels of the exposed standard fibers, or None when the header has no ``STDnACQ``
-        keywords (then no standard fiber is masked)
-    """
-    acquired = numpy.array(list(header["STD*ACQ"].values()), dtype=bool)
-    if len(acquired) == 0:
-        return None
-    exposed_std = numpy.array(list(header["STD*FIB"].values()))[acquired]
-    calibfib = header.get("CALIBFIB")
-    if str(header.get("IMAGETYP", "")).strip() == "flat" and calibfib:
-        exposed_std = numpy.append(exposed_std, str(calibfib).strip())
-    return exposed_std
 
 
 # TODO: suggestion from Oleg: test a voigt profile for the flux extraction
