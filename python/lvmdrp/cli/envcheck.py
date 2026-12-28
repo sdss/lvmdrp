@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import time
 
 from lvmdrp import log
@@ -70,6 +71,16 @@ def calibration_dir() -> tuple:
     if calib_dir:
         return calib_dir, 'calib_dir in lvmdrp.yaml, replacing LVM_MASTER_DIR; drp run --calib-dir overrides it'
     return os.getenv('LVM_MASTER_DIR'), 'LVM_MASTER_DIR'
+
+
+def wind_model_file() -> str:
+    """Returns the compiled wind model (HWM14) of the sky subtraction, for the Python in use; it may not exist
+
+    lvmskyml keeps it with the ionosphere maps, and a model compiled for another Python version is of no use.
+    """
+    from lvmdrp.core.constants import get_skyml_cache_dir
+    ionosphere = os.getenv('LVMSKY_IONEX_DIR') or os.path.join(get_skyml_cache_dir(), 'ionosphere')
+    return os.path.join(ionosphere, 'hwm14', 'src', f'hwm14{sysconfig.get_config_var("EXT_SUFFIX")}')
 
 
 def check_environment() -> list:
@@ -164,6 +175,13 @@ def check_environment() -> list:
     sky_cache = constants.get_skyml_cache_dir()
     sky_source = 'LVMSKY_CACHE_DIR' if os.getenv('LVMSKY_CACHE_DIR') else 'default'
     report('  sky-model cache', f'{sky_cache}  ({sky_source}; {_writable(sky_cache)})')
+    if os.path.isfile(wind_model_file()):
+        report('  sky wind model', 'compiled')
+    else:
+        compiler = '' if shutil.which('gfortran') else ' (it needs gfortran, which is not found here)'
+        report('  sky wind model', 'NOT compiled for this Python',
+               'the sky subtraction uses a typical wind until the wind model is compiled, see Installation '
+               f'in the documentation{compiler}')
     core = os.getenv('LVMCORE_DIR')
     if core:
         excludes = os.path.join(core, 'etc', 'exclude-exposures.yaml')
