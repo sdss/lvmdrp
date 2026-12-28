@@ -35,8 +35,9 @@ from lvmdrp.functions.rssMethod import (determine_wavelength_solution, create_pi
                                         resample_wavelength, shift_wave_skylines, join_spec_channels, stack_spectrographs)
 from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames, record_no_correction
-from lvmdrp.core import fluxcal
-from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection
+from lvmdrp.core import fluxcal, fluxref
+from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection, \
+    sci_common_factor, reference_check
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
                                    update_summary_file, convert_h5_to_fits, drpall_path)
@@ -1354,12 +1355,14 @@ def reduce_1d(mjd, calibrations, expnums=None, cameras=CAMERAS, replace_with_nan
 
 
 def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal_method: str = 'MOD',
-                      skip_waveres: bool = False, skip_fluxcal: bool = False) -> Optional[lvmCFrame]:
+                      skip_waveres: bool = False, skip_fluxcal: bool = False,
+                      fluxcal_reference: Optional[str] = None) -> Optional[lvmCFrame]:
     """ Run the steps from the lvmFrames of an exposure to its lvmCFrame, which is not written.
 
     These are the sky for the flux calibration, the resampling, the flux calibration, the joining
     of the channels and the measurement of the large-scale flat-field error from the sky lines
-    (header keywords of the lvmCFrame).
+    (header keywords of the lvmCFrame). ``fluxcal_reference`` is the table of reference sensitivity
+    curves (see :func:`science_reduction`).
 
     Returns the lvmCFrame, or None if the flux calibration is skipped or there is nothing to join.
     """
@@ -1392,19 +1395,26 @@ def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal
     # #The model stellar atmosphere spectra selection
     model_selection(hsci_all_bands, GAIA_CACHE_DIR=get_gaia_cache_dir())
 
-    for channel in "brz":
-        hsci_path = path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
-                            kind='h', camera=channel, imagetype=imagetyp, expnum=expnum)
+    # the reference curves that SCI scales, if a table is named
+    reference = fluxref.load_reference(fluxcal_reference)
+
+    for channel, hsci_path in zip("brz", hsci_all_bands):
         # use resampled frames for flux calibration in each camera, using standard stars observed in the spec telescope
         #  and field stars found in the sci ifu
         # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
         with Timer(name='Fluxcal '+hsci_path, logger=log.info):
             fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
-            fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
+            fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir(), reference=reference)
 
-            # flux-calibrate each channel
-            fframe_path = path.full("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=f'FFrame-{channel}')
-            apply_fluxcal(in_rss=hsci_path, out_fframe=fframe_path, method=fluxcal_method)
+    # with a reference, one SCI factor for the three channels, and each method checked against it
+    sci_common_factor(hsci_all_bands)
+    reference_check(hsci_all_bands, reference)
+
+    for channel, hsci_path in zip("brz", hsci_all_bands):
+        # flux-calibrate each channel
+        fframe_path = path.full("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=f'FFrame-{channel}')
+        with Timer(name='Apply fluxcal '+fframe_path, logger=log.info):
+            apply_fluxcal(in_rss=hsci_path, out_fframe=fframe_path, method=fluxcal_method, reference=reference)
 
     # stitch channels
     fframe_paths = sorted(path.expand('lvm_frame', mjd=mjd, tileid=tileid, drpver=drpver, kind='FFrame-?', expnum=expnum))
@@ -1454,12 +1464,16 @@ def science_reduction(expnum: int,
                       skymethod: str = 'skyml-block',
                       sky_model_version: str = None,
                       sky_data_dir: str = None,
-                      sky_jobs: int = 4) -> bool:
+                      sky_jobs: int = 4,
+                      fluxcal_reference: str = None) -> bool:
     """ Run the science reduction for a given exposure number.
 
     ``skymethod``, ``sky_model_version``, ``sky_data_dir`` and ``sky_jobs`` are
     passed to :func:`quick_sky_subtraction`; they normally come from the
-    ``reduction_steps.science_reduction`` section of lvmdrp.yaml.
+    ``reduction_steps.science_reduction`` section of lvmdrp.yaml. So does
+    ``fluxcal_reference``, the table of reference sensitivity curves in the calibration
+    directory (``fluxcal/<name>``) that the SCI flux calibration scales; None: the fixed
+    mean curves.
 
     The exposure is corrected for the large-scale flat-field error (unless
     ``skip_flatgrad``): the error is measured from the sky lines of a first lvmCFrame,
@@ -1642,7 +1656,7 @@ def science_reduction(expnum: int,
                                       expnum=sci_expnum, kind=f'Frame-{channel}') for channel in 'brz'}
     correct_kwargs = dict(mjd=sci_mjd, drpver=drpver, from_sandbox=from_sandbox, direct=flatgrad_direct)
     calibrate_kwargs = dict(expnum=sci_expnum, mjd=sci_mjd, tileid=sci_tileid, imagetyp=sci_imagetyp,
-                            fluxcal_method=fluxcal_method)
+                            fluxcal_method=fluxcal_method, fluxcal_reference=fluxcal_reference)
     correct = not skip_flatgrad and not flatgrad_cframe
     if from_frame and correct:
         # measured before, in the existing lvmCFrame
