@@ -19,6 +19,8 @@ def version(monkeypatch):
     """ the label of the fake frames, whatever was imported first """
     monkeypatch.setattr(main, 'drpver', VERSION)
     monkeypatch.setattr(metadata, 'DRPVER', VERSION)
+    # these runs reduce nothing: no flux-calibration reference is needed
+    monkeypatch.setattr(main.fluxref, 'load_reference', lambda name: None)
 
 
 @pytest.fixture()

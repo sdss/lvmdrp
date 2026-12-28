@@ -25,6 +25,7 @@ CHANNELS = 'brz'
 # limits
 MAX_SATURATED_FRACTION = 0.01  # of the pixels of a camera
 MAX_SUBSTITUTED_BLOCKS = 3     # fiber blocks of a camera with a substitute shift
+MAX_SENSITIVITY_RATIO = 5.0    # of two channels, against the reference curves, 100 ln (about %)
 
 
 def _cards(channel=None):
@@ -179,6 +180,32 @@ def record_positions(header):
         # a missing position is written as 0, 0
         missing |= not (header.get(f'{telescope}RA', 0.0) or header.get(f'{telescope}DEC', 0.0))
     record(header, 'NOPOSITION', missing)
+
+
+def record_sensitivities(header, headers):
+    """Records whether the flux calibrations applied to neighboring channels agree with each other
+
+    The level of each method against the reference curve of the night is in the header of each channel
+    (:func:`lvmdrp.functions.fluxCalMethod.reference_check`, ``FR<method>L<channel>``, 100 ln). Clouds change
+    all channels alike, so the levels of two channels should be the same. Compared are the methods that were
+    applied, which may be different. The differences go into the cards ``SENSBR`` and ``SENSRZ``. Without a
+    level (no reference, or a channel not calibrated) the check is not made.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        header of the frame with the channels joined
+    headers : list of astropy.io.fits.Header
+        headers of the flux-calibrated frames of the channels, in the order b, r, z
+    """
+    levels = [h.get(f"FR{h.get('FLUXCAL')}L{channel.upper()}", -999.9) for channel, h in zip(CHANNELS, headers)]
+    for name, first, second in (('SENSBR', 0, 1), ('SENSRZ', 1, 2)):
+        if min(levels[first], levels[second]) <= -999:
+            header.remove(name, ignore_missing=True)
+            continue
+        difference = round(float(levels[first] - levels[second]), 2)
+        header[name] = (difference, f'100 ln of the {name[-2]}/{name[-1]} sensitivity against normal'.lower())
+        record(header, name, abs(difference) > MAX_SENSITIVITY_RATIO)
 
 
 def record_sky(header, slitmap, wave, sky, windows):

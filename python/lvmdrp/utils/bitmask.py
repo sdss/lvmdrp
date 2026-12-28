@@ -169,6 +169,8 @@ class ExposureQuality(BaseBitmask):
     FLUXCALMIXED = 1 << 9  # The channels are calibrated with different methods.
     SKYINPUT = 1 << 10  # The sky model used a substitute for outside data (not set yet).
     SKYFALLBACK = 1 << 11  # Another sky method was used than the one requested.
+    SENSBR = 1 << 12  # The flux calibrations of b and r do not agree with each other.
+    SENSRZ = 1 << 13  # The flux calibrations of r and z do not agree with each other.
 
 
 class ChannelQuality(BaseBitmask):

@@ -26,7 +26,7 @@ def test_flag_values_do_not_change():
     """ the values are in the headers and the documentation """
     for kind, names in (
             (ExposureQuality, 'CHANNELB CHANNELR CHANNELZ RAWBAD HDRDEFAULT SCIPOSITION SKYEPOSITION SKYWPOSITION '
-                              'NOPOSITION FLUXCALMIXED SKYINPUT SKYFALLBACK'),
+                              'NOPOSITION FLUXCALMIXED SKYINPUT SKYFALLBACK SENSBR SENSRZ'),
             (ChannelQuality, 'FLUXCALNONE FLUXCALFALLBACK FLUXCALNOREF PWVDEFAULT FLATNONE FLATMODEL SHIFTNONE '
                              'SHIFTSUBST WAVENONE SATURATED SKYFAIL SCIUNRELIABLE CALIBPROBLEM'),
             (FiberQuality, 'SHIFTSUBSTB SHIFTSUBSTR SHIFTSUBSTZ WAVENONEB WAVENONER WAVENONEZ NOSKYB NOSKYR NOSKYZ')):
@@ -112,6 +112,27 @@ def test_from_channels_keeps_all_flags():
     old = RSS.from_channels(*(_frame(c, w, (), 'MOD') for c, w in zip('brz', waves)))
     assert old._header['DRPQUAL'] == 0 and 'DRPQUALB' not in old._header
     assert _names(old._header, checks=True) == {'FLUXCALMIXED'}
+
+
+@pytest.mark.parametrize('methods, levels, expected, flags', [
+    (('MOD', 'MOD', 'MOD'), (30., 29., 28.5), (1.0, 0.5), set()),       # clouds: all alike
+    (('MOD', 'MOD', 'MOD'), (1., -4.5, 0.), (5.5, -4.5), {'SENSBR'}),
+    (('MOD', 'SCI', 'MOD'), (0., 8., 0.), (-8., 8.), {'SENSBR', 'SENSRZ', 'FLUXCALMIXED'}),
+    (('MOD', 'MOD', 'NONE'), (0., 1., 2.), (-1., None), {'FLUXCALMIXED'}),
+    (('MOD', 'MOD', 'MOD'), (0., -999.9, 2.), (None, None), set()),
+    (('MOD', 'MOD', 'MOD'), None, (None, None), set())])
+def test_sensitivities_between_channels(methods, levels, expected, flags):
+    """ the level of the method applied in each channel is compared, not those of one method """
+    waves = [np.arange(3600, 5800.1, 0.5), np.arange(5775, 7570.1, 0.5), np.arange(7520, 9800.1, 0.5)]
+    frames = [_frame(c, w, (), m) for c, w, m in zip('brz', waves, methods)]
+    for i, frame in enumerate(frames if levels else ()):
+        for method in ('MOD', 'STD', 'SCI'):
+            frame._header[f"FR{method}L{'BRZ'[i]}"] = levels[i] if method == methods[i] else 99.
+    header = RSS.from_channels(*frames)._header
+    assert (header.get('SENSBR'), header.get('SENSRZ')) == expected
+    assert _names(header) == flags
+    checked = _names(header, checks=True)
+    assert ('SENSBR' in checked, 'SENSRZ' in checked) == tuple(e is not None for e in expected)
 
 
 def test_from_spectrographs_keeps_all_flags():

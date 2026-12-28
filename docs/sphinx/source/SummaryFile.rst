@@ -177,6 +177,12 @@ Exposure:
    * - ``SKYFALLBACK``
      - 2048
      - Another sky method was used than the one requested
+   * - ``SENSBR``
+     - 4096
+     - The flux calibrations applied in b and r do not agree with each other to 5% (value in ``sens_br``)
+   * - ``SENSRZ``
+     - 8192
+     - The flux calibrations applied in r and z do not agree with each other to 5% (value in ``sens_rz``)
 
 Channel:
 

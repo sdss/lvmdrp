@@ -1568,6 +1568,8 @@ def _header_columns() -> dict:
                         'mod_rms_senb': 'MODSENRB', 'mod_rms_senr': 'MODSENRR', 'mod_rms_senz': 'MODSENRZ',
                         'fluxcal': 'FLUXCAL',
                         'fluxcal_b': 'FLUXCALB', 'fluxcal_r': 'FLUXCALR', 'fluxcal_z': 'FLUXCALZ',
+                        # the b/r and r/z sensitivities applied, against the reference curves
+                        'sens_br': 'SENSBR', 'sens_rz': 'SENSRZ',
                         # quality of the SCI flux calibration
                         'sci_nstar_b': 'SCINSTB', 'sci_nstar_r': 'SCINSTR', 'sci_nstar_z': 'SCINSTZ',
                         'sci_err_b': 'SCIERRB', 'sci_err_r': 'SCIERRR', 'sci_err_z': 'SCIERRZ',
@@ -1767,6 +1769,8 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     for colname, (_, dt) in corrections.items():
         if dt == 'str':
             df[colname] = df[colname].fillna('None').astype(str)
+    # sensitivities between channels: missing without reference curves
+    dtypes.update({'sens_br': 'float64', 'sens_rz': 'float64'})
     # quality of the SCI flux calibration: missing in frames reduced before it was measured
     for channel in 'brz':
         dtypes.update({f'sci_nstar_{channel}': 'float64', f'sci_err_{channel}': 'float64'})

@@ -18,6 +18,7 @@ This document records the main changes to the drp code.
 - Quality flags for the exposure (``DRPQUAL``), each channel (``DRPQUALB``, ``DRPQUALR``, ``DRPQUALZ``) and each fiber (``drpqual`` in the SLITMAP), set by the steps of the reduction, with the checks that were made in ``DRPCHK``, ``DRPCHKB``, ``DRPCHKR`` and ``DRPCHKZ``; all are in the drpall. They replace the earlier list, of which none was ever set (#124). See ``lvmdrp.qa.quality``
 - ``<channel><spectrograph> WAVE SKYOFF`` is 0 for a spectrograph whose wavelengths were not corrected, instead of the mean of the few fibers measured
 - An exposure whose reduction stopped has a row in the drpall, with the reason in the new column ``stopped`` and 4 in ``status``, which is now 2 for an exposure that finished; ``drp summary`` adds these rows too
+- The flags ``SENSBR`` and ``SENSRZ`` say that the flux calibrations applied to two neighboring channels disagree by more than 5% with the reference curves; the values are in the headers and in the drpall (``sens_br``, ``sens_rz``)
 - The drpall has the raw data quality ``QAQUAL`` and ``QAFLAG`` as ``qaqual`` and ``qaflag`` (#125)
 
 

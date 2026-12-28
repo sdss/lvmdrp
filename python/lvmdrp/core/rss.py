@@ -493,6 +493,7 @@ class RSS(FiberRows):
         methods = [rss._header['FLUXCAL'] for rss in rsss if 'FLUXCAL' in rss._header]
         if len(methods) == len(rsss):
             quality.record(new_hdr, 'FLUXCALMIXED', len(set(methods)) > 1)
+            quality.record_sensitivities(new_hdr, [rss._header for rss in rsss])
 
         # update slitmap
         new_slitmap = rsss[0]._slitmap.copy()
