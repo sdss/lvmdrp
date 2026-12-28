@@ -64,8 +64,8 @@ fibers of each telescope get that telescope's own sky.
 airmass, as the spectra its model was trained on. Before it uses the SkyE and SkyW
 fibers it takes them to the extinction of their own airmass, and its sky for them is
 in those units (``SKYEXT = OWN`` in its product). The DRP takes that sky back, and
-checks from the product that lvmskyml did use that convention; if not, the sky
-subtraction of the exposure fails.
+checks from the product that lvmskyml did use that convention; if not, the exposure
+falls back to ``farlines_nearcont``.
 
 lvmskyml makes no sky for the standard-star fibers. The DRP gives each good one
 (``fibstatus`` 0) the median of the science fibers' sky, the model sky of the
@@ -152,18 +152,15 @@ exposure, and about 6 GB of memory.
 **CFrames on the DRP's wavelength grid** (0.5 Å, 3600–9800 Å), the grid lvmskyml's
 data files are made for.
 
-When it cannot run, and what the header records
------------------------------------------------
+Falling back, and what the header records
+-----------------------------------------
 
 If ``skyml-block`` cannot run for an exposure (no sky-data directory, a model
-that differs from its manifest, lvmskyml missing, or an error in lvmskyml), no other
-method takes its place, so that all SFrames of a reduction have the same kind of sky.
-The exposure gets no SFrame and is listed as failed, with the reason; its CFrame is kept,
-and the reduction goes on with the other exposures. Once the cause is gone, reduce it
-again.
-
-One cause goes away by itself: the maps of the ionosphere that lvmskyml needs for new
-exposures appear one or two days after the night.
+that differs from its manifest, lvmskyml missing, or an error in lvmskyml), the
+exposure is sky-subtracted with ``farlines_nearcont`` instead, with an error in the log,
+and the reduction goes on. To find the exposures that fell back in a reduction, compare
+``SKYMREQ`` with ``SKYMETH``, or look for ``SKYFALLB``. Some causes go away, such as a
+Gaia service that did not answer: reduce the exposure again to get the default sky.
 
 The SFrame's primary header says how the sky was made:
 
@@ -177,6 +174,8 @@ The SFrame's primary header says how the sky was made:
      - The method requested
    * - ``SKYMETH``
      - The method used
+   * - ``SKYFALLB``
+     - Why the requested method fell back (only when it did)
    * - ``SKYMVER``
      - The sky-data version used (lvmskyml method)
    * - ``SKYMSHA``

@@ -1,7 +1,7 @@
 """The 'skyml-block' sky method of quick_sky_subtraction (lvmskyml, via core/xsky.py).
 
 lvmskyml itself is not run: its product is replaced by arrays, so the tests check
-how the SFrame is made from it, that a failure stops the step, and the header cards.
+how the SFrame is made from it, the fallback, and the header cards.
 """
 import os
 
@@ -101,6 +101,7 @@ def test_per_telescope_method_records_method(sky_step):
     np.testing.assert_array_equal(Recorder.made.kwargs['data'], cframe._data - 3.0)
     assert cframe._header['SKYMREQ'] == 'farlines_nearcont'
     assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert 'SKYFALLB' not in cframe._header
     assert not set(xsky.QUALITY_CARDS) & set(cframe._header)
 
 
@@ -112,17 +113,24 @@ def test_default_method_is_skyml_block(sky_step, monkeypatch):
     assert cframe._header['SKYMREQ'] == cframe._header['SKYMETH'] == 'skyml-block'
 
 
-def _fails(sky_step, match, **kwargs):
-    """ the sky step stops with the reason: no other method is used and no SFrame is made """
-    cframe, calls, tmp_path = sky_step
-    with pytest.raises(xsky.XSkyError, match=match):
-        skyMethod.quick_sky_subtraction('in.fits', 'out.fits', **kwargs)
-    assert calls == [] and Recorder.made is None
-    assert 'SKYMETH' not in cframe._header
+LVMSKYML_CARDS = {'LVMSKYCO', 'SKYMVER', 'SKYMSHA', 'SKYMLFIL', 'SKYNOSKY', 'SKYCHI2S'} | set(xsky.QUALITY_CARDS)
 
 
-def test_default_fails_without_a_model_version(sky_step):
-    _fails(sky_step, 'sky_model_version')
+def _falls_back(sky_step, reason, **kwargs):
+    """ the SFrame is made with the older method, and its header says so and why """
+    cframe, calls, _ = sky_step
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', **kwargs)
+    assert {m for _, m in calls} == {'farlines_nearcont'}
+    np.testing.assert_allclose(Recorder.made.kwargs['data'], cframe._data - 3.0)
+    np.testing.assert_allclose(Recorder.made.kwargs['sky'], 3.0)
+    assert cframe._header['SKYMREQ'] == 'skyml-block'
+    assert cframe._header['SKYMETH'] == 'farlines_nearcont'
+    assert reason in cframe._header['SKYFALLB']
+    assert not LVMSKYML_CARDS & set(cframe._header)  # nothing of a sky that is not used
+
+
+def test_default_falls_back_without_a_model_version(sky_step):
+    _falls_back(sky_step, 'sky_model_version')
 
 
 def test_config_default_matches_the_code():
@@ -151,20 +159,20 @@ def test_skyml_takes_the_sky_of_every_fiber(sky_step, monkeypatch):
     assert cframe._header['SKYMVER'] == 'skydata'
     assert cframe._header['SKYMLFIL'] == 'lvmSFrame-skyml-block-00040650.fits'
     assert cframe._header['SKYMSHA'] == 'ab' * 32
-    assert 'LVMSKYCO' in cframe._header
+    assert 'LVMSKYCO' in cframe._header and 'SKYFALLB' not in cframe._header
 
 
-def test_skyml_fails_without_sky_data(sky_step):
-    _fails(sky_step, 'no sky model', skymethod='skyml-block', sky_data_dir=str(sky_step[2] / 'missing'))
+def test_skyml_falls_back_without_sky_data(sky_step):
+    _falls_back(sky_step, 'no sky model', skymethod='skyml-block', sky_data_dir=str(sky_step[2] / 'missing'))
 
 
-def test_skyml_fails_on_wrong_shape(sky_step, monkeypatch):
+def test_skyml_falls_back_on_wrong_shape(sky_step, monkeypatch):
     _fake_lvmskyml(monkeypatch, sky_step[2])
     monkeypatch.setattr(xsky, 'read_skyml', lambda p: dict(sky=np.zeros((2, 2)), ivar=None, mask=None))
-    _fails(sky_step, 'shape', skymethod='skyml-block', sky_data_dir='x')
+    _falls_back(sky_step, 'shape', skymethod='skyml-block', sky_data_dir='x')
 
 
-def test_skyml_failure_removes_the_science_airmass_copy(sky_step, monkeypatch):
+def test_skyml_fallback_removes_the_science_airmass_copy(sky_step, monkeypatch):
     """ the CFrame copy made for lvmskyml does not stay behind when lvmskyml fails """
     tmp_path = sky_step[2]
     copy = tmp_path / skyMethod.SCIENCE_AIRMASS_DIR / 'in.fits'
@@ -181,8 +189,29 @@ def test_skyml_failure_removes_the_science_airmass_copy(sky_step, monkeypatch):
     monkeypatch.setattr(skyMethod, 'science_airmass_copy', make_copy)
     monkeypatch.setattr(xsky, 'model_sha256', lambda data_dir: 'ab' * 32)
     monkeypatch.setattr(xsky, 'run_skyml', failing)
-    _fails(sky_step, 'no map', sky_data_dir=str(tmp_path))
+    _falls_back(sky_step, 'no map', sky_data_dir=str(tmp_path))
     assert not copy.parent.exists()
+
+
+def test_skyml_falls_back_when_the_last_step_fails(sky_step, monkeypatch):
+    """ cards collected before the error are dropped """
+    def failing(product):
+        raise KeyError('RELFLAGS')
+
+    _fake_lvmskyml(monkeypatch, sky_step[2])
+    monkeypatch.setattr(xsky, 'read_quality_cards', failing)
+    _falls_back(sky_step, 'RELFLAGS', sky_data_dir=str(sky_step[2]))
+
+
+def test_skyml_fallback_reason_fits_in_the_header(sky_step, monkeypatch):
+    """ a long message with color codes and non-ASCII characters still gives a valid card """
+    def failing(*args, **kwargs):
+        raise xsky.XSkyError('lvmskyml failed (exit 1): \x1b[37m  \x1b[39;49;00mNo such file \u2192 lsf ' + 'x' * 100)
+
+    monkeypatch.setattr(xsky, 'model_sha256', lambda data_dir: 'ab' * 32)
+    monkeypatch.setattr(xsky, 'run_skyml', failing)
+    _falls_back(sky_step, 'lvmskyml failed (exit 1): No such file lsf', sky_data_dir=str(sky_step[2]))
+    fits.Card('SKYFALLB', sky_step[0]._header['SKYFALLB']).verify('exception')
 
 
 def test_unknown_method_is_refused(sky_step):
@@ -311,14 +340,14 @@ def test_model_sha256_checked_against_manifest(tmp_path):
         xsky.model_sha256(tmp_path)
 
 
-def test_skyml_fails_on_changed_model(sky_step, monkeypatch):
+def test_skyml_falls_back_on_changed_model(sky_step, monkeypatch):
     """ a model that differs from its manifest is not used """
     sky_dir = sky_step[2] / 'skydata'
     sky_dir.mkdir()
     (sky_dir / 'model.pt').write_bytes(b'changed')
     (sky_dir / 'MANIFEST.yaml').write_text('model:\n  sha256: ' + '0' * 64 + '\n')
     monkeypatch.setattr(xsky, 'run_skyml', lambda *a, **k: pytest.fail('lvmskyml run with a changed model'))
-    _fails(sky_step, 'model.pt differs from the checksum', skymethod='skyml-block', sky_data_dir=str(sky_dir))
+    _falls_back(sky_step, 'model.pt differs from the checksum', skymethod='skyml-block', sky_data_dir=str(sky_dir))
 
 
 

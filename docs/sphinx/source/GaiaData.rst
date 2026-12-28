@@ -40,7 +40,8 @@ routes are asked in turn, each three times, until one answers; the stars are the
 4. the Gaia DR3 bulk files at ESA, which depend on no query service. This takes a minute or
    more for each exposure, and reads up to about 1 GB; only the stars in the fibers are kept.
 
-If every route fails, the exposure gets no SFrame, and has to be reduced again later.
+If every route fails, the exposure falls back to the sky method ``farlines_nearcont`` (see
+:doc:`SkyMethods`); reduce it again later to get the default sky.
 
 ``drp gaia-cache --fetch`` retrieves them in advance (below). The exact fiber positions are not
 known before the reduction, so it keeps all the stars of the three fields, a little larger than
