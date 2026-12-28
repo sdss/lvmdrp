@@ -1,5 +1,4 @@
 from copy import deepcopy as copy
-from multiprocessing import Pool, cpu_count
 from contextlib import contextmanager, redirect_stdout, nullcontext
 import warnings
 
@@ -13,7 +12,6 @@ import itertools as it
 import bottleneck as bn
 from astropy.table import Table
 from astropy.io import fits as pyfits
-from astropy.modeling import fitting, models
 from astropy.stats import biweight_location, biweight_scale, sigma_clip
 from astropy.visualization import simple_norm
 from scipy.sparse import csc_matrix
@@ -23,14 +21,12 @@ from scipy import interpolate
 import osqp
 
 from lvmdrp import log
-from lvmdrp.core.constants import CON_LAMPS, ARC_LAMPS, LVM_NBLOCKS, LVM_BLOCKSIZE, LVM_REFERENCE_COLUMN
+from lvmdrp.core.constants import CON_LAMPS, ARC_LAMPS, LVM_NBLOCKS, LVM_REFERENCE_COLUMN
 from lvmdrp.core.constants import add_provenance
 from lvmdrp.core.plot import plt, plot_fiber_residuals, plot_exposed_std
-from lvmdrp.core.fit_profile import gaussians, PROFILES
-from lvmdrp.core.apertures import Apertures
+from lvmdrp.core.fit_profile import PROFILES
 from lvmdrp.core.header import Header, individual_frames_table
 from lvmdrp.core.tracemask import TraceMask
-from lvmdrp.core.fiberrows import FiberRows
 from lvmdrp.core.spectrum1d import Spectrum1D, _fiber_cc_match, _cross_match, _spec_from_lines, _align_fiber_blocks
 
 from lvmdrp.external.fast_median import fast_median_filter_2d
@@ -674,7 +670,7 @@ class Image(Header):
         '''
         self._header.append(('COMMENT', comstr), bottom=True)
 
-    def measure_fiber_shifts(self, ref_image, trace_cent, columns=[500, 1000, 1500, 2000, 2500, 3000], column_width=25, shift_range=[-5,5], axs=None):
+    def measure_fiber_shifts(self, ref_image, trace_cent, columns=[500, 1000, 1500, 2000, 2500, 3000], column_width=25, shift_range=[-5,5], guess_shift=None, axs=None):
         '''Measure the (thermal, flexure, ...) shift between the fiber (traces) in 2 detrended images in the y (cross dispersion) direction.
 
         Uses cross-correlations between (medians of a number of) columns to determine
@@ -690,7 +686,9 @@ class Image(Header):
         column_width: int
             window width around each value in columns to use
         shift_range: List[int]
-            minimal and maximal value for shift
+            minimal and maximal value for shift, relative to the guess
+        guess_shift: int
+            guess of the shift, defaults to None (measured in a wide column at the center)
 
         Returns
         -------
@@ -707,17 +705,18 @@ class Image(Header):
         axs_cc, axs_fb = axs.get("cc", [None]*len(columns)), axs.get("block")
 
         # calculate shift guess along central wide column
-        guess_column = 2000
-        cents = trace_cent._data[:, guess_column]
-        cmin, cmax = int(cents.min()), int(cents.max())
-        s1 = bn.nanmedian(ref_data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
-        s2 = bn.nanmedian(self._data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
-        guess_shift = _align_fiber_blocks(s1, s2, axs=None)
+        if guess_shift is None:
+            guess_column = 2000
+            cents = trace_cent._data[:, guess_column]
+            cmin, cmax = int(cents.min()), int(cents.max())
+            s1 = bn.nanmedian(ref_data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
+            s2 = bn.nanmedian(self._data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
+            guess_shift = _align_fiber_blocks(s1, s2, axs=None)
 
-        if numpy.abs(guess_shift) >= 3:
-            warnings.warn(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
-            self.add_header_comment(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
-            guess_shift = 0
+            if numpy.abs(guess_shift) >= 3:
+                warnings.warn(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
+                self.add_header_comment(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
+                guess_shift = 0
 
         shifts = numpy.zeros(len(columns))
         matches = {"lags": [], "cc": [], "model": []}
@@ -954,40 +953,6 @@ class Image(Header):
         valid = numpy.isfinite(self._error) & (self._error > 0)
         return numpy.divide(1.0, self._error**2, out=numpy.zeros_like(self._error, dtype=float), where=valid)
 
-    def getPixel(self, y, x):
-        """
-        Returns the information for a single pixel of the image.
-        x,y are numpy array coordinates starting with 0
-
-        Parameters
-        --------------
-        y : int
-            pixel coordinate in y direction of the image
-        x : int
-            pixel coordinate in x direction of the image
-
-        Returns
-        -----------
-        (data, error, mask) :  tuple
-            Tuple of data value, its associated error, and bad pixel masked.
-            If one of those values are not definied, None is returned for its specific value
-        """
-
-        if self._data is not None:
-            out_data = self._data[y, x]
-        else:
-            out_data = None
-
-        if self._error is not None:
-            out_error = self._error[y, x]
-        else:
-            out_error = None
-
-        if self._mask is not None:
-            out_mask = self._mask[y, x]
-        else:
-            out_mask = None
-        return out_data, out_error, out_mask
 
     def getSlice(self, slice, axis):
         if axis == "X" or axis == "x" or axis == 0:
@@ -1164,69 +1129,6 @@ class Image(Header):
 
         return new_image
 
-    def removeMask(self):
-        self._mask = None
-
-    def removeError(self):
-        self._error = None
-
-    def cutOverscan(self, bound_x, bound_y, subtract=True):
-        """
-        Cut out a certain region from the image within certain pixels in x and y direction (first and last pixel included starting with 1).
-        A median of the remaining region can be subtracted from each pixel of the cutted out image
-
-        Parameters
-        --------------
-        bound_x : list of two strings/integers
-            Limiting boundaries in pixels position along the x axes to be included in the cut out image
-        bound_y : list of two strings/integers
-            Limiting boundaries in pixels position along the y axes to be included in the cut out image
-        subtract : bool, optional with default: True
-            Decides whether the median of the remaining pixels is subtraced from each pixel of the cutted out image.
-
-        """
-
-        idx = numpy.indices(
-            self.getDim()
-        )  # generate the index array for the x and y positions
-        # select data outside the cut out region (overscan)
-        select = numpy.logical_and(
-            numpy.logical_and(
-                idx[0] >= int(bound_y[0]) - 1, idx[0] <= int(bound_y[1]) - 1
-            ),
-            numpy.logical_and(
-                idx[1] >= int(bound_x[0]) - 1, idx[1] <= int(bound_x[1]) - 1
-            ),
-        )
-        overscan = self._data[numpy.logical_not(select)]
-        # compute the median of the ovserscan
-        bias_overscan = bn.nanmedian(overscan)
-        # get the data of the cut out region
-        self._data = self._data[
-            int(bound_y[0]) - 1 : int(bound_y[1]), int(bound_x[0]) - 1 : int(bound_x[1])
-        ]
-        self._dim = self._data.shape
-        if self._error is not None:
-            # get the error of the cut out region
-            self._error = self._error[
-                int(bound_y[0]) - 1 : int(bound_y[1]),
-                int(bound_x[0]) - 1 : int(bound_x[1]),
-            ]
-        if self._mask is not None:
-            # get the mask of the cut out region
-            self._mask = self._mask[
-                int(bound_y[0]) - 1 : int(bound_y[1]),
-                int(bound_x[0]) - 1 : int(bound_x[1]),
-            ]
-        if self._header is not None:
-            # adjust the axis information in the header if present
-            self.setHdrValue("NAXIS1", self._dim[1])
-            self.setHdrValue("NAXIS2", self._dim[0])
-        if subtract:
-            # subtract the median of the overscan region
-            self._data = self._data - bias_overscan
-        # return the median of the overscan region
-        return bias_overscan
 
     def orientImage(self, orient):
         """
@@ -1598,43 +1500,6 @@ class Image(Header):
         new_image = Image(data=out_data, error=out_error,  mask=self._mask, header=self._header, slitmap=self._slitmap)
         return new_image
 
-    def calibrateSDSS(self, fieldPhot, subtractSky=True):
-        exptime = float(self.getHdrValue("exptime"))
-        softbias = float(self.getHdrValue("softbias"))
-        filter = self.getHdrValue("FILTER")
-
-        ## Read photometric information from SDSS Field table
-        photHeader = Header()
-        photHeader.loadFitsHeader(fieldPhot)
-        filters = numpy.array(photHeader.getHdrValue("filters").split(" "))
-        filter_select = filters == filter
-        f = pyfits.open(fieldPhot, memmap=False)
-        tbfield = f[1].data
-        aa = float(tbfield.field("aa")[0][filter_select])
-        kk = float(tbfield.field("kk")[0][filter_select])
-        airmass = float(tbfield.field("airmass")[0][filter_select])
-        gain = float(tbfield.field("gain")[0][filter_select])
-        dark_var = float(tbfield.field("dark_variance")[0][filter_select])
-
-        ## Photometric conversion factor
-        factor = (10 ** (0.4 * (aa + (kk * airmass)))) / exptime
-        calibratedImage = self._data - softbias
-
-        if subtractSky:
-            try:
-                sky = self.getHdrValue("sky")
-            except KeyError:
-                sky = bn.nanmedian(calibratedImage)
-            # print('Sky Background %s: %.2f Counts' %(filters[filter_select][0],sky))
-            calibratedImage = calibratedImage - sky
-            error = numpy.sqrt((calibratedImage + sky) / gain + dark_var)
-        else:
-            error = numpy.sqrt((calibratedImage) / gain + dark_var)
-        self.setHdrValue("FIELD", 0)
-
-        sdssImage = copy(self)
-        sdssImage.setData(data=calibratedImage * factor, error=error * factor, inplace=True)
-        return sdssImage
 
     def split(self, fragments, axis="X"):
         image_list = []
@@ -1659,27 +1524,6 @@ class Image(Header):
 
         return image_list
 
-    def unsplit(self, image_list, axis="X"):
-        if axis == "X" or axis == "x" or axis == 1:
-            axis_split = 1
-        elif axis == "Y" or axis == "y" or axis == 0:
-            axis_split = 0
-
-        data = []
-        error = []
-        mask = []
-        for i in range(len(image_list)):
-            data.append(image_list[i]._data)
-            error.append(image_list[i]._error)
-            mask.append(image_list[i]._mask)
-        self._data = numpy.concatenate(data, axis_split)
-        self._dim = self._data.shape
-        if error[0] is not None:
-            self._error = numpy.concatenate(error, axis_split)
-        if mask[0] is not None:
-            self._mask = numpy.concatenate(mask, axis_split)
-        if image_list[0]._header is not None:
-            self._header = image_list[0]._header
 
     def subsampleImg(self):
         """
@@ -2487,199 +2331,6 @@ class Image(Header):
 
         return counts, centroids, fwhms
 
-    def _get_fwhms_trace(self, fwhms):
-        if isinstance(fwhms, (TraceMask, FiberRows)):
-            pass
-        elif isinstance(fwhms, (int, float)):
-            _ = TraceMask()
-            _.createEmpty(data_dim=(LVM_NBLOCKS*LVM_BLOCKSIZE, self._dim[1]), header=self._header, slitmap=self._slitmap)
-            _._data[:] = fwhms
-            _._mask[:] = False
-            _._error = None
-            fwhms = _
-        else:
-            raise TypeError(f"Invalid type for `fwhms_guess`: {type(fwhms)}. Expected either float/int or TraceMask")
-        return fwhms
-
-    def _measure_block_fwhms(self, counts, centroids, fwhms_guess, iblock, columns, fwhms_range=[1.0,3.5], nsigma=6, solver="trf", loss="linear", axs=None):
-        counts_block = counts.get_block(iblock=iblock)
-        centroids_block = centroids.get_block(iblock=iblock)
-        fwhms_block = fwhms_guess.get_block(iblock=iblock)
-
-        counts_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        centroids_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        fwhms_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        iterator = tqdm(enumerate(columns), total=len(columns), desc=f"measuring fiber widths in block    {iblock+1:>2d}/{LVM_NBLOCKS}", ascii=True, unit="column")
-
-        axs = axs if axs is not None else {}
-        for i, icolumn in iterator:
-            img_slice = self.getSlice(icolumn, axis="Y")
-            counts_slice, _, _ = counts_block.getSlice(icolumn, axis="Y")
-            centroids_slice, _, mask = centroids_block.getSlice(icolumn, axis="Y")
-            fwhms_slice, _, _ = fwhms_block.getSlice(icolumn, axis="Y")
-
-            select = ~mask
-            if select.sum() == 0:
-                continue
-            lower = (centroids_slice[select] - nsigma/2.354*fwhms_slice[select]).min()
-            upper = (centroids_slice[select] + nsigma/2.354*fwhms_slice[select]).max()
-            pixels_selection = (lower <= img_slice._pixels) & (img_slice._pixels <= upper)
-
-            model_block, par_block = img_slice.fitMultiGauss_fixed_counts(
-                pixels_selection, counts_slice[select], centroids_slice[select], fwhms_slice[select], fwhms_range=fwhms_range, solver=solver, loss=loss)
-
-            counts, centroids, fwhms = numpy.split(par_block, 3)
-            counts_samples[select, i] = counts
-            centroids_samples[select, i] = centroids
-            fwhms_samples[select, i] = fwhms
-
-            axs_ = axs.get(icolumn)
-            if axs_ is not None:
-                axs_ = model_block.plot(
-                    x=img_slice._pixels[pixels_selection], y=img_slice._data[pixels_selection],
-                    sigma=img_slice._error[pixels_selection], mask=img_slice._mask[pixels_selection], axs=axs_)
-                # axs_["mod"].vlines(centroids, *axs_["mod"].get_ylim(), lw=1, color="0.7")
-                # axs_["res"].vlines(centroids, *axs_["res"].get_ylim(), lw=1, color="0.7")
-                axs[icolumn] = axs_
-
-        fwhms = TraceMask.from_samples(data_dim=fwhms_block._data.shape, samples=fwhms_samples, samples_columns=columns)
-        return fwhms
-
-    def _measure_block_centroids(self, counts, centroids_guess, fwhms, iblock, columns, centroids_range=[-5,+5], nsigma=6, solver="trf", loss="linear", axs=None):
-        counts_block = counts.get_block(iblock=iblock)
-        centroids_block = centroids_guess.get_block(iblock=iblock)
-        fwhms_block = fwhms.get_block(iblock=iblock)
-
-        counts_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        centroids_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        fwhms_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        iterator = tqdm(enumerate(columns), total=len(columns), desc=f"measuring fiber centroids in block {iblock+1:>2d}/{LVM_NBLOCKS}", ascii=True, unit="column")
-
-        axs = axs if axs is not None else {}
-        for i, icolumn in iterator:
-            img_slice = self.getSlice(icolumn, axis="Y")
-            counts_slice, _, _ = counts_block.getSlice(icolumn, axis="Y")
-            centroids_slice, _, mask = centroids_block.getSlice(icolumn, axis="Y")
-            fwhms_slice, _, _ = fwhms_block.getSlice(icolumn, axis="Y")
-
-            select = ~mask
-            if select.sum() == 0:
-                continue
-            lower = (centroids_slice[select] - nsigma/2.354*fwhms_slice[select]).min()
-            upper = (centroids_slice[select] + nsigma/2.354*fwhms_slice[select]).max()
-            pixels_selection = (lower <= img_slice._pixels) & (img_slice._pixels <= upper)
-
-            model_block, par_block = img_slice.fitMultiGauss_centroids(
-                pixels_selection, counts_slice[select], centroids_slice[select], fwhms_slice[select], centroids_range=centroids_range, solver=solver, loss=loss)
-
-            counts, centroids, fwhms = numpy.split(par_block, 3)
-            counts_samples[select, i] = counts
-            centroids_samples[select, i] = centroids
-            fwhms_samples[select, i] = fwhms
-
-            axs_ = axs.get(icolumn)
-            if axs_ is not None:
-                axs_ = model_block.plot(
-                    x=img_slice._pixels[pixels_selection], y=img_slice._data[pixels_selection],
-                    sigma=img_slice._error[pixels_selection], mask=img_slice._mask[pixels_selection], axs=axs_)
-                # axs_["mod"].vlines(centroids, *axs_["mod"].get_ylim(), lw=1, color="0.7")
-                # axs_["res"].vlines(centroids, *axs_["res"].get_ylim(), lw=1, color="0.7")
-                axs[icolumn] = axs_
-
-        centroids = TraceMask.from_samples(data_dim=centroids_block._data.shape, samples=centroids_samples, samples_columns=columns)
-        return centroids
-
-    def _measure_block_counts(self, counts_guess, centroids, fwhms, iblock, columns, counts_range=[1000,numpy.inf], nsigma=6, solver="trf", loss="linear", axs=None):
-        counts_block = counts_guess.get_block(iblock=iblock)
-        centroids_block = centroids.get_block(iblock=iblock)
-        fwhms_block = fwhms.get_block(iblock=iblock)
-
-        counts_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        centroids_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        fwhms_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        iterator = tqdm(enumerate(columns), total=len(columns), desc=f"measuring fiber counts in block    {iblock+1:>2d}/{LVM_NBLOCKS}", ascii=True, unit="column")
-
-        axs = axs if axs is not None else {}
-        for i, icolumn in iterator:
-            img_slice = self.getSlice(icolumn, axis="Y")
-            counts_slice, _, _ = counts_block.getSlice(icolumn, axis="Y")
-            centroids_slice, _, mask = centroids_block.getSlice(icolumn, axis="Y")
-            fwhms_slice, _, _ = fwhms_block.getSlice(icolumn, axis="Y")
-
-            select = ~mask
-            if select.sum() == 0:
-                continue
-            lower = (centroids_slice[select] - nsigma/2.354*fwhms_slice[select]).min()
-            upper = (centroids_slice[select] + nsigma/2.354*fwhms_slice[select]).max()
-            pixels_selection = (lower <= img_slice._pixels) & (img_slice._pixels <= upper)
-
-            model_block, par_block = img_slice.fitMultiGauss_fixed_width(
-                pixels_selection, counts_slice[select], centroids_slice[select], fwhms_slice[select], counts_range=counts_range, solver=solver, loss=loss)
-
-            counts, centroids, fwhms = numpy.split(par_block, 3)
-            counts_samples[select, i] = counts
-            centroids_samples[select, i] = centroids
-            fwhms_samples[select, i] = fwhms
-
-            axs_ = axs.get(icolumn)
-            if axs_ is not None:
-                axs_ = model_block.plot(
-                    x=img_slice._pixels[pixels_selection], y=img_slice._data[pixels_selection],
-                    sigma=img_slice._error[pixels_selection], mask=img_slice._mask[pixels_selection], axs=axs_)
-                # axs_["mod"].vlines(centroids, *axs_["mod"].get_ylim(), lw=1, color="0.7")
-                # axs_["res"].vlines(centroids, *axs_["res"].get_ylim(), lw=1, color="0.7")
-                axs[icolumn] = axs_
-
-        counts = TraceMask.from_samples(data_dim=counts_block._data.shape, samples=counts_samples, samples_columns=columns)
-        return counts
-
-    def _measure_block_alphas(self, counts, centroids, fwhms, alphas_guess, iblock, columns, alphas_range=[-1.0,+1.0], nsigma=6, solver="trf", loss="linear", axs=None):
-        counts_block = counts.get_block(iblock=iblock)
-        centroids_block = centroids.get_block(iblock=iblock)
-        fwhms_block = fwhms.get_block(iblock=iblock)
-        alphas_block = alphas_guess.get_block(iblock=iblock)
-
-        counts_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        centroids_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        fwhms_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        alphas_samples = numpy.full((centroids_block._fibers, columns.size), numpy.nan)
-        iterator = tqdm(enumerate(columns), total=len(columns), desc=f"measuring fiber alphas in block    {iblock+1:>2d}/{LVM_NBLOCKS}", ascii=True, unit="column")
-
-        axs = axs if axs is not None else {}
-        for i, icolumn in iterator:
-            img_slice = self.getSlice(icolumn, axis="Y")
-            counts_slice, _, _ = counts_block.getSlice(icolumn, axis="Y")
-            centroids_slice, _, mask = centroids_block.getSlice(icolumn, axis="Y")
-            fwhms_slice, _, _ = fwhms_block.getSlice(icolumn, axis="Y")
-            alphas_slice, _, _ = alphas_block.getSlice(icolumn, axis="Y")
-
-            select = ~mask
-            if select.sum() == 0:
-                continue
-            lower = (centroids_slice[select] - nsigma/2.354*fwhms_slice[select]).min()
-            upper = (centroids_slice[select] + nsigma/2.354*fwhms_slice[select]).max()
-            pixels_selection = (lower <= img_slice._pixels) & (img_slice._pixels <= upper)
-
-            model_block, par_block = img_slice.fitMultiGauss_alphas(
-                pixels_selection, counts_slice[select], centroids_slice[select], fwhms_slice[select], alphas_slice[select], alphas_range=alphas_range, solver=solver, loss=loss)
-
-            counts, centroids, fwhms, alphas = numpy.split(par_block, 4)
-            counts_samples[select, i] = counts
-            centroids_samples[select, i] = centroids
-            fwhms_samples[select, i] = fwhms
-            alphas_samples[select, i] = alphas
-
-            axs_ = axs.get(icolumn)
-            if axs_ is not None:
-                axs_ = model_block.plot(
-                    x=img_slice._pixels[pixels_selection], y=img_slice._data[pixels_selection],
-                    sigma=img_slice._error[pixels_selection], mask=img_slice._mask[pixels_selection], axs=axs_)
-                # axs_["mod"].vlines(centroids, *axs_["mod"].get_ylim(), lw=1, color="0.7")
-                # axs_["res"].vlines(centroids, *axs_["res"].get_ylim(), lw=1, color="0.7")
-                axs[icolumn] = axs_
-
-        alphas = TraceMask.from_samples(data_dim=alphas_block._data.shape, samples=alphas_samples, samples_columns=columns)
-        return alphas
 
     def measure_fiber_block(self, profile, traces_guess, traces_fixed, iblock, columns, bounds, measuring_conf, npixels=4, oversampling_factor=50, axs=None):
 
@@ -2792,74 +2443,6 @@ class Image(Header):
 
         return fitted_traces
 
-    def trace_fibers_full(self, centroids_guess, fwhms_guess=2.5, centroids_range=[-5,5], fwhms_range=[1.0,3.5], counts_range=[1e3,numpy.inf],
-                          columns=[], iblocks=[], solver="trf"):
-
-        if self._header is None:
-            raise ValueError("Invalid value of attribute `_header`: {self._header}. Expected FITS header object")
-
-        ncolumns = len(columns)
-
-        fwhms_guess = self._get_fwhms_trace(fwhms=fwhms_guess)
-
-        # initialize flux and FWHM traces
-        centroids_trace = TraceMask.create_empty(
-            data_dim=(centroids_guess._fibers, self._dim[1]), samples_columns=sorted(set(columns)), header=self._header.copy(), slitmap=self._slitmap)
-        centroids_trace.setFibers(centroids_guess._fibers)
-        centroids_trace._good_fibers = centroids_guess._good_fibers
-        counts_trace = copy(centroids_trace)
-        fwhms_trace = copy(centroids_trace)
-        centroids_trace._header["IMAGETYP"] = "fiber_centroids"
-        counts_trace._header["IMAGETYP"] = "fiber_counts"
-        fwhms_trace._header["IMAGETYP"] = "fiber_fwhms"
-
-        # define fiber blocks
-        if iblocks and isinstance(iblocks, (list, tuple, numpy.ndarray)):
-            pass
-        else:
-            iblocks = numpy.arange(LVM_NBLOCKS, dtype="int")
-
-        # fit each block
-        for iblock in iblocks:
-            centroids_block = centroids_guess.get_block(iblock=iblock)
-            fwhms_block = fwhms_guess.get_block(iblock=iblock)
-
-            counts_samples = numpy.full((centroids_block._fibers, ncolumns), numpy.nan)
-            centroids_samples = numpy.full((centroids_block._fibers, ncolumns), numpy.nan)
-            fwhms_samples = numpy.full((centroids_block._fibers, ncolumns), numpy.nan)
-            iterator = tqdm(enumerate(columns), total=len(columns), desc=f"fitting fibers in block: {iblock+1:>2d}/{LVM_NBLOCKS}", ascii=True, unit="column")
-            for i, icolumn in iterator:
-                img_slice = self.getSlice(icolumn, axis="Y")
-                centroids_slice, _, _ = centroids_block.getSlice(icolumn, axis="Y")
-                fwhms_slice, _, _ = fwhms_block.getSlice(icolumn, axis="Y")
-
-                counts_slice, pixels_selection = img_slice._guess_gaussians_integral(centroids_slice, fwhms_slice / 2.354, return_pixels_selection=True)
-
-                model_block, par_block = img_slice.fitMultiGauss(
-                    pixels_selection, counts_guess=counts_slice, centroids_guess=centroids_slice, fwhms_guess=fwhms_slice,
-                    counts_range=counts_range, centroids_range=centroids_range, fwhms_range=fwhms_range, solver=solver)
-
-                counts, centroids, fwhms = numpy.split(par_block, 3)
-                counts_samples[:, i] = counts
-                centroids_samples[:, i] = centroids
-                fwhms_samples[:, i] = fwhms
-
-            counts_mask = numpy.isnan(counts_samples)
-            centroids_mask = numpy.isnan(centroids_samples)
-            fwhms_mask = numpy.isnan(fwhms_samples)
-            block_mask = numpy.tile(numpy.atleast_2d((counts_mask | centroids_mask | fwhms_mask).all(axis=1)).T, self._dim[1])
-
-            # mask invalid samples in samples
-            counts_samples[counts_mask] = numpy.nan
-            centroids_samples[centroids_mask] = numpy.nan
-            fwhms_samples[fwhms_mask] = numpy.nan
-
-            # update tracemasks for this fiber block
-            counts_trace.set_block(iblock=iblock, samples=counts_samples, mask=block_mask)
-            centroids_trace.set_block(iblock=iblock, samples=centroids_samples, mask=block_mask)
-            fwhms_trace.set_block(iblock=iblock, samples=fwhms_samples, mask=block_mask)
-
-        return counts_trace, centroids_trace, fwhms_trace, columns
 
     def _get_block_pixels(self, centroids, iblock, npixels=5):
         nrows, ncols = self._dim
@@ -3065,317 +2648,6 @@ class Image(Header):
             #     print(error.shape, mask.shape)
         return data, error, mask
 
-    def maskFiberTraces(self, TraceMask, aperture=3, parallel="auto"):
-        n0 = 0.5 * aperture
-        dx = numpy.arange(-n0, n0 + 1, 0.5)
-        trace = TraceMask.getData()[0]
-        if self._mask is None:
-            self._mask = numpy.zeros(self._dim, dtype="bool")
-        if parallel == "auto":
-            cpus = cpu_count()
-        else:
-            cpus = int(parallel)
-        if cpus > 1:
-            pool = Pool(cpus)
-            mask_pixels = []
-            for i in range(self._dim[1]):
-                mask_pixels.append(
-                    pool.apply_async(
-                        numpy.unique,
-                        (
-                            [
-                                numpy.clip(
-                                    numpy.round(
-                                        trace[:, i][numpy.newaxis, :]
-                                        + dx[:, numpy.newaxis]
-                                    ),
-                                    0,
-                                    self._dim[0] - 1,
-                                ).astype("int16")
-                            ]
-                        ),
-                    )
-                )
-            pool.close()
-            pool.join()
-
-        for i in range(self._dim[1]):
-            if cpus > 1:
-                self._mask[mask_pixels[i].get(), i] = True
-            else:
-                select = numpy.unique(
-                    numpy.clip(
-                        numpy.round(
-                            trace[:, i][numpy.newaxis, :] + dx[:, numpy.newaxis]
-                        ),
-                        0,
-                        self._dim[0] - 1,
-                    )
-                    .astype("int16")
-                    .flatten()
-                )
-                self._mask[select, i] = True
-
-    def peakPosition(self, guess_x=None, guess_y=None, box_x=None, box_y=None):
-        image = self._data * numpy.logical_not(self._mask)
-        if guess_x is not None and guess_y is not None:
-            cent_x = guess_x
-            cent_y = guess_y
-        else:
-            cent_x = numpy.rint(self._dim[1] / 2.0)
-            cent_y = numpy.rint(self._dim[0] / 2.0)
-        if box_x is not None and box_y is not None:
-            min_x = cent_x - numpy.rint(box_x / 2.0)
-            max_x = cent_x + numpy.rint(box_x / 2.0)
-            min_y = cent_y - numpy.rint(box_y / 2.0)
-            max_y = cent_y + numpy.rint(box_y / 2.0)
-            position = numpy.array(
-                ndimage.maximum_position(image[min_y:max_y, min_x:max_x])
-            )
-            position[0] = position[0] + min_y
-            position[1] = position[1] + min_x
-        else:
-            position = ndimage.maximum_position(image)
-
-        return position
-
-    def centroidGauss(self, pix_x, pix_y, aperture=8, init_back=0.1, plot=False):
-        range_x = numpy.arange(self._dim[1])
-        range_y = numpy.arange(self._dim[0])
-
-        spec_x = Spectrum1D(data=self._data[pix_y, :], wave=range_x)
-        spec_y = Spectrum1D(data=self._data[:, pix_x], wave=range_y)
-
-        if numpy.sum(spec_x._data) != 0 and numpy.sum(spec_y._data) != 0:
-            out_x = spec_x.fitSepGauss(
-                [pix_x], aperture=aperture, init_back=init_back, plot=plot
-            )
-            cent_x = out_x[1]
-
-            out_y = spec_y.fitSepGauss(
-                [pix_y], aperture=aperture, init_back=init_back, plot=False
-            )
-            cent_y = out_y[1]
-        else:
-            cent_x = 0
-            cent_y = 0
-        return cent_x, cent_y
-
-    def centreBary(self, guess_x, guess_y, box_size, exponent=4):
-        region = self._data[
-            int(guess_y - box_size / 2.0) : int(guess_y + box_size / 2.0),
-            int(guess_x - box_size / 2.0) : int(guess_x + box_size / 2.0),
-        ]
-        indices = numpy.indices(self._dim)
-        idx_x = indices[1][
-            int(guess_y - box_size / 2.0) : int(guess_y + box_size / 2.0),
-            int(guess_x - box_size / 2.0) : int(guess_x + box_size / 2.0),
-        ]
-        idx_y = indices[0][
-            int(guess_y - box_size / 2.0) : int(guess_y + box_size / 2.0),
-            int(guess_x - box_size / 2.0) : int(guess_x + box_size / 2.0),
-        ]
-        if self._mask is not None:
-            good_pix = numpy.logical_not(
-                self._mask[
-                    int(guess_y - box_size / 2.0) : int(guess_y + box_size / 2.0),
-                    int(guess_x - box_size / 2.0) : int(guess_x + box_size / 2.0),
-                ]
-            )
-
-            cent_x = (
-                numpy.sum((idx_x * region**exponent)[good_pix])
-                / numpy.sum(region[good_pix] ** exponent)
-                + 1
-            )
-            cent_y = (
-                numpy.sum((idx_y * region**exponent)[good_pix])
-                / numpy.sum(region[good_pix] ** exponent)
-                + 1
-            )
-        else:
-            cent_x = (
-                numpy.sum((idx_x * region**exponent)) / numpy.sum(region**exponent)
-                + 1
-            )
-            cent_y = (
-                numpy.sum((idx_y * region**exponent)) / numpy.sum(region**exponent)
-                + 1
-            )
-        return cent_x, cent_y
-
-    def centreMax(self, cent_x=None, cent_y=None, box_size=None):
-        if cent_x is not None and cent_y is not None and box_size is not None:
-            cent = ndimage.measurements.maximum_position(
-                self._data[
-                    int(cent_y - box_size / 2.0) : int(cent_y + box_size / 2.0),
-                    int(cent_x - box_size / 2.0) : int(cent_x + box_size / 2.0),
-                ]
-            )
-            cent_x = cent[1] + 1 + int(cent_x - box_size / 2.0)
-            cent_y = cent[0] + 1 + int(cent_y - box_size / 2.0)
-        else:
-            cent = ndimage.measurements.maximum_position(self._data)
-            cent_x = cent[1] + 1
-            cent_y = cent[0] + 1
-        return cent_x, cent_y
-
-    def centreFit(self, model="Gauss", cent_x=None, cent_y=None, box_size=None):
-        fit_centre = fitting.LevMarLSQFitter()
-
-        if cent_x is not None and cent_y is not None and box_size is not None:
-            if model == "Gauss":
-                fit_model = models.Gaussian2D(
-                    amplitude=10.0,
-                    x_mean=float(box_size) / 2.0,
-                    y_mean=float(box_size) / 2.0,
-                    x_stddev=2.0,
-                    y_stddev=2.0,
-                )
-
-            image_cut = self._data[
-                int(cent_y - box_size / 2.0) : int(cent_y + box_size / 2.0),
-                int(cent_x - box_size / 2.0) : int(cent_x + box_size / 2.0),
-            ]
-            yi, xi = numpy.indices(image_cut.shape)
-            best_fit = fit_centre(fit_model, xi, yi, image_cut)
-
-            # cent = ndimage.measurements.maximum_position(self._data[int(cent_y-box_size/2.0):int(cent_y+box_size/2.0), int(cent_x-box_size/2.0):int(cent_x+box_size/2.0)])
-            cent = (best_fit.y_mean.value, best_fit.x_mean.value)
-            cent_x = cent[1] + 1 + int(cent_x - box_size / 2.0)
-            cent_y = cent[0] + 1 + int(cent_y - box_size / 2.0)
-        else:
-            if model == "Gauss":
-                fit_model = models.Gaussian2D(
-                    amplitude=10.0,
-                    x_mean=self._dim[1] / 2.0,
-                    y_mean=self._dim[0] / 2.0,
-                    x_stddev=2.0,
-                    y_stddev=2.0,
-                )
-            yi, xi = numpy.indices(self._data.shape)
-            best_fit = fit_centre(fit_model, xi, yi, self._data)
-            # cent = ndimage.measurements.maximum_position(self._data)
-            cent = (best_fit.y_mean.value, best_fit.x_mean.value)
-            cent_x = cent[1] + 1
-            cent_y = cent[0] + 1
-        return cent_x, cent_y
-
-    def extractAper(
-        self,
-        cent_x,
-        cent_y,
-        aperture,
-        kmax=1000,
-        correct_masked=False,
-        ignore_mask=True,
-    ):
-        def inside(xx, yy, r_ap):
-            r = numpy.sqrt(numpy.square(xx) + numpy.square(yy))
-            select = r <= r_ap
-            return numpy.sum(select)
-
-        def get_pixel_area(x, y, r_ap, qrn):
-            xx = x - 0.5 + qrn[:, 1]
-            yy = y - 0.5 + qrn[:, 0]
-            pixel_area = inside(xx, yy, r_ap) / float(qrn.shape[0])
-            return pixel_area
-
-        def get_aperture_cover(i, j, xc, yc, r_ap, qrn_seq):
-            x = (j + 1) - xc
-            y = (i + 1) - yc
-            rxy = numpy.sqrt((x * x) + (y * y))
-            area = numpy.zeros(i.shape, dtype=numpy.float)
-            select = rxy < (r_ap - 0.71)
-            area[select] = 1.0
-            select = numpy.logical_and(rxy >= (r_ap - 0.71), rxy <= (r_ap + 0.71))
-            xx = (x[select] - 0.5)[numpy.newaxis, :] + qrn_seq[:, 1][:, numpy.newaxis]
-            yy = (y[select] - 0.5)[numpy.newaxis, :] + qrn_seq[:, 0][:, numpy.newaxis]
-            area[select] = numpy.sum(
-                numpy.sqrt(numpy.square(xx) + numpy.square(yy)) <= r_ap, 0
-            ) / float(qrn_seq.shape[0])
-            return area
-
-        def integrate_aperture(
-            image,
-            xc,
-            yc,
-            r_ap,
-            kmax,
-            error=None,
-            mask=None,
-            ignore_mask=ignore_mask,
-            correct_masked=correct_masked,
-        ):
-            dim = image.shape
-            qrn_seq = numpy.random.random_sample((kmax, 2))
-            area_mask = numpy.zeros(dim)
-
-            area_mask = numpy.fromfunction(
-                get_aperture_cover, dim, xc=xc, yc=yc, r_ap=r_ap, qrn_seq=qrn_seq
-            )
-
-            if numpy.sum(mask) > 0 and not ignore_mask:
-                area_mask[mask] = 0
-            select = numpy.logical_or(numpy.isnan(image), numpy.isinf(image))
-            image[select] = 0.0
-            flux_mask = area_mask * image
-            total_area = numpy.sum(area_mask.flatten())
-            total_flux = numpy.sum(flux_mask.flatten())
-            if error is not None:
-                error_mask = area_mask * error
-                total_error = numpy.sqrt(numpy.sum((error_mask**2).flatten()))
-            else:
-                total_error = None
-            expected_area = numpy.pi * r_ap**2
-            correction_factor = expected_area / total_area
-            coverage = total_area / expected_area
-            if correct_masked:
-                total_flux = total_flux * correction_factor
-
-            return total_flux, total_error, total_area, flux_mask, area_mask, coverage
-
-        aperture_result = integrate_aperture(
-            self._data,
-            cent_x,
-            cent_y,
-            aperture,
-            kmax,
-            error=self._error,
-            mask=self._mask,
-        )
-        return aperture_result
-
-    def extractApertures(
-        self,
-        posTab,
-        ref_pixel_x,
-        ref_pixel_y,
-        arc_scale,
-        angle=0,
-        offset_arc_x=0.0,
-        offset_arc_y=0.0,
-    ):
-        new_posTab = posTab.rotatePosTab(angle).scalePosTab(1.0 / arc_scale)
-        new_posTab.offsetPosTab(ref_pixel_x, ref_pixel_y)
-
-        offset_x = (
-            offset_arc_x * numpy.cos(float(angle) / 180.0 * numpy.pi)
-            - offset_arc_y * numpy.sin(float(angle) / 180.0 * numpy.pi)
-        ) / arc_scale
-        offset_y = (
-            offset_arc_x * numpy.sin(float(angle) / 180.0 * numpy.pi)
-            + offset_arc_y * numpy.cos(float(angle) / 180.0 * numpy.pi)
-        ) / arc_scale
-        new_posTab.offsetPosTab(-offset_x, -offset_y)
-
-        apertures = Apertures(
-            new_posTab._arc_position_x,
-            new_posTab._arc_position_y,
-            numpy.ones(len(new_posTab._arc_position_x)) * new_posTab._size[0],
-        )
-        flux = apertures.integratedFlux(self)
-        return flux
 
     def reject_cosmics(self, sigma_det=5, rlim=1.2, iterations=5, fwhm_gauss=[2.0,2.0], replace_box=[5, 5],
             replace_error=1e6, increase_radius=0, binary_closure=True,
@@ -3558,67 +2830,6 @@ class Image(Header):
             self._slitmap = Table.read(slitmap)
         else:
             self._slitmap = slitmap
-
-    def eval_fiber_model(self, trace_cent, trace_width=None, trace_amp=None, columns=None, column_width=None):
-        """Returns the evaluated fiber model from the given fiber centroids, widths and amplitudes
-
-        Parameters
-        ----------
-        trace_cent : TraceMask
-            the fiber trace centroids
-        trace_width : TraceMask
-            the fiber trace widths, defaults to None
-        trace_amp : TraceMask
-            the fiber trace amplitudes, defaults to None
-        nrows : int
-            number of rows in the image, defaults to 4080
-        columns : list
-            list of columns to evaluate the continuum model, defaults to None
-        column_width : int
-            number of columns to add around the given columns, defaults to None
-
-        Returns
-        -------
-        Image
-            the evaluated continuum model
-        Image
-            the ratio of the model to the original image
-        """
-        if trace_width is None or trace_amp is None or trace_cent is None:
-            raise ValueError(f"nothing to do, with provided fiber trace information {trace_cent = } {trace_width = }, {trace_amp = }")
-
-        if isinstance(trace_width, (int, float, numpy.float32)):
-            trace_width = TraceMask(data=numpy.ones_like(trace_cent._data) * trace_width, mask=numpy.zeros_like(trace_cent._data, dtype=bool))
-        elif isinstance(trace_width, TraceMask):
-            pass
-        else:
-            raise ValueError("trace_width must be a TraceMask instance or an int/float")
-
-        if isinstance(trace_amp, (int, float, numpy.float32)):
-            trace_amp = TraceMask(data=numpy.ones_like(trace_cent._data) * trace_amp, mask=numpy.zeros_like(trace_cent._data, dtype=bool))
-        elif isinstance(trace_amp, TraceMask):
-            pass
-        else:
-            raise ValueError("trace_amp must be a TraceMask instance or an int/float")
-
-        if columns is None:
-            columns = numpy.arange(trace_cent._data.shape[1])
-        else:
-            columns = _fill_column_list(columns, column_width)
-
-        # initialize the continuum model
-        nrows = self._dim[0]
-        ncols = self._dim[1]
-        model = Image(data=numpy.zeros((nrows, ncols)), mask=numpy.ones((nrows, ncols), dtype=bool))
-        model._mask[:, columns] = False
-
-        # evaluate continuum model
-        y_axis = numpy.arange(nrows)
-        for icolumn in tqdm(columns, desc="evaluating fiber model", unit="column", ascii=True):
-            pars = (trace_amp._data[:, icolumn], trace_cent._data[:, icolumn], trace_width._data[:, icolumn] / 2.354)
-            model._data[:, icolumn] = gaussians(pars=pars, x=y_axis)
-
-        return model, model / self
 
 
 def loadImage(

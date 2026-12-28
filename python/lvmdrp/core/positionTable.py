@@ -1,5 +1,4 @@
 import numpy
-from astropy.io import fits as pyfits
 
 
 class PositionTable(object):
@@ -68,85 +67,6 @@ class PositionTable(object):
         if len(line) > 4:
             self._fiber_type = fiber_type
 
-    def writeTxtPosTab(self, file, fiber_type=False):
-        with open(file, "w") as dat:
-            dat.write(f"{self._shape} {self._size[0]:.2f} {self._size[1]:.2f} {0}\n")
-            for i in range(len(self._arc_position_x)):
-                if fiber_type:
-                    dat.write(
-                        f"{i + 1} {self._arc_position_x[i]:.2f} {self._arc_position_y[i]:.2f} "
-                        f"{self._good_fibers[i]} {self._fiber_type[i]}\n"
-                    )
-                else:
-                    dat.write(
-                        f"{i + 1} {self._arc_position_x[i]:.2f} {self._arc_position_y[i]:.2f} "
-                        f"{self._good_fibers[i]}\n"
-                    )
-
-    def writeFitsPosTable(self):
-        columns = []
-        columns.append(
-            pyfits.Column(
-                name="X_Position",
-                unit="arcsec",
-                format="E",
-                array=self._arc_position_x.astype("float32"),
-            )
-        )
-        columns.append(
-            pyfits.Column(
-                name="Y_Position",
-                unit="arcsec",
-                format="E",
-                array=self._arc_position_y.astype("float32"),
-            )
-        )
-        columns.append(
-            pyfits.Column(
-                name="GoodFiber", unit="flag", format="I", array=self._good_fibers
-            )
-        )
-        columns.append(
-            pyfits.Column(name="FiberType", format="3A", array=self._fiber_type)
-        )
-        try:
-            table = pyfits.new_table(columns)
-        except AttributeError:
-            table = pyfits.BinTableHDU.from_columns(columns)
-        try:
-            table.header.update(
-                "FibShape", self._shape, "Shape of the fiber (C-Circular, S-Square)"
-            )
-            table.header.update(
-                "FibSizeX", self._size[0], "Size of the fiber in x-direction"
-            )
-            table.header.update(
-                "FibSizeY", self._size[1], "Size of the fiber in y-direction"
-            )
-        except ValueError:
-            table.header["FibShape"] = (
-                self._shape,
-                "Shape of the fiber (C-Circular, S-Square)",
-            )
-            table.header["FibSizeX"] = (
-                self._size[0],
-                "Size of the fiber in x-direction",
-            )
-            table.header["FibSizeY"] = (
-                self._size[1],
-                "Size of the fiber in y-direction",
-            )
-        return table
-
-    def loadFitsPosTable(self, table):
-        data = table.data
-        header = table.header
-        self._arc_position_x = data.field("X_Position")
-        self._arc_position_y = data.field("Y_Position")
-        self._good_fibers = data.field("GoodFiber")
-        self._fiber_type = data.field("FiberType")
-        self._shape = header["FibShape"]
-        self._size = (header["FibSizeX"], header["FibSizeY"])
 
     def append(self, pos_tab):
         self._pos_x = numpy.concatenate((self._pos_x, pos_tab._pos_x))
@@ -159,43 +79,6 @@ class PositionTable(object):
         self._arc_position_x = self._arc_position_x + offset_x
         self._arc_position_y = self._arc_position_y + offset_y
 
-    def rotatePosTab(self, angle, ref_cent_x=0.0, ref_cent_y=0.0):
-        #        print angle
-        #       print self._arc_position_x,  self._arc_position_y
-
-        arc_position_x = (self._arc_position_x - ref_cent_x) * numpy.cos(
-            float(angle) / 180.0 * numpy.pi
-        ) - (self._arc_position_y - ref_cent_y) * numpy.sin(
-            float(angle) / 180.0 * numpy.pi
-        )
-        arc_position_y = (self._arc_position_x - ref_cent_x) * numpy.sin(
-            float(angle) / 180.0 * numpy.pi
-        ) + (self._arc_position_y - ref_cent_y) * numpy.cos(
-            float(angle) / 180.0 * numpy.pi
-        )
-        posTab_new = PositionTable(
-            shape=self._shape,
-            size=self._size,
-            arc_position_x=arc_position_x,
-            arc_position_y=arc_position_y,
-            good_fibers=self._good_fibers,
-            fiber_type=self._fiber_type,
-        )
-        return posTab_new
-
-    def scalePosTab(self, scale):
-        position_x = self._arc_position_x * scale
-        position_y = self._arc_position_y * scale
-        size = [self._size[0] * scale, self._size[1] * scale]
-        posTab_new = PositionTable(
-            shape=self._shape,
-            size=size,
-            arc_position_x=position_x,
-            arc_position_y=position_y,
-            good_fibers=self._good_fibers,
-            fiber_type=self._fiber_type,
-        )
-        return posTab_new
 
     def distance(self, x_ref, y_ref):
         distance = numpy.sqrt(
@@ -203,28 +86,4 @@ class PositionTable(object):
         )
         return distance
 
-    def setPosTab(self, PosTab):
-        self._arc_position_x = PosTab._arc_position_x
-        self._arc_position_y = PosTab._arc_position_y
-        self._good_fibers = PosTab._good_fibers
-        self._fiber_type = PosTab._fiber_type
-        self._shape = PosTab._shape
-        self._size = PosTab._size
 
-
-def loadPosTable(infile):
-    posTab = PositionTable()
-    if ".txt" in infile:
-        posTab.loadTxtPosTab(infile)
-    elif ".fits" in infile or ".fit" in infile:
-        hdu = pyfits.open(infile, memmap=False)
-        found = False
-        for i in range(1, len(hdu)):
-            if hdu[i].header["EXTNAME"].split()[0] == "POSTABLE":
-                posTab.loadFitsPosTable(hdu[i])
-                found = True
-        if found is False:
-            raise RuntimeError(
-                "No position table information found in file %s." % (infile)
-            )
-    return posTab

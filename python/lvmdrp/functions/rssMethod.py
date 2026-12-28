@@ -3,10 +3,8 @@
 
 import os
 from copy import deepcopy as copy
-from multiprocessing import Pool, cpu_count
 from typing import List, Tuple, Dict
 
-import matplotlib
 import matplotlib.gridspec as gridspec
 import numpy
 import yaml
@@ -17,14 +15,12 @@ from astropy import units as u
 from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
-from astropy.wcs import WCS
 from astropy.stats import biweight_location, biweight_scale
 from numpy import polynomial
 from scipy import interpolate, ndimage
 
 from lvmdrp.utils.decorators import skip_on_missing_input_path, skip_if_drpqual_flags
 from lvmdrp.core.constants import CONFIG_PATH, ARC_LAMPS, REF_SKYLINES, SKYLINES_FIBERFLAT
-from lvmdrp.core.cube import Cube
 from lvmdrp.core.tracemask import TraceMask
 from lvmdrp.core.image import loadImage
 from lvmdrp.core.passband import PassBand
@@ -36,8 +32,6 @@ from lvmdrp.core.plot import (plt, create_subplots, save_fig,
                               slit)
 from lvmdrp.core.rss import RSS, _read_pixwav_map, loadRSS, lvmFrame, lvmFFrame, lvmCFrame, lvmArc
 from lvmdrp.core.spectrum1d import Spectrum1D, _spec_from_lines, _cross_match_float
-from lvmdrp.core.fluxcal import galExtinct
-from lvmdrp.utils import flatten
 from lvmdrp import log
 
 
@@ -60,24 +54,6 @@ __all__ = [
 DONE_PASS = "gi"
 DONE_MAGS = numpy.asarray([22, 21])
 DONE_LIMS = numpy.asarray([1.7, 5.0])
-
-
-def _linear_model(pars, xdata):
-    """simple linear model
-
-    Parameters
-    ----------
-    pars : array_like
-        2-tuple for slope and y-offset
-    xdata : array_like
-        x-values to evaluate the model
-
-    Returns
-    -------
-    array_like
-        evaluated linear model
-    """
-    return pars[0] * xdata + pars[1]
 
 
 def _illumination_correction(fiberflat, apply_correction=True):
@@ -217,42 +193,6 @@ def _mask_unlit_std_fibers(rss):
     return rss
 
 
-def mergeRSS_drp(files_in, file_out, mergeHdr="1"):
-    """
-    Different RSS are merged into a common file by extending the number of fibers.
-
-    Note that the number of spectral pixel need to be the same and that all input RSS
-    must have the same extensions.
-
-    Parameters
-    ----------
-    files_in : string
-        Comma-separates name of RSS FITS files to be merged into a signal RSS
-    file_out : string
-        Name of the merged RSS FITS file
-    mergeHdr : string of integer (0 or 1), optional with default: '1'
-        Flag to indicate if the header of the input RSS files are also merger and stored
-        in the merged RSS. 1 if yes, 0 if not
-
-    Examples
-    --------
-    user:> lvmdrp rss mergeRSS RSS1.fits,RSS2.fits,RSS3.fits RSS_OUT.fits
-    """
-
-    files = files_in.split(",")
-
-    for i in range(len(files)):
-        if i == 0:
-            rss = loadRSS(files[i])
-        else:
-            rss_add = loadRSS(files[i])
-            if mergeHdr == "0":
-                rss.append(rss_add, append_hdr=False)
-            else:
-                rss.append(rss_add, append_hdr=True)
-    rss.writeFitsData(file_out)
-
-
 def _get_reference_lines(lamps, camera):
     """Returns reference arc lines for the given set of lamps and camera
 
@@ -370,7 +310,7 @@ def _prepare_arc(arc, cont_niter, cont_thresh, cont_box_range):
     return arc
 
 
-def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
+def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5, min_lines=3):
     """Combines arc line measurements from several exposures
 
     A fiber keeps a line only if it was measured in at least ``min_fraction`` of the arcs able to
@@ -381,8 +321,12 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     Line centroids of each exposure are first aligned per fiber to the median
     centroids across exposures, to remove relative shifts along the dispersion
     axis (e.g., thermal). The combined centroids are then shifted back by the
-    mean offset of the exposures, so that the wavelength zero point corresponds
-    to the average of the exposures.
+    median offset of the exposures, so that the wavelength zero point corresponds
+    to the typical exposure. Only exposures with at least ``min_lines`` lines in
+    the fiber count, because an offset from one or two lines is not reliable; if
+    there is none, all exposures with lines in the fiber count. With the median,
+    a single bad arc cannot move the zero point (e.g., an arc taken with a warm
+    detector or after the instrument moved).
 
     Parameters
     ----------
@@ -393,6 +337,9 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
     min_fraction : float, optional
         Smallest fraction of the arcs able to measure a line in which a fiber must have measured it
         for the line to be kept in that fiber, by default 0.5
+    min_lines : int, optional
+        Smallest number of lines an arc must have measured in a fiber for its offset to count in the
+        zero point of that fiber, by default 3
 
     Returns
     -------
@@ -421,14 +368,121 @@ def _combine_arc_lines(flux, cent, fwhm, masked, min_fraction=0.5):
         warnings.simplefilter("ignore", category=RuntimeWarning)
         ref_cent = bn.nanmedian(cent, axis=0)
         offsets = bn.nanmedian(cent - ref_cent[None], axis=2)
+
+        # zero point: median offset of the arcs with enough lines in the fiber (any lines if there is no such arc)
+        nmeasured = numpy.isfinite(cent).sum(axis=2)
+        counts = nmeasured >= min_lines
+        counts = numpy.where(counts.any(axis=0)[None], counts, nmeasured > 0)
+        zero_point = numpy.nan_to_num(bn.nanmedian(numpy.where(counts, offsets, numpy.nan), axis=0), nan=0.0)
         offsets = numpy.nan_to_num(offsets, nan=0.0)
 
-        cent = bn.nanmedian(cent - offsets[:, :, None], axis=0) + bn.nanmean(offsets, axis=0)[:, None]
+        cent = bn.nanmedian(cent - offsets[:, :, None], axis=0) + zero_point[:, None]
         fwhm = bn.nanmedian(fwhm, axis=0)
         flux = bn.nanmedian(flux, axis=0)
 
     masked = numpy.isnan(flux) | numpy.isnan(cent) | numpy.isnan(fwhm)
     return flux, cent, fwhm, masked, offsets
+
+
+def _correct_lines_from_neighbors(ref_lines, flux, cent, fwhm, masked, blocks=None, nneighbors=4, nsigma=6.0, min_shift=0.15,
+                                  poly_disp=6):
+    """Corrects line positions that do not agree with the same line in the neighboring fibers
+
+    The position of each line is predicted from a straight line (median of the slopes between pairs) through
+    the closest fibers of the same fiber block, after removing the offset of the fiber (median over its lines).
+    A measured position is replaced if it is off by more than ``nsigma`` times the scatter of that line in all
+    fibers, and more than ``min_shift``. A line missing in a fiber (masked) but measured in its neighbors is
+    filled in. A line measured in a fiber but in none of its neighbors is dropped: it is usually a false detection
+    where the line falls on bad pixels (e.g., Ne 6598.95 on the bad columns of r2). The predicted position is used instead of rejecting the line, because without its first or last
+    line the solution is extrapolated, with errors several times larger.
+
+    The neighbors can be the wrong ones. A predicted position is used only if it does not spoil the fit of the
+    solution to the lines of the fiber: the RMS can grow at most to twice its value, or to 0.02 Angstrom. (A wrong
+    first or last line hardly changes the RMS, so the fit alone cannot tell which of the two positions is right.)
+
+    Parameters
+    ----------
+    ref_lines : numpy.ndarray
+        Reference wavelengths, shape (nlines,)
+    flux, cent, fwhm, masked : numpy.ndarray
+        Combined line measurements and their mask, shape (nfibers, nlines)
+    blocks : array_like, optional
+        Fiber block of each fiber. By default all fibers are taken as one block
+    nneighbors : int, optional
+        Number of fibers used on each side, by default 4. At least 4 of them must have measured the line
+    nsigma, min_shift : float, optional
+        Disagreement for a line to be replaced, in units of its scatter and in pixels, by default 6 and 0.15
+    poly_disp : int, optional
+        Degree of the wavelength solution, by default 6. Fibers with too few lines to fit it are left as they are
+
+    Returns
+    -------
+    flux, cent, fwhm, masked : numpy.ndarray
+        Corrected line measurements, where the lines corrected have the median flux and FWHM of the neighbors
+    replaced, filled, dropped : numpy.ndarray[bool]
+        Lines replaced, filled in and dropped, shape (nfibers, nlines)
+    """
+    flux, cent, fwhm, masked = flux.copy(), cent.copy(), fwhm.copy(), masked.copy()
+    measured = numpy.where(masked, numpy.nan, cent).astype(float)
+    nfibers, nlines = measured.shape
+    blocks = numpy.zeros(nfibers, dtype=int) if blocks is None else numpy.asarray(blocks)
+    poly_disp = abs(poly_disp)
+    enough = numpy.isfinite(measured).sum(axis=1) > poly_disp + 1
+
+    def _rms(positions):
+        good = numpy.isfinite(positions)
+        poly = polynomial.Polynomial.fit(positions[good], ref_lines[good], deg=poly_disp)
+        return numpy.sqrt(numpy.mean((poly(positions[good]) - ref_lines[good]) ** 2))
+
+    # closest fibers of each fiber, and the lines it measured alone among those with enough lines
+    neighbors = {}
+    dropped = numpy.zeros_like(masked)
+    for i in numpy.flatnonzero(enough):
+        near = numpy.arange(max(0, i - nneighbors), min(nfibers, i + nneighbors + 1))
+        near = near[(near != i) & (blocks[near] == blocks[i])]
+        if near.size >= 4:
+            neighbors[i] = near
+        live = near[enough[near]]
+        if live.size >= 4:
+            alone = numpy.isfinite(measured[i]) & ~numpy.isfinite(measured[live]).any(axis=0)
+            if numpy.isfinite(measured[i]).sum() - alone.sum() > poly_disp + 1:
+                dropped[i] = alone
+    measured[dropped] = numpy.nan
+    masked = masked | dropped
+
+    predicted = numpy.full(measured.shape, numpy.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        for i, near in neighbors.items():
+            pos, dist = measured[near], (near - i)[:, None].astype(float)
+            a, b = numpy.triu_indices(near.size, 1)
+            slope = numpy.nanmedian((pos[a] - pos[b]) / (dist[a] - dist[b]), axis=0)
+            pred = numpy.nanmedian(pos - slope * dist, axis=0)
+            pred[numpy.isfinite(pos).sum(axis=0) < 4] = numpy.nan
+            predicted[i] = pred + numpy.nanmedian(measured[i] - pred)
+        shift = numpy.abs(measured - predicted)
+        scatter = 1.4826 * numpy.nanmedian(shift, axis=0)
+
+    wrong = shift > numpy.maximum(nsigma * scatter, min_shift)
+    missing = numpy.isnan(measured) & numpy.isfinite(predicted)
+    replaced, filled = numpy.zeros_like(masked), numpy.zeros_like(masked)
+    for i in numpy.flatnonzero((wrong | missing).any(axis=1)):
+        position = measured[i].copy()
+        # wrong lines first, starting with the largest disagreement
+        lines = sorted(numpy.flatnonzero(wrong[i]), key=lambda j: -shift[i, j]) + list(numpy.flatnonzero(missing[i]))
+        for j in lines:
+            trial = position.copy()
+            trial[j] = predicted[i, j]
+            if _rms(trial) < max(2 * _rms(position), 0.02):
+                position = trial
+                (replaced if wrong[i, j] else filled)[i, j] = True
+        for j in numpy.flatnonzero(replaced[i] | filled[i]):
+            near = neighbors[i][~masked[neighbors[i], j]]
+            cent[i, j] = position[j]
+            flux[i, j], fwhm[i, j] = numpy.nanmedian(flux[near, j]), numpy.nanmedian(fwhm[near, j])
+
+    masked = masked & ~filled
+    return flux, cent, fwhm, masked, replaced, filled, dropped
 
 
 def _get_poly_cls(kind, header=None):
@@ -774,6 +828,115 @@ def _combine_lvmarcs_lines(lvmarcs):
     return ref_lines[sort], flux[..., sort], cent[..., sort], fwhm[..., sort], masked[..., sort]
 
 
+def _find_warm_arcs(lvmarcs, max_temperature=-80.0):
+    """Finds the arcs taken while the detector was warm
+
+    The detectors are normally at -90 to -115 degrees Celsius. In a warm one the dark current saturates the
+    frame, and the few lines that can be measured are at the wrong positions. Arcs without a temperature in
+    their header are not judged. If all the arcs are warm they are all kept, with a warning.
+
+    Parameters
+    ----------
+    lvmarcs : list[lvmdrp.core.rss.lvmArc]
+        Arcs with line measurements, all of the same camera
+    max_temperature : float, optional
+        Highest detector temperature (``CCDTEMP1``) of a good arc in degrees Celsius, by default -80
+
+    Returns
+    -------
+    numpy.ndarray[bool]
+        Arcs to leave out, shape (narcs,)
+    """
+    temperatures = numpy.full(len(lvmarcs), numpy.nan)
+    for iarc, lvmarc in enumerate(lvmarcs):
+        try:
+            temperatures[iarc] = float(lvmarc._header.get("CCDTEMP1"))
+        except (TypeError, ValueError):
+            pass
+
+    warm = temperatures > max_temperature
+    keep_all = warm.all()
+    for iarc in numpy.flatnonzero(warm):
+        log.warning(f"arc {lvmarcs[iarc]._header.get('EXPOSURE')} was taken with a warm detector "
+                    f"({temperatures[iarc]:+.0f} C), {'kept in' if keep_all else 'left out of'} the combination")
+    if keep_all:
+        log.warning("all the arcs were taken with a warm detector: keeping all")
+        warm[:] = False
+    return warm
+
+
+def _check_arcs(lvmarcs, min_lines_fraction=0.5, warn_shift=0.25, max_shift=0.5, max_reject=1/3, min_lines=3):
+    """Finds the arcs that do not agree with the others of the same set
+
+    Two quantities are compared:
+
+    - the number of lines measured in all fibers, with the median of the arcs taken with the same lamps
+      and exposure time (at least three, and at least one line per fiber on average, otherwise not judged)
+    - the shift along the dispersion axis (median over fibers), with the median of all the arcs (at least three)
+
+    An arc is rejected if it measured fewer than ``min_lines_fraction`` of the lines or is shifted by more than
+    ``max_shift``. Smaller shifts, above ``warn_shift``, are only reported. If more than ``max_reject`` of the arcs
+    would be rejected it is not clear which ones are wrong, so all are kept, with a warning.
+
+    Parameters
+    ----------
+    lvmarcs : list[lvmdrp.core.rss.lvmArc]
+        Arcs with line measurements, all of the same camera
+    min_lines_fraction : float, optional
+        Smallest fraction of the expected number of lines, by default 0.5
+    warn_shift, max_shift : float, optional
+        Shifts in pixels above which an arc is reported and rejected, by default 0.25 and 0.5
+    max_reject : float, optional
+        Largest fraction of the arcs that can be rejected, by default 1/3
+    min_lines : int, optional
+        Smallest number of lines in a fiber to use its shift, by default 3
+
+    Returns
+    -------
+    rejected : numpy.ndarray[bool]
+        Arcs to leave out, shape (narcs,)
+    fractions, shifts : numpy.ndarray
+        Fraction of the expected lines and shift in pixels of each arc, NaN where not judged, shape (narcs,)
+    """
+    narcs = len(lvmarcs)
+    fractions, shifts = numpy.full(narcs, numpy.nan), numpy.full(narcs, numpy.nan)
+    if narcs < 3:
+        return numpy.zeros(narcs, dtype=bool), fractions, shifts
+
+    _, _, cent, _, masked = _combine_lvmarcs_lines(lvmarcs)
+    cent = numpy.where(masked, numpy.nan, cent)
+    nmeasured = numpy.isfinite(cent).sum(axis=2)
+
+    nlines = nmeasured.sum(axis=1)
+    setups = [(frozenset(_get_arc_lamps(lvmarc)), lvmarc._header.get("EXPTIME")) for lvmarc in lvmarcs]
+    for setup in set(setups):
+        same = numpy.array([other == setup for other in setups])
+        expected = numpy.median(nlines[same])
+        if same.sum() >= 3 and expected >= cent.shape[1]:
+            fractions[same] = nlines[same] / expected
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        offsets = bn.nanmedian(cent - bn.nanmedian(cent, axis=0)[None], axis=2)
+        shifts = bn.nanmedian(numpy.where(nmeasured >= min_lines, offsets, numpy.nan), axis=1)
+        if numpy.isfinite(shifts).sum() >= 3:
+            shifts = shifts - bn.nanmedian(shifts)
+        else:
+            shifts[:] = numpy.nan
+
+    rejected = (fractions < min_lines_fraction) | (numpy.abs(shifts) > max_shift)
+    suspect = rejected | (numpy.abs(shifts) > warn_shift)
+    keep_all = rejected.sum() > max_reject * narcs
+    for iarc in numpy.flatnonzero(suspect):
+        action = "left out of" if rejected[iarc] and not keep_all else "kept in"
+        log.warning(f"arc {lvmarcs[iarc]._header.get('EXPOSURE')} does not agree with the others, {action} the combination: "
+                    f"{fractions[iarc]:.0%} of the expected lines, shifted by {shifts[iarc]:+.2f} pixel")
+    if keep_all:
+        log.warning(f"{rejected.sum()} of {narcs} arcs do not agree with the others, not clear which are wrong: keeping all")
+        rejected[:] = False
+    return rejected, fractions, shifts
+
+
 def _make_lvmarc(arc, ref_lines, cent_wave, fwhm, flux, masked, bkg=None, wave_trace=None, lsf_trace=None, header=None):
     """Returns an lvmArc from a continuum subtracted arc (see `_prepare_arc`) and its line measurements"""
     return lvmArc(data=arc._data, error=arc._error, mask=arc._mask, header=header if header is not None else arc._header,
@@ -810,7 +973,19 @@ def _measure_and_fit_arc(arc, qa_path, measure_kws, fit_kws, display_plots=False
 
 
 def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100.0, numpy.inf], display_plots=False, **fit_kws):
-    """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions"""
+    """Combines the line measurements of the given lvmArcs and fits the master wavelength/LSF solutions
+
+    Arcs taken with a warm detector (see `_find_warm_arcs`), and arcs that do not agree with the others (see
+    `_check_arcs`), are left out and recorded in the header.
+    """
+    warm = _find_warm_arcs(lvmarcs)
+    left_out = [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, warm) if reject]
+    lvmarcs = [lvmarc for lvmarc, reject in zip(lvmarcs, warm) if not reject]
+
+    rejected, _, _ = _check_arcs(lvmarcs)
+    left_out += [lvmarc._header.get("EXPOSURE") for lvmarc, reject in zip(lvmarcs, rejected) if reject]
+    lvmarcs = [lvmarc for lvmarc, reject in zip(lvmarcs, rejected) if not reject]
+
     ref_lines, flux, cent_wave, fwhm, masked = _combine_lvmarcs_lines(lvmarcs)
 
     # combine line measurements from all arcs
@@ -819,6 +994,24 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
     for iarc, lvmarc in enumerate(lvmarcs):
         log.info(f"arc {lvmarc._header.get('EXPOSURE')} line centroid offsets: median = {bn.nanmedian(offsets[iarc]):.4f} pixel, "
                  f"range = [{bn.nanmin(offsets[iarc]):.4f}, {bn.nanmax(offsets[iarc]):.4f}] pixel")
+
+    # correct the lines that do not agree with the neighboring fibers
+    slitmap = lvmarcs[0]._slitmap
+    blocks, fiberids = None, numpy.arange(flux.shape[0]) + 1
+    if slitmap is not None:
+        slitmap = slitmap[slitmap["spectrographid"] == int(lvmarcs[0]._header["SPEC"][-1])]
+        fiberids = numpy.asarray(slitmap["fiberid"])
+        blocks = numpy.asarray(slitmap["blockid"]) if "blockid" in slitmap.colnames else None
+    measured_cent = cent_wave
+    flux, cent_wave, fwhm, masked, replaced, filled, dropped = _correct_lines_from_neighbors(
+        ref_lines, flux, cent_wave, fwhm, masked, blocks=blocks, poly_disp=fit_kws.get("poly_disp", 6))
+    log.info(f"lines corrected from the neighboring fibers: {replaced.sum()} replaced, {filled.sum()} filled in, "
+             f"{dropped.sum()} dropped")
+    for i, j in numpy.argwhere(replaced):
+        log.info(f"fiber {fiberids[i]}, line {ref_lines[j]:.2f} replaced: measured {measured_cent[i, j] - cent_wave[i, j]:+.2f} pixel "
+                 "from the position given by its neighbors")
+    for i, j in numpy.argwhere(dropped):
+        log.info(f"fiber {fiberids[i]}, line {ref_lines[j]:.2f} dropped: measured in none of its neighbors")
 
     # combine arcs for QA, masking non-exposed standard fibers
     arc = RSS()
@@ -830,6 +1023,12 @@ def _fit_from_lvmarcs(lvmarcs, out_wave, out_lsf, ref_fiber=319, flux_range=[100
     for pattern in (f"{camera} WAVE CC *", f"{camera} WAVE REFFIB", "PIPE ARC *", "PIPE DISP *", "PIPE FWHM *"):
         for key in list(header[pattern].keys()) if "*" in pattern else [pattern]:
             header.remove(key, ignore_missing=True, remove_all=True)
+    header[f"HIERARCH {camera} WAVE NREJECT"] = (len(left_out), "Number of arcs left out")
+    if left_out:
+        header[f"HIERARCH {camera} WAVE REJECT"] = (",".join(map(str, left_out)), "Arcs left out")
+    header[f"HIERARCH {camera} WAVE NREPLACE"] = (int(replaced.sum()), "Lines replaced from neighbor fibers")
+    header[f"HIERARCH {camera} WAVE NFILL"] = (int(filled.sum()), "Missing lines filled from neighbor fibers")
+    header[f"HIERARCH {camera} WAVE NDROP"] = (int(dropped.sum()), "Lines dropped, in no neighbor fiber")
 
     wave_trace, fwhm_trace, fwhm_wave = _fit_wavelength_lsf(
         ref_lines, flux, cent_wave, fwhm, masked, pixels=arc._pixels, header=header, qa_path=out_wave,
@@ -1167,7 +1366,6 @@ def shift_wave_skylines(in_frame: str, out_frame: str, dwave: float = 8.0, skyli
     log.info("correcting wavelength using skylines")
 
 
-
     lvmframe = lvmFrame.from_file(in_frame)
     channel = lvmframe._header["CCD"][0]
     fiberid = lvmframe._slitmap['fiberid'].data
@@ -1271,7 +1469,6 @@ def shift_wave_skylines(in_frame: str, out_frame: str, dwave: float = 8.0, skyli
         to_display=display_plots,
         figure_path="qa",
         label=f"skylineshift_{channel}")
-
 
 
 # TODO:
@@ -1931,99 +2128,6 @@ def create_fiberflat(in_rsss: List[str], out_rsss: List[str], median_box: int = 
     return fiberflat
 
 
-def correctTraceMask_drp(trace_in, trace_out, logfile, ref_file, poly_smooth=""):
-    """
-    Corrects the trace mask of the central fiber position for possible offsets
-    in cross-dispersion direction due to flexure effects with respect to the
-    calibration frames taken for this object. The offfsets need to be
-    determined beforehand via the offsetTrace task. The offsets can be smoothed
-    and/or extrapolated along the dispersion axis.
-
-    Parameters
-    ----------
-    trace_in : string
-        Input RSS FITS file containing the traces of the fiber position on the CCD
-    trace_out : string
-        Output RSS FITS file with offset corrected fiber position traces
-    logfile : string
-        Input ASCII logfile containing the previously measured offset for
-        certain reference emission line in cross-dispersion direction
-    ref_file : string
-        Reference file under which the offsets are stored in the logfile for
-        this specific RSS
-    poly_smooth: string of integer, optional with default: ''
-        Degree of the polynomial which is used to smooth/extrapolate the
-        offsets as a function of wavelength (positiv: normal polynomial,
-        negative: Legandre polynomial) No smoothing is performed if this
-        parameter is empty an a median offset is used instead.
-
-    Examples
-    --------
-    user:> lvmdrp rss correctTraceMask TRACE_IN.fits TRACE_OUT.fits OFFSET_TRACE.log /
-     > REF_File_name
-
-    user:> lvmdrp rss correctTraceMask TRACE_IN.fits TRACE_OUT.fits OFFSET_TRACE.log /
-    > REF_File_name poly_smooth= -6
-    """
-    log = open(logfile, "r")
-    log_lines = log.readlines()
-    i = 0
-    while i < len(log_lines):
-        split = log_lines[i].split()
-        z = 1
-        if len(split) == 1 and split[0] == ref_file:
-            offsets = []
-            lines = []
-            cross_pos = []
-            disp_pos = []
-            while i + z < len(log_lines):
-                split1 = log_lines[i + z].split()
-                split2 = log_lines[i + z + 1].split()
-                split3 = log_lines[i + z + 2].split()
-                if len(split1) > 1:
-                    offsets.append(numpy.array(split3[1:]).astype("float32"))
-                    cross_pos.append(numpy.array(split1[1:]).astype("float32"))
-                    disp_pos.append(numpy.array(split2[1:]).astype("float32"))
-                    lines.append(float(split3[0]))
-                else:
-                    # incomplete = False
-                    break
-                z += 3
-            break
-        i += 1
-
-        log.close()
-    offsets = numpy.array(offsets)
-    cross_pos = numpy.array(cross_pos)
-    disp_pos = numpy.array(disp_pos)
-    trace = TraceMask.from_file(trace_in)
-
-    if poly_smooth == "":
-        trace = trace + (bn.median(offsets.flatten()) * -1)
-    else:
-        split_trace = trace.split(offsets.shape[1], axis="y")
-        offset_trace = TraceMask()
-        offset_trace.createEmpty(data_dim=trace._data.shape)
-        for j in range(len(split_trace)):
-            offset_spec = Spectrum1D(wave=disp_pos[:, j], data=offsets[:, j])
-            wave = numpy.arange(trace._data.shape[1])
-            offset_spec.smoothPoly(
-                order=int(poly_smooth),
-                start_wave=wave[0],
-                end_wave=wave[-1],
-                ref_base=wave,
-            )
-            if j > 0:
-                corr_trace = split_trace[j] + (offset_spec * -1)
-                offset_trace.append(corr_trace)
-            else:
-                offset_trace = split_trace[j] + (offset_spec * -1)
-
-        trace = offset_trace
-
-    trace.writeFitsData(trace_out)
-
-
 def apply_fiberflat(in_rss: str, out_frame: str, in_flat: str,
                     sky_cwaves: Dict[str, float] = SKYLINES_FIBERFLAT,
                     dwave: float = 10.0,
@@ -2159,169 +2263,6 @@ def combine_rsss(in_rsss, out_rss, method="mean", normalize=False, normalize_per
     combined_rss.writeFitsData(out_rss)
 
 
-def apertureFluxRSS_drp(
-    in_rss, center_x, center_y, arc_radius, hdr_prefix, flux_type="mean,3900,4600"
-):
-    """combines a selection of fibers within a set aperture into a single spectrum
-
-    Parameters
-    ----------
-    in_rss : str
-        intput RSS file path
-    center_x : float
-        X coordinate of the aperture center
-    center_y : float
-        Y coordinate of the aperture center
-    arc_radius : float
-        aperture radius in spaxels
-    hdr_prefix : str
-        header prefix
-    flux_type : str, optional
-        collapse resulting spectrum, by default "mean,3900,4600"
-    """
-    flux_type = flux_type.split(",")
-    center_x = float(center_x)
-    center_y = float(center_y)
-    arc_radius = float(arc_radius)
-    # load subimages from disc and append them to a list
-    rss = loadRSS(in_rss)
-
-    spec = rss.createAperSpec(center_x, center_y, arc_radius)
-    if flux_type[0] == "mean" or flux_type[0] == "sum" or flux_type[0] == "median":
-        start_wave = float(flux_type[1])
-        end_wave = float(flux_type[2])
-        flux_spec = spec.collapseSpec(
-            method=flux_type[0], start=start_wave, end=end_wave
-        )
-
-        rss.setHdrValue(
-            hdr_prefix + " APER FLUX",
-            flux_spec[0],
-            flux_type[0] + " flux from %.0f to %.0f" % (start_wave, end_wave),
-        )
-        rss.setHdrValue(
-            hdr_prefix + " APER ERROR",
-            flux_spec[1],
-            flux_type[0] + " error from %.0f to %.0f" % (start_wave, end_wave),
-        )
-    else:
-        passband = PassBand()
-        passband.loadTxtFile(
-            flux_type[0], wave_col=int(flux_type[1]), trans_col=int(flux_type[2])
-        )
-        flux_spec = passband.getFluxPass(spec)
-        #  print flux_spec
-        rss.setHdrValue(
-            hdr_prefix + " APER FLUX",
-            float("%.3f" % flux_spec[0]),
-            flux_type[0].split("/")[-1].split(".")[0]
-            + " band flux (%.1farcsec diameter)" % (2 * arc_radius),
-        )
-        if flux_spec[1] is not None:
-            rss.setHdrValue(
-                hdr_prefix + " APER ERR",
-                float("%.3f" % flux_spec[1]),
-                flux_type[0].split("/")[-1].split(".")[0]
-                + " band error (%.1farcsec diameter)" % (2 * arc_radius),
-            )
-    rss.writeFitsData(in_rss)
-
-
-def matchFluxRSS_drp(
-    rsss,
-    center_x,
-    center_y,
-    arc_radius,
-    hdr_prefixes,
-    start_wave="3800",
-    end_wave="4600",
-    polyorder="2",
-    verbose="0",
-):
-    """matches the flux level of the given RSS list within an aperture
-
-    Parameters
-    ----------
-    rsss : array_like
-        input RSS file paths
-    center_x : float
-        X coordinate of fiber center
-    center_y : float
-        Y coordinate of fiber center
-    arc_radius : float
-        aperture radius in spaxels
-    hdr_prefixes : str
-        header prefix
-    start_wave : str, optional
-        initial wavelength value, by default "3800"
-    end_wave : str, optional
-        final wavelength value, by default "4600"
-    polyorder : str, optional
-        polynomial degree, by default "2"
-    verbose : str, optional
-        whether to show information and plots or not, by default "0"
-    """
-    verbose = int(verbose)
-    list_rss = rsss.split(",")
-    center_x = float(center_x)
-    center_y = float(center_y)
-    if start_wave != "":
-        start_wave = float(start_wave)
-    else:
-        start_wave = None
-    if end_wave != "":
-        end_wave = float(end_wave)
-    else:
-        end_wave = None
-    hdr_prefixes = hdr_prefixes.split(",")
-    arc_radius = float(arc_radius)
-    polyorder = int(polyorder)
-    specs = []
-    fluxes = []
-    for i in range(len(list_rss)):
-        # load subimages from disc and append them to a list
-        rss = loadRSS(list_rss[i])
-        specs.append(rss.createAperSpec(center_x, center_y, arc_radius))
-        fluxes.append(bn.median(specs[i]._data))
-
-    order = numpy.argsort(fluxes)
-    #   print fluxes, order
-    for i in range(len(list_rss)):
-        rss = loadRSS(list_rss[i])
-        ratio = specs[order[-1]] / specs[i]
-        coeff = ratio.smoothPoly(
-            order=polyorder, start_wave=start_wave, end_wave=end_wave
-        )
-        rss = rss * ratio
-        rss._data = rss._data.astype(numpy.float32)
-        rss._error = rss._error.astype(numpy.float32)
-        if start_wave is not None:
-            rss.setHdrValue(
-                hdr_prefixes[i] + " RELFLUX START",
-                start_wave,
-                "Start wave for poly fit",
-            )
-        if end_wave is not None:
-            rss.setHdrValue(
-                hdr_prefixes[i] + " RELFLUX END", end_wave, "End wave for poly fit"
-            )
-        for m in range(len(coeff)):
-            rss.setHdrValue(
-                hdr_prefixes[i] + " RELFLUX POLY%i" % (m),
-                "%.3E" % (coeff[len(coeff) - 1 - m]),
-                "Polynomial coefficient",
-            )
-
-        rss.writeFitsData(list_rss[i])
-        if verbose == 1:
-            plt.plot(specs[i]._wave, (specs[order[-1]] / specs[i])._data, "-k")
-            plt.plot(specs[i]._wave, ratio._data, "-r")
-            # plt.plot((specs[i])._data,'-k')
-            # plt.plot((specs[i]*ratio)._data,'-r')
-    if verbose == 1:
-        plt.show()
-
-
 def includePosTab_drp(in_rss, position_table, offset_x="0.0", offset_y="0.0"):
     """
     Adds an ASCII file position table as a FITS table extension to the RSS file.
@@ -2351,1049 +2292,6 @@ def includePosTab_drp(in_rss, position_table, offset_x="0.0", offset_y="0.0"):
     rss.loadTxtPosTab(position_table)
     rss.offsetPosTab(offset_x, offset_y)
     rss.writeFitsData(in_rss)
-
-
-def copyPosTab_drp(in_rss, out_rss):
-    """
-    Copies the position table FITS extension from one RSS to another RSS FITS file.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file from which the position table will be taken.
-    out_rss : string
-        Output RSS FITS file (must already exist) in which the position table
-        will be added.
-
-    Examples
-    --------
-    user:> lvmdrp rss copyPosTab RSS1.fits RSS2.fits
-    """
-    rss1 = RSS.from_file(in_rss)
-    rss2 = RSS.from_file(out_rss)
-    rss2._shape = rss1._shape
-    rss2._size = rss1._size
-
-    rss2._arc_position_x = rss1._arc_position_x
-    rss2._arc_position_y = rss1._arc_position_y
-    rss2._good_fibers = rss1._good_fibers
-    rss2._fiber_type = rss1._fiber_type
-    rss2.writeFitsData(out_rss)
-
-
-def offsetPosTab_drp(in_rss, offset_x, offset_y):
-    """
-    Applies an offset to the fiber positions in x and y direction independently.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file in which the position table will be changed by fiber offsets
-    offset_x : string of float, optional with default: '0.0'
-        Offset applied to the fiber positions in x direction.
-    offset_y : string of float, optional with default: '0.0'
-        Offset applied to the fiber positions in y direction.
-
-    Examples
-    --------
-    user:> lvmdrp rss offsetPosTab RSS.fits offset_x=-5.0 offset_y=3.0
-    """
-    offset_x = float(offset_x)
-    offset_y = float(offset_y)
-    rss = RSS.from_file(in_rss)
-    rss.offsetPosTab(offset_x, offset_y)
-    rss.writeFitsData(in_rss)
-
-
-def rotatePosTab_drp(in_rss, angle="0.0"):
-    """
-    Applies an offset to the fiber positions in x and y direction independently.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file in which the position table will be rotated around
-        the bundle zero-point 0,0 by an angle
-    angle : string of float, optional with default: '0.0'
-        Angle applied to rotate the fiber positions counter-clockwise
-
-    Examples
-    --------
-    user:> lvmdrp rss  RSS.fits rotate=152.0
-    """
-    angle = float(angle)
-    rss = loadRSS(in_rss)
-    new_pos = rss.rotatePosTab(angle)
-    rss.setPosTab(new_pos)
-    rss.writeFitsData(in_rss)
-
-
-def createCube_drp(
-    in_rss,
-    cube_out,
-    position_x="",
-    position_y="",
-    ref_pos_wave="",
-    int_ref="1",
-    mode="inverseDistance",
-    resolution="1.0",
-    sigma="1.0",
-    radius_limit="5.0",
-    min_fibers="3",
-    slope="2",
-    bad_threshold="0.01",
-    replace_error="1e10",
-    flip_x="0",
-    flip_y="0",
-    full_field="0",
-    store_cover="0",
-    parallel="auto",
-    verbose="0",
-):
-    """create cube from given RSS
-
-    Parameters
-    ----------
-    in_rss : str
-        input RSS file path
-    cube_out : str
-        output cube file path
-    position_x : str, optional
-        input RSS file path for X coordinates, by default ""
-    position_y : str, optional
-        input RSS file path for Y coordinates, by default ""
-    ref_pos_wave : str, optional
-        reference wavelength, by default ""
-    int_ref : str, optional
-        reference kind, by default "1"
-    mode : str, optional
-        metric to use, by default "inverseDistance"
-    resolution : str, optional
-        spatial resolution, by default "1.0"
-    sigma : str, optional
-        standard deviation for the Gaussian weights, by default "1.0"
-    radius_limit : str, optional
-        maximum radius value, by default "5.0"
-    min_fibers : str, optional
-        minimum number of fibers, by default "3"
-    slope : str, optional
-        sharpness of the Gaussian weights, by default "2"
-    bad_threshold : str, optional
-        fraction of bad spaxels, by default "0.01"
-    replace_error : str, optional
-        error replacement for bad spaxels, by default "1e10"
-    flip_x : str, optional
-        whether to flip positions along X axis, by default "0"
-    flip_y : str, optional
-        whether to flip positions along Y axis, by default "0"
-    full_field : str, optional
-        whether to use the whole field or not, by default "0"
-    store_cover : str, optional
-        whether to store the cover or not, by default "0"
-    parallel : str, optional
-        whether to run in parallel or not, by default "auto"
-    verbose : str, optional
-        whether to show information and plots or not, by default "0"
-    """
-    resolution = float(resolution)
-    sigma = float(sigma)
-    radius_limit = float(radius_limit)
-    min_fibers = int(min_fibers)
-    slope = float(slope)
-    bad_threshold = float(bad_threshold)
-    flip_x = int(flip_x)
-    flip_y = int(flip_y)
-    int_ref = int(int_ref)
-    replace_error = float(replace_error)
-    verbose = int(verbose)
-    store_cover = bool(store_cover)
-    if position_x == "":
-        pos_x = None
-    else:
-        # pos_x = Spectrum1D()
-        # pos_x.loadFitsData(position_x)
-        pos_x = loadRSS(position_x)
-    if position_y == "":
-        pos_y = None
-    else:
-        # pos_y = Spectrum1D()
-        # pos_y.loadFitsData(position_y)
-        pos_y = loadRSS(position_y)
-    if ref_pos_wave != "":
-        ref_pos_wave = float(ref_pos_wave)
-    else:
-        ref_pos_wave = None
-    rss = loadRSS(in_rss)
-    if flip_x == 1:
-        rss._arc_position_x = -1 * rss._arc_position_x
-    if flip_y == 1:
-        rss._arc_position_y = -1 * rss._arc_position_y
-
-    if int(full_field) == 0:
-        full_field = False
-    elif int(full_field) == 1:
-        full_field = True
-
-    if parallel == "auto":
-        cpus = cpu_count()
-    else:
-        cpus = int(parallel)
-
-    if pos_x is not None and pos_y is not None and ref_pos_wave is not None:
-        idx = numpy.argmin(numpy.fabs(pos_x._wave - ref_pos_wave))
-        ref_x = pos_x._data[0, idx]
-        ref_y = pos_y._data[0, idx]
-        if int_ref == 1:
-            ref_x = numpy.rint(ref_x)
-            ref_y = numpy.rint(ref_y)
-        offset_x = (pos_x._data - ref_x) * -1
-        if flip_x == 1:
-            offset_x = offset_x * -1
-        offset_y = (pos_y._data - ref_y) * -1
-        if flip_y == 1:
-            offset_y = offset_y * -1
-
-        if verbose == 1:
-            print(ref_x, ref_y)
-            plt.plot(pos_x._wave, offset_x[0, :], "-k")
-            plt.plot(pos_y._wave, offset_y[0, :], "-b")
-            plt.show()
-
-        if rss._shape == "C":
-            if full_field:
-                min_x = (
-                    numpy.min(rss._arc_position_x + numpy.min(offset_x)) - rss._size[0]
-                )
-                max_x = (
-                    numpy.max(rss._arc_position_x + numpy.max(offset_x)) + rss._size[0]
-                )
-                min_y = (
-                    numpy.min(rss._arc_position_y + numpy.min(offset_y)) - rss._size[1]
-                )
-                max_y = (
-                    numpy.max(rss._arc_position_y + numpy.max(offset_y)) + rss._size[1]
-                )
-            else:
-                min_x = numpy.min(rss._arc_position_x) - rss._size[0]
-                max_x = numpy.max(rss._arc_position_x) + rss._size[0]
-                min_y = numpy.min(rss._arc_position_y) - rss._size[1]
-                max_y = numpy.max(rss._arc_position_y) + rss._size[1]
-                dim_x = numpy.rint(float(max_x - min_x) / resolution)
-                dim_y = numpy.rint(float(max_y - min_y) / resolution)
-            if int_ref == 2:
-                ref_x = numpy.argsort(
-                    numpy.fabs(
-                        min_x + numpy.arange(dim_x) * resolution - offset_x[0, idx]
-                    )
-                )[0]
-                ref_y = numpy.argsort(
-                    numpy.fabs(
-                        min_y + numpy.arange(dim_y) * resolution - offset_y[0, idx]
-                    )
-                )[0]
-                off_x = (min_x + numpy.arange(dim_x)[ref_x] * resolution) - offset_x[
-                    0, idx
-                ]
-                off_y = (min_y + numpy.arange(dim_y)[ref_y] * resolution) - offset_y[
-                    0, idx
-                ]
-                offset_x = offset_x + off_x
-                offset_y = offset_y + off_y
-                ref_x += 1
-                ref_y += 1
-            dim_x = int(dim_x)
-            dim_y = int(dim_y)
-            min_x = float(min_x)
-            min_y = float(min_y)
-            max_x = float(max_x)
-            max_y = float(max_y)
-
-        elif rss._shape == "R":
-            if not full_field:
-                min_x = numpy.round(numpy.min(rss._arc_position_x), 4)
-                max_x = numpy.round(numpy.max(rss._arc_position_x), 4)
-                min_y = numpy.round(numpy.min(rss._arc_position_y), 4)
-                max_y = numpy.round(numpy.max(rss._arc_position_y), 4)
-                dim_x = (
-                    numpy.round(numpy.rint(float(max_x - min_x) / resolution), 4) + 1
-                )
-                dim_y = (
-                    numpy.round(numpy.rint(float(max_y - min_y) / resolution), 4) + 1
-                )
-                dim_x = int(dim_x)
-                dim_y = int(dim_y)
-                min_x = float(min_x)
-                min_y = float(min_y)
-            else:
-                min_x = numpy.round(
-                    numpy.min(
-                        rss._arc_position_x[:, numpy.newaxis] + offset_x * resolution
-                    ),
-                    4,
-                )
-                max_x = numpy.round(
-                    numpy.max(
-                        rss._arc_position_x[:, numpy.newaxis] + offset_x * resolution
-                    ),
-                    4,
-                )
-                min_y = numpy.round(
-                    numpy.min(
-                        rss._arc_position_y[:, numpy.newaxis] + offset_y * resolution
-                    ),
-                    4,
-                )
-                max_y = numpy.round(
-                    numpy.max(
-                        rss._arc_position_y[:, numpy.newaxis] + offset_y * resolution
-                    ),
-                    4,
-                )
-                dim_x = (
-                    numpy.round(numpy.rint(float(max_x - min_x) / resolution), 4) + 1
-                )
-                dim_y = (
-                    numpy.round(numpy.rint(float(max_y - min_y) / resolution), 4) + 1
-                )
-                dim_x = int(dim_x)
-                dim_y = int(dim_y)
-                min_x = float(min_x)
-                min_y = float(min_y)
-
-        # needed to make sure the the c-code is compiled
-        dummy_rss = RSS(
-            data=numpy.zeros((rss._fibers, 2), dtype=numpy.float32),
-            error=numpy.zeros((rss._fibers, 2), dtype=numpy.float32),
-            mask=numpy.zeros((rss._fibers, 2), dtype=bool),
-            wave=rss._wave[:2],
-            shape=rss._shape,
-            size=rss._size,
-            arc_position_x=rss._arc_position_x,
-            arc_position_y=rss._arc_position_y,
-            good_fibers=rss._good_fibers,
-            fiber_type=rss._fiber_type,
-        )
-        dummy_rss.createCubeInterDAR_new(
-            offset_x,
-            offset_y,
-            min_x,
-            max_x,
-            min_y,
-            max_y,
-            dim_x,
-            dim_y,
-            mode=mode,
-            sigma=sigma,
-            resolution=resolution,
-            radius_limit=radius_limit,
-            min_fibers=min_fibers,
-            slope=slope,
-            bad_threshold=bad_threshold,
-            full_field=full_field,
-            replace_error=replace_error,
-            store_cover=store_cover,
-        )
-    # set the dimension for the final array\
-
-    if cpus > 1:
-        pool = Pool(cpus)
-        threads = []
-        part_rss = rss.splitRSS(cpus)
-        if pos_x is not None and pos_y is not None and ref_pos_wave is not None:
-            offset_x = RSS(data=offset_x, wave=rss._wave)
-            offset_y = RSS(data=offset_y, wave=rss._wave)
-            part_offsets_x = offset_x.splitRSS(cpus)
-            part_offsets_y = offset_y.splitRSS(cpus)
-
-        data = []
-        error = []
-        error_weight = []
-        mask = []
-        cover = []
-
-        for i in range(cpus):
-            if pos_x is not None and pos_y is not None and ref_pos_wave is not None:
-                threads.append(
-                    pool.apply_async(
-                        part_rss[i].createCubeInterDAR_new,
-                        args=(
-                            part_offsets_x[i]._data,
-                            part_offsets_y[i]._data,
-                            min_x,
-                            max_x,
-                            min_y,
-                            max_y,
-                            dim_x,
-                            dim_y,
-                            mode,
-                            sigma,
-                            radius_limit,
-                            resolution,
-                            min_fibers,
-                            slope,
-                            bad_threshold,
-                            full_field,
-                            replace_error,
-                            store_cover,
-                        ),
-                    )
-                )
-            else:
-                threads.append(
-                    pool.apply_async(
-                        part_rss[i].createCubeInterpolation,
-                        args=(
-                            mode,
-                            sigma,
-                            radius_limit,
-                            resolution,
-                            min_fibers,
-                            slope,
-                            bad_threshold,
-                            replace_error,
-                            store_cover,
-                        ),
-                    )
-                )
-        pool.close()
-        pool.join()
-
-        for i in range(cpus):
-            cube = threads[i].get()
-            if i == 0:
-                header = cube._header
-            data.append(cube._data)
-            error.append(cube._error)
-            error_weight.append(cube._error_weight)
-            mask.append(cube._mask)
-            cover.append(cube._cover)
-
-        data = numpy.concatenate(data)
-        if rss._error is not None:
-            error = numpy.concatenate(error)
-            error_weight = numpy.concatenate(error_weight)
-        else:
-            error = None
-            error_weight = None
-        mask = numpy.concatenate(mask)
-        if store_cover and mode == "inverseDistance":
-            cover = numpy.concatenate(cover)
-        else:
-            cover = None
-
-        cube = Cube(
-            data=data,
-            error=error,
-            mask=mask,
-            wave=rss._wave,
-            error_weight=error_weight,
-            header=header,
-            cover=cover,
-        )
-    else:
-        if pos_x is not None and pos_y is not None and ref_pos_wave is not None:
-            # print(rss.getHdrValue('CRVAL1'), rss.getHdrValue('CDELT1'))
-            cube = rss.createCubeInterDAR_new(
-                offset_x,
-                offset_y,
-                min_x,
-                max_x,
-                min_y,
-                max_y,
-                dim_x,
-                dim_y,
-                mode=mode,
-                sigma=sigma,
-                resolution=resolution,
-                radius_limit=radius_limit,
-                min_fibers=min_fibers,
-                slope=slope,
-                bad_threshold=bad_threshold,
-                replace_error=replace_error,
-                store_cover=store_cover,
-            )
-        else:
-            # print(pos_x,pos_y,ref_pos_wave,'test')
-            cube = rss.createCubeInterpolation(
-                mode=mode,
-                sigma=sigma,
-                resolution=resolution,
-                radius_limit=radius_limit,
-                min_fibers=min_fibers,
-                slope=slope,
-                bad_threshold=bad_threshold,
-                replace_error=replace_error,
-                store_cover=store_cover,
-            )
-
-    #   Cube.writeFitsData('dat_'+cube_out, extension_data=0)
-    #  Cube.writeFitsData('err_'+cube_out, extension_error=0)
-    #  Cube.writeFitsData('mask_'+cube_out, extension_mask=0)
-    if pos_x is not None and pos_y is not None and ref_pos_wave is not None:
-        cube.setHdrValue("CRPIX1", ref_x, "Ref pixel for WCS")
-        cube.setHdrValue("CRPIX2", ref_y, "Ref pixel for WCS")
-    cube.writeFitsData(cube_out)
-
-
-def correctGalExtinct_drp(in_rss, out_rss, Av, Rv="3.1", verbose="0"):
-    """
-    Corrects the wavelength calibrated RSS for the effect of galactic extinction using
-    the galactic extinction curve from Cardelli et al. (1989).
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file
-    out_rss : string
-        Output RSS FITS file with the corrected spectra
-    Av : string of float
-        V-band galactic extinction in magnitudes along the line of sight
-    Rv : string of float, optional with default: '3.1'
-        average E(B-V)/A(V) ratio
-    verbose: string of integer (0 or 1), optional  with default: 1
-        Show information during the processing on the command line (0 - no, 1 - yes)
-
-    Examples
-    --------
-    user:> lvmdrp rss correctGalExtinct RSS_IN.fits RSS_OUT.fits 0.33
-    """
-
-    Av = float(Av)
-    Rv = float(Rv)
-
-    verbose = int(verbose)
-    rss = loadRSS(in_rss)
-
-    if len(rss._wave.shape) == 1:
-        galExtCurve = galExtinct(rss._wave, Rv)
-        Alambda = galExtCurve * Av
-        if verbose == 1:
-            plt.plot(1.0 / 10 ** (Alambda._data / -2.5))
-            plt.show()
-        rss_corr = rss * (1.0 / 10 ** (Alambda / -2.5))
-    rss_corr.writeFitsData(out_rss)
-
-
-def splitFile_drp(
-    in_rss, data="", error="", mask="", wave="", fwhm="", position_table=""
-):
-    """
-    Copies the different extension of the RSS into separate files.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file
-    data : string, optional with default: ''
-        Ouput FITS file name containing only the data RSS in its primary extension
-    error : string, optional with default: ''
-        Ouput FITS file name containing only the error RSS in its primary extension
-    mask : string, optional with default: ''
-        Ouput FITS file name containing only the bad pixel mask RSS in its
-        primary extension
-    wave : string, optional with default: ''
-        Ouput FITS file name containing only the wavelength RSS in its primary extension
-    fwhm : string, optional with default: ''
-        Ouput FITS file name containing only the spectral resolution RSS in its
-        primary extension
-    position_table : string, optional with default: ''
-        Ouput ASCII file of the position table in E3D format
-
-    Examples
-    ----------------
-    user:> lvmdrp rss splitFile RSS_IN.fits DATA_RSS.fits
-    user:> lvmdrp rss splitFile RSS_IN.fits mask=MASK_RSS.fits position_table=POSTAB.txt
-    """
-    rss = loadRSS(in_rss)
-
-    if data != "" and rss._data is not None:
-        rss.writeFitsData(data, extension_data=0, include_PT=False)
-
-    if error != "" and rss._error is not None:
-        rss.writeFitsData(error, extension_error=0, include_PT=False)
-
-    if mask != "" and rss._mask is not None:
-        rss.writeFitsData(mask, extension_mask=0, include_PT=False)
-
-    if position_table != "" and rss._arc_position_x is not None:
-        rss.writeTxtPosTab(position_table)
-
-
-def maskFibers_drp(in_rss, out_rss, fibers, replace_error="1e10"):
-    """masks fibers in the given RSS
-
-    Parameters
-    ----------
-    in_rss : str
-        input RSS file path
-    out_rss : str
-        output RSS file path
-    fibers : array_like
-        list of fibers to mask
-    replace_error : str, optional
-        replacement for masked error pixels, by default "1e10"
-    """
-    replace_error = float(replace_error)
-    mask_fibers = fibers.split(",")
-
-    rss = loadRSS(in_rss)
-    for i in range(len(mask_fibers)):
-        mfibers = mask_fibers[i].split("-")
-        if len(mfibers) == 2:
-            for f in range(int(mfibers[0]), int(mfibers[1]) + 1, 1):
-                rss.maskFiber(f + 1, replace_error=replace_error)
-        else:
-            rss.maskFiber(int(mask_fibers[i]) - 1, replace_error=replace_error)
-    rss.writeFitsData(out_rss)
-
-
-def maskNAN_drp(in_rss, replace_error="1e12"):
-    """mask NaN values in given RSS
-
-    Parameters
-    ----------
-    in_rss : str
-        input RSS file path
-    replace_error : str, optional
-        replacement for masked error pixels, by default "1e12"
-    """
-    rss = loadRSS(in_rss)
-    select = numpy.isnan(rss._data)
-    if numpy.sum(select) > 0:
-        for i in range(rss._fibers):
-            if numpy.sum(select[i, :]):
-                rss._data[i, :] = 0
-                if rss._error is not None:
-                    rss._error[i, :] = float(replace_error)
-                if rss._mask is not None:
-                    rss._mask[i, :] = True
-        rss.writeFitsData(in_rss)
-
-
-def registerSDSS_drp(
-    in_rss,
-    out_rss,
-    sdss_file,
-    sdss_field,
-    filter,
-    ra,
-    dec,
-    hdr_prefix,
-    search_box="20.0,2.6",
-    step="1.0,0.2",
-    offset_x="0.0",
-    offset_y="0.0",
-    quality_figure="",
-    angle_key="SPA",
-    parallel="auto",
-    verbose="0",
-):
-    """
-    Copies the different extension of the RSS into separate files.
-
-    Parameters
-    ----------
-    in_rss : string
-        Input RSS FITS file
-    out_rss : string
-        Output RSS FITS file
-    sdss_file : string
-        Original SDSS file in a given filter band that contains the object
-        given in in_rss
-    sdss_field : string
-        Corresponding SDSS field calibration field for photometric calibration
-    filter : string
-        Filter response curve correponding to the SDSS file and covered by the
-        data. The number of columns containing the wavelength and transmission
-        are followed comma separated
-    ra : string of float
-        Right ascension of reference point to center the IFU in degrees
-    dec: string of float
-        Declination of reference point to center the IFU in degrees
-    hdr_prefix : string
-        Prefix for the FITS keywords in which the measurement parameters are
-        stored. Need to start with 'HIERARCH'
-    search_box : string list of floats with default '20.0,2.6'
-        Search box size for subsequent iterations to construct the chi-square
-        plane of the matching
-    step : string list of floats with default '1.0,0.2'
-        Sampling for subsequent iterations to construct the chi-square plane of
-        the matching
-    offset_x : string of float with default '0.0'
-        Inital guess for the offset in x (right ascension ) direction
-    offset_y : string of float with default '0.0'
-        Inital guess for the offset in y (declination ) direction
-    quality_figure : string with default  ''
-        Name of the output quality control figure. If empty no figure will be produced
-    parallel: either string of integer (>0) or  'auto', optional with default: 'auto'
-        Number of CPU cores used in parallel for the computation. If set to
-        auto, the maximum number of CPUs for the given system is used.
-    verbose: string of integer (0 or 1), optional  with default: 1
-        Show information during the processing on the command line (0 - no, 1 - yes)
-
-    Examples
-    ----------------
-    user:> lvmdrp rss registerSDSS RSS_IN.fits RSS_OUT.fits SDSS_r_IMG.fits /
-    > SDSS_FIELD.fit sloan_r.dat,0,1 234.0 20.3 'HIERARCH TEST'
-
-    user:> lvmdrp rss registerSDSS RSS_IN.fits RSS_OUT.fits SDSS_r_IMG.fits /
-    > SDSS_FIELD.fit sloan_r.dat,0,1 234.0 20.3 'HIERARCH TEST'  search_box=20,2 /
-    > step=2,0.5 quality_figure='test.png' parralel=3 verbose=1
-    """
-
-    search_box = numpy.array(search_box.split(",")).astype(numpy.float32)
-    step = numpy.array(step.split(",")).astype(numpy.float32)
-    offset_x = float(offset_x)
-    offset_y = float(offset_y)
-    verbose = int(verbose)
-
-    rss = loadRSS(in_rss)
-
-    filter = filter.split(",")
-    posTab = rss.getPositionTable()
-    # fiber_area = numpy.pi * posTab._size[0] ** 2
-    img = loadImage(sdss_file)
-    sdssimg = img.calibrateSDSS(sdss_field)
-    spa = -1 * img.getHdrValue(angle_key)
-    scale = 0.396
-    # sdssimg._header.verify('fix')
-    wcs = WCS(sdssimg._header)
-    pix_coordinates = flatten(wcs.world_to_pix(ra, dec))
-    passband = PassBand()
-    passband.loadTxtFile(filter[0], wave_col=int(filter[1]), trans_col=int(filter[2]))
-
-    best_offset_x = offset_x
-    best_offset_y = offset_y
-    for i in range(len(search_box)):
-        if verbose == 1:
-            print("Start iteration %d" % (i + 1))
-            print(
-                "Searchbox %.2f arcsec with sampling of %.2f arcsec"
-                % (search_box[i], step[i])
-            )
-        if i > 0:
-            offset_x = best_offset_x
-            offset_y = best_offset_y
-        (
-            offsets_xIFU,
-            offsets_yIFU,
-            chisq,
-            scale_flux,
-            AB_flux,
-            valid_fibers,
-        ) = rss.registerImage(
-            sdssimg,
-            passband,
-            search_box[i],
-            step[i],
-            pix_coordinates[0] + 1,
-            pix_coordinates[1] + 1,
-            scale,
-            spa,
-            offset_x,
-            offset_y,
-            parallel=parallel,
-        )
-        # idx = numpy.indices(chisq.shape)
-        # select_valid = numpy.max(valid_fibers)-2<valid_fibers
-        # select_best=numpy.min(chisq[select_valid])==chisq
-        select_best = numpy.min(chisq) == chisq
-        best_offset_x = offsets_xIFU[select_best][0]
-        best_offset_y = offsets_yIFU[select_best][0]
-        best_chisq = chisq[select_best][0]
-        best_scale = scale_flux[select_best][0]
-        best_valid = valid_fibers[select_best][0]
-
-        if verbose == 1:
-            print("Best offset in RA: %.2f" % (-1 * best_offset_x))
-            print("Best offset in DEC: %.2f" % (-1 * best_offset_y))
-            print("Minimum Chi-square: %.1f" % (best_chisq))
-            print("Valid fibers: %.1f" % (best_valid))
-            print("Photometric scale factor: %.3f" % (best_scale))
-
-    rss = loadRSS(in_rss)
-    if rss._size is not None:
-        rss.offsetPosTab(-1 * best_offset_x, -1 * best_offset_y)
-    rss = rss * best_scale
-    rss._data = rss._data.astype(numpy.float32)
-    # rss_error = rss._error.astype(numpy.float32)
-    rss.setHdrValue(
-        hdr_prefix + " PIPE OFFX",
-        float("%.2f" % (best_offset_x)),
-        "IFU RA offset from ref coordinate",
-    )
-    rss.setHdrValue(
-        hdr_prefix + " PIPE OFFY",
-        float("%.2f" % (best_offset_y)),
-        "IFU DEC offset from ref coordinate",
-    )
-    rss.setHdrValue(
-        hdr_prefix + " PIPE CHISQ",
-        float("%.2f" % (best_chisq)),
-        "CHISQ of image matching",
-    )
-    rss.setHdrValue(
-        hdr_prefix + " PIPE VALIDFIB",
-        int("%d" % (best_valid)),
-        "Valid fibers for image matching",
-    )
-    rss.setHdrValue(
-        hdr_prefix + " PIPE PHOTSCL",
-        float("%.3f" % (best_scale)),
-        "photometric scale factor",
-    )
-    rss.writeFitsData(out_rss)
-
-    if quality_figure != "" or verbose == 1:
-        flux = sdssimg.extractApertures(
-            posTab,
-            pix_coordinates[0],
-            pix_coordinates[1],
-            scale,
-            angle=spa,
-            offset_arc_x=best_offset_x,
-            offset_arc_y=best_offset_y,
-        )
-
-        fig = plt.figure(figsize=(16, 6))
-        ax1 = fig.add_axes([0.01, 0.08, 0.3, 0.79])
-        ax2 = fig.add_axes([0.32, 0.08, 0.3, 0.79])
-        x_pos = rss._arc_position_x + best_offset_x
-        y_pos = rss._arc_position_y + best_offset_y
-        select_nan = numpy.isnan(AB_flux)
-        norm = matplotlib.colors.LogNorm(
-            vmin=numpy.min(AB_flux[numpy.logical_not(select_nan)]),
-            vmax=numpy.max(AB_flux[numpy.logical_not(select_nan)]),
-        )
-        XY = numpy.hstack(
-            ((x_pos).ravel()[:, numpy.newaxis], (y_pos).ravel()[:, numpy.newaxis])
-        )
-        circ = matplotlib.collections.CircleCollection(
-            [60] * len(y_pos),
-            offsets=XY,
-            transOffset=ax1.transData,
-            norm=norm,
-            cmap=matplotlib.cm.gist_stern_r,
-        )
-
-        AB_flux[select_nan] = 1e-30
-        circ.set_array(AB_flux.ravel())
-        ax1.add_collection(circ)
-        ax1.autoscale_view()
-        ax1.set_xlim(-40, 40)
-        ax1.set_ylim(-40, 40)
-        ax1.set_xticks([])
-        ax1.set_yticks([])
-        ax1.set_title("CALIFA r band", fontsize=18, fontweight="bold")
-
-        XY = numpy.hstack(
-            ((x_pos).ravel()[:, numpy.newaxis], (y_pos).ravel()[:, numpy.newaxis])
-        )
-        circ2 = matplotlib.collections.CircleCollection(
-            [60] * len(y_pos),
-            offsets=XY,
-            transOffset=ax2.transData,
-            norm=norm,
-            cmap=matplotlib.cm.gist_stern_r,
-        )
-        select_nan = numpy.isnan(flux[0])
-        flux[0][select_nan] = 1e-30
-        circ2.set_array((flux[0] / best_scale).ravel())
-        ax2.add_collection(circ2)
-        ax2.autoscale_view()
-        ax2.set_xlim(-40, 40)
-        ax2.set_ylim(-40, 40)
-        ax2.set_xticks([])
-        ax2.set_yticks([])
-        ax2.set_title("SDSS best-match CALIFA map", fontsize=18, fontweight="bold")
-
-        ax3 = fig.add_axes([0.66, 0.08, 0.35, 0.83])
-        norm = matplotlib.colors.LogNorm(
-            vmin=100.0 / float(best_valid), vmax=numpy.max(chisq)
-        )
-        chi_map = ax3.imshow(
-            chisq.T,
-            origin="lower",
-            interpolation="nearest",
-            norm=norm,
-            extent=[
-                offsets_xIFU[0, 0] - step[i] / 2.0,
-                offsets_xIFU[-1, 0] + step[i] / 2.0,
-                offsets_yIFU[0, 0] - step[i] / 2.0,
-                offsets_yIFU[0, -1] + step[i] / 2.0,
-            ],
-        )
-        ax3.plot(best_offset_x, best_offset_y, "ok", ms=8)
-        plt.colorbar(chi_map, ax=ax3, pad=0.0)
-        ax3.set_xlabel("offset in RA [arcsec]", fontsize=18)
-        ax3.set_ylabel("offset in DEC [arcsec]", fontsize=18)
-        ax3.minorticks_on()
-        for line in (
-            ax3.xaxis.get_ticklines()
-            + ax3.yaxis.get_ticklines()
-            + ax3.xaxis.get_minorticklines()
-            + ax3.yaxis.get_minorticklines()
-        ):
-            line.set_markeredgewidth(2.0)
-        ax3.set_title(
-            r"$\mathbf{\chi^2}$ matching for offsets", fontsize=18, fontweight="bold"
-        )
-        ax3.set_xlim(
-            [offsets_xIFU[0, 0] - step[i] / 2.0, offsets_xIFU[-1, 0] + step[i] / 2.0]
-        )
-        ax3.set_ylim(
-            [offsets_yIFU[0, 0] - step[i] / 2.0, offsets_yIFU[0, -1] + step[i] / 2.0]
-        )
-        if quality_figure != "":
-            plt.savefig(quality_figure)
-        if verbose == 1:
-            plt.show()
-
-
-def DAR_registerSDSS_drp(
-    in_rss,
-    sdss_file,
-    sdss_field,
-    ra,
-    dec,
-    out_prefix,
-    ref_wave,
-    coadd="150",
-    step="150",
-    smooth_poly="3",
-    resolution="0.3,0.05",
-    guess_x="0.0",
-    guess_y="0.0",
-    start_wave="",
-    end_wave="",
-    parallel="auto",
-    verbose="0",
-):
-    resolution = numpy.array(resolution.split(",")).astype(numpy.float32)
-    search_box = resolution * 5
-    guess_x = float(guess_x)
-    guess_y = float(guess_y)
-    coadd = int(coadd)
-    step = int(step)
-    smooth_poly = int(smooth_poly)
-    ref_wave = float(ref_wave)
-    verbose = int(verbose)
-
-    if start_wave == "":
-        start_wave = None
-    else:
-        start_wave = float(start_wave)
-    if end_wave == "":
-        end_wave = None
-    else:
-        end_wave = float(end_wave)
-
-    rss = loadRSS(in_rss)
-    posTab = rss.getPositionTable()
-    fiber_area = numpy.pi * posTab._size[0] ** 2
-    img = loadImage(sdss_file)
-    sdssimg = img.calibrateSDSS(sdss_field)
-    spa = -1 * img.getHdrValue("spa")
-    scale = 0.396
-    wcs = WCS(sdssimg._header)
-    pix_coordinates = wcs.world_to_pixel(ra, dec)
-    steps = int(numpy.rint(rss._res_elements / step))
-    mean_wave = numpy.zeros(steps)
-    position_x = numpy.zeros(steps, dtype=numpy.float32)
-    position_y = numpy.zeros(steps, dtype=numpy.float32)
-
-    passbands = []
-    for m in range(steps):
-        filter = numpy.zeros(rss._res_elements)
-        filter[step * m : step * (m + 1)] = 1.0
-        select_wave = filter > 0.0
-        mean_wave[m] = numpy.mean(rss._wave[select_wave])
-        passbands.append(PassBand(wave=rss._wave, data=filter))
-
-    diff = (mean_wave - ref_wave) ** 2
-    select_start = diff == numpy.min(diff)
-    idx_pass = numpy.arange(steps)
-    select_pass = idx_pass[select_start][0]
-    passband = passbands[select_pass]
-    (flux_rss, error_rss) = passband.getFluxRSS(rss)
-    flux_rss = flux_rss * fiber_area
-    error_rss = error_rss * fiber_area
-
-    # rss_mag = passband.fluxToMag(flux_rss)
-    # AB_flux = 10 ** (rss_mag / -2.5)
-    # AB_eflux = error_rss * (AB_flux / flux_rss)
-    # good_rss = flux_rss / error_rss > 3.0
-    for i in range(len(search_box)):
-        result = rss.registerImage(
-            sdssimg,
-            passband,
-            search_box[i],
-            resolution[i],
-            pix_coordinates[0],
-            pix_coordinates[1],
-            scale,
-            spa,
-            guess_x,
-            guess_y,
-            parallel=parallel,
-        )
-        guess_x = result[0]
-        guess_y = result[1]
-    position_x[select_start] = guess_x
-    position_y[select_start] = guess_y
-
-    select_blue = mean_wave < mean_wave[select_start]
-    select_red = mean_wave > mean_wave[select_start]
-    for m in range(idx_pass[select_blue][-1], idx_pass[select_blue][0] - 1, -1):
-        result = rss.registerImage(
-            sdssimg,
-            passbands[m],
-            search_box[-1],
-            resolution[-1],
-            pix_coordinates[0],
-            pix_coordinates[1],
-            scale,
-            spa,
-            position_x[m + 1],
-            position_y[m + 1],
-            parallel=parallel,
-        )
-        position_x[m] = result[0]
-        position_y[m] = result[1]
-
-    for m in range(idx_pass[select_red][0], idx_pass[select_red][-1] + 1, 1):
-        result = rss.registerImage(
-            sdssimg,
-            passbands[m],
-            search_box[-1],
-            resolution[-1],
-            pix_coordinates[0],
-            pix_coordinates[1],
-            scale,
-            spa,
-            position_x[m - 1],
-            position_y[m - 1],
-            parallel=parallel,
-        )
-        position_x[m] = result[0]
-        position_y[m] = result[1]
-
-    spec_y = Spectrum1D(data=position_y, wave=mean_wave)
-    spec_x = Spectrum1D(data=position_x, wave=mean_wave)
-    spec_x.smoothPoly(
-        order=smooth_poly, ref_base=rss._wave, start_wave=start_wave, end_wave=end_wave
-    )
-    spec_y.smoothPoly(
-        order=smooth_poly, ref_base=rss._wave, start_wave=start_wave, end_wave=end_wave
-    )
-    spec_x.writeFitsData(out_prefix + ".cent_x.fits")
-    spec_y.writeFitsData(out_prefix + ".cent_y.fits")
-    if verbose == 1:
-        plt.plot(mean_wave, position_x, "ob")
-        plt.plot(spec_x._wave, spec_x._data, "-b")
-        plt.plot(mean_wave, position_y, "ok")
-        plt.plot(spec_y._wave, spec_y._data, "-k")
-        plt.show()
 
 
 def stack_spectrographs(in_rsss: List[str], out_rss: str) -> RSS:
@@ -3483,80 +2381,6 @@ def join_spec_channels(in_fframes: List[str], out_cframe: str, use_weights: bool
 # 	* normalize each evaluated superflat by the individual fiberflat
 # 	* fit each normalized fiber with a bspline
 # 	* interpolate across bad pixels
-def createMasterFiberFlat_drp(
-    in_fiberflat,
-    out_masterflat,
-    weighted=True,
-    degree=3,
-    smooth=3,
-    start_wave=None,
-    end_wave=None,
-):
-    """create mater fiberflat from RSS fiberflat
-
-    Parameters
-    ----------
-    in_fiberflat : str
-        input RSS file path
-    out_masterflat : str
-        output RSS file path
-    weighted : bool, optional
-        whether to use errors as weights or not, by default True
-    degree : int, optional
-        degree of the B-spline, by default 3
-    smooth : int, optional
-        degree of the smoothing B-spline, by default 3
-    start_wave : float, optional
-        initial wavelength value, by default None
-    end_wave : float, optional
-        final wavelength value, by default None
-    """
-    fiberflat = RSS.from_file(in_fiberflat)
-
-    if len(fiberflat._wave.shape) == 1:
-        # cannot create master flat with homogeneous wavelength sampled RSS
-        return None
-    else:
-        superflat = fiberflat.create1DSpec()
-        print(superflat)
-
-        # good pixels in superflat
-        good_pix = superflat._data > 0
-
-        # define weights
-        if weighted:
-            weights = 1 / superflat._error[good_pix]
-        else:
-            weights = None
-
-        knots, coeffs, deg = interpolate.splrep(
-            superflat._wave[good_pix],
-            superflat._data[good_pix],
-            w=weights,
-            s=None,
-            k=degree,
-            xb=start_wave,
-            xe=end_wave,
-        )
-        print(knots, coeffs, deg)
-        superflat_func = interpolate.BSpline(knots, coeffs, deg, extrapolate=False)
-        print(superflat_func)
-
-        fiberflats = []
-        for ifiber in range(fiberflat._fibers):
-            print(ifiber)
-            fiber = fiberflat.getSpec(ifiber)
-            select = numpy.logical_not(fiber._mask)
-            wave_ori = fiber._wave
-
-            norm = superflat_func(fiber._wave[select]) * (1 / fiber[select])
-            norm.smoothSpec(smooth, method="BSpline")
-            norm = norm.resampleSpec(wave_ori)
-            fiberflats.append(norm)
-
-        master_fiberflat = RSS.from_spectra1d(fiberflats)
-
-        master_fiberflat.writeFitsData(out_masterflat)
 
 
 @skip_on_missing_input_path(["in_std", "in_sky", "in_biases", "in_fiberflat", "in_arc", "ref_values"])

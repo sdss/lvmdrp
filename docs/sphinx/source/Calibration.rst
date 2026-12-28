@@ -177,18 +177,27 @@ to ensure adequate line coverage across the full wavelength range.
 
 1. Arc frames are 2D-reduced and 1D-extracted using the master fiber traces.
 2. A reference fiber spectrum is used to identify known arc lines from a
-   pre-defined line list (pixel–wavelength map stored in ``lvmcore``).
+   pre-defined line list (pixel–wavelength maps in ``lvmdrp/etc/wavelength``).
 3. For each fiber, Gaussian profiles are fitted to the arc lines. This yields
    the line centroid (in wavelength, for the wavelength solution) and the line
    FWHM (in Angstroms, for the LSF). The measurements of all arcs are combined
    per fiber and line by the median, after the shifts between the arcs are
-   removed. A fiber keeps a line only if it was measured in at least half of the
-   arcs able to measure that line (the most arcs measuring it in any fiber), so
-   that a line found in only one or a few arcs cannot pull the fit.
-4. A polynomial (default degree 5 in dispersion) is fitted per fiber to
+   removed; the zero point is the median shift. An arc taken with a warm detector
+   (above -80 °C) is left out. An arc that measured fewer than
+   half of the lines of the arcs with the same lamps and exposure time, or is
+   shifted by more than half a pixel, is left out. A fiber keeps a line only if
+   it was measured in at least half of the arcs able to measure that line (the
+   most arcs measuring it in any fiber), so that a line found in only one or a
+   few arcs cannot pull the fit. Each line is then compared with the same line in
+   the neighboring fibers: a position that does not agree with them is replaced
+   by the one they give, a missing line is filled in, and a line that none of
+   them measured is dropped. The header of the master counts the arcs left out
+   (``<CAM> WAVE NREJECT``) and the lines replaced, filled in and dropped
+   (``NREPLACE``, ``NFILL``, ``NDROP``).
+4. A polynomial (default degree 6 in dispersion) is fitted per fiber to
    map CCD pixel position to wavelength. Polynomial coefficients are stored in
    a :class:`~lvmdrp.core.tracemask.TraceMask` object.
-5. A separate polynomial (default degree 2) is fitted per fiber to the
+5. A separate polynomial (default degree 4) is fitted per fiber to the
    measured FWHM as a function of wavelength. This is the Line Spread Function
    (LSF) — the Gaussian width of the instrumental profile at each wavelength.
 6. Coefficients for both solutions are interpolated across fibers where fitting
@@ -289,8 +298,22 @@ fiber at the time of the calibration sequence.
 4. The per-fiber throughput curves are smoothed spatially (across the slit)
    using a polynomial fit and a spline or polynomial smoothing kernel to
    suppress noise while preserving real large-scale throughput gradients.
-5. Dead or low-S/N fibers are interpolated from their neighbours.
-6. Normalisation is anchored to a reference wavelength (e.g., the [O I]
+5. The gradient across the science IFU and the spectrograph factors are removed
+   from each exposure before the exposures are combined: the gradient from the
+   science fibers only, the factors from all fibers. The keywords
+   ``<channel> TWIREM`` of the master give what was removed (median and standard
+   deviation over the exposures: ``GX`` and ``GY`` in % per 10 mm, ``F1`` to
+   ``F3`` in %), and the K-mirror angle, focus and temperatures of the twilights.
+6. The standard-star fibers are lit one at a time, one in each twilight exposure
+   (header keyword ``CALIBFIB``). The flat of each standard fiber is taken from
+   the exposure in which it was lit; in the other exposures it is left out.
+   A standard fiber named by ``CALIBFIB`` that received no light (below half of
+   its science neighbors) is left out as well.
+7. Dead or low-S/N fibers, and standard fibers without a lit exposure, are
+   interpolated from their neighbors on the slit. The header keywords
+   ``STDFMEAS`` and ``STDFINTP`` give the number of standard fibers measured and
+   interpolated, and ``STDFMISS`` the numbers of the P1 fibers not measured.
+8. Normalisation is anchored to a reference wavelength (e.g., the [O I]
    5577 Å sky line for the blue channel) to set the absolute scale.
 
 **Outputs**:
@@ -486,6 +509,33 @@ described in :ref:`calibration-quality`.
 Pre-built master calibrations can be downloaded from the SAS::
 
     drp get-calibs -m <mjd>
+
+.. _calibration-problems:
+
+Problems of the Calibrations
+----------------------------
+
+Each long-term build ends by writing a short list of what is wrong with its epoch, in plain
+words, beside its log: ``lvm-calibrations-11111-<epoch>-problems.txt``. Look at it before the
+calibrations are used. To make one list for all the epochs, the errors first::
+
+    drp calibrations qa-calib-problems -d <drpver>          # the epochs of a build
+    drp calibrations qa-calib-problems --calib-dir <dir>    # the epochs of a calibration set
+
+The list is written to ``lvm-calibrations-problems.txt`` (``-o`` for another name). There are two
+levels:
+
+- ``ERROR``: do not use the calibration before someone has looked at it. A master is missing or
+  cannot be read, the build stopped, or fewer than 8 of the 12 standard-star fibers have a measured
+  twilight flat, so that the standard stars should not be used for the flux calibration.
+- ``WARNING``: the calibration can be used, but not everything was as it should be. One to four
+  standard-star fibers have no measured flat; a fiber named in the header of a twilight received no
+  light; an arc set is incomplete; a master was made from few exposures; frames were marked bad.
+
+A calibration set holds only the masters, so with ``--calib-dir`` only these are checked; the notes
+of the build and its frame tables are read with ``-d``. The list reports problems, it does not stop
+a build or leave anything out. For values that differ from those of other frames or epochs, see
+:ref:`calibration-quality`.
 
 .. _calibration-quality:
 

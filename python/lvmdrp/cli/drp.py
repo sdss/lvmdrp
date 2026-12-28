@@ -21,6 +21,7 @@ from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
 from lvmdrp.functions.skyMethod import configureSkyModel_drp, SKY_METHODS
+from lvmdrp.core.geocoronal import table_name as geocoronal_table_name
 from lvmdrp.utils.metadata import get_frames_metadata, get_master_metadata
 from lvmdrp.utils.cluster import run_cluster, run_cluster_cals
 
@@ -195,9 +196,10 @@ def cli(ctx):
 @click.option('-fl', '--skip-fluxcal', is_flag=True, default=False, help='Skip flux calibration')
 @click.option('-sk', '--skip-skysub', is_flag=True, default=False, help='Skip sky subtraction')
 @click.option('-da', '--skip-drpall', is_flag=True, default=False, help='Skip create/update drpall summary file')
-@click.option('--skip-flatgrad', is_flag=True, default=False, help='Skip the large-scale flat-field correction of the lvmCFrames')
-@click.option('--flatgrad-direct', is_flag=True, default=False, help='Also apply the direct fit of the flat-field error left after the model')
-@click.option('--from-cframe', is_flag=True, default=False, help='Start from the existing lvmCFrames: measure, correct the flat-field gradient and replace them, then redo the sky subtraction and the drpall')
+@click.option('--skip-flatgrad', is_flag=True, default=False, help='Skip the large-scale flat-field correction')
+@click.option('--flatgrad-direct/--no-flatgrad-direct', default=True, help="Correct the large-scale flat field with what the exposure's own sky lines show, and with the model where they can't be used (default); or always with the model")
+@click.option('--flatgrad-cframe', is_flag=True, default=False, help='Correct the science fibers of the lvmCFrames, with the model of the ffactor epoch, instead of the lvmFrames')
+@click.option('--from-cframe', is_flag=True, default=False, help='Start from the existing lvmCFrames: redo the sky subtraction and the drpall (with --flatgrad-cframe, correct them first)')
 @click.option('--from-frame', is_flag=True, default=False, help='Start from the existing lvmFrames: correct all fibers for the flat-field error measured in the lvmCFrame (and the model, if any), then redo the sky, resampling, flux calibration, joining, sky subtraction and the drpall')
 @click.option('--new-cframe', is_flag=True, default=False, help='With --from-cframe, write the corrected frames as new .flatgrad.fits files and leave the originals and the drpall as they are (for testing)')
 @click.option('-c', '--clean-ancillary', is_flag=True, default=False, help='Remove ancillary paths after run')
@@ -213,6 +215,7 @@ def cli(ctx):
 @cloup.constraint(mutually_exclusive, ['expnum', 'exp_list', 'exp_range'])
 def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range, exp_file, fluxcal_method,
          skip_2d, skip_1d, skip_wavecal, skip_waveres, skip_fluxcal, skip_skysub, skip_drpall, skip_flatgrad, flatgrad_direct,
+         flatgrad_cframe,
          from_cframe, from_frame, new_cframe, clean_ancillary, debug_mode, force_run, force_excluded, use_nightly_cals,
          use_untagged_cals, calib_dir, sky_method):
     """ Run the DRP reduction for a given MJD or range of MJDs
@@ -258,6 +261,7 @@ def run(mjd, mjd_list, mjd_range, with_cals, no_sci, expnum, exp_list, exp_range
             force_excluded=force_excluded,
              skip_flatgrad=skip_flatgrad,
              flatgrad_direct=flatgrad_direct,
+             flatgrad_cframe=flatgrad_cframe,
              from_cframe=from_cframe,
              from_frame=from_frame,
              new_cframe=new_cframe,
@@ -1400,6 +1404,38 @@ def qa_calib_masters_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, kind
     click.echo(f'{len(table)} masters of {table.epoch.nunique()} epochs written to {output}')
 
 
+@cloup.command('qa-calib-problems', short_help='List what is wrong with the calibration epochs, the errors first', context_settings=dict(show_default=True))
+@click.option('-e', '--epochs', type=IntListType(), default=None, help='MJDs of the calibration epochs. Defaults to all epochs of the epochs file')
+@click.option('--epochs-file', type=str, default=None, help='Path to a calibration epochs file. Defaults to the one in lvmcore')
+@click.option('--calib-dir', type=str, default=None, help='Calibration set directory, one directory per epoch. Defaults to $LVM_MASTER_DIR')
+@click.option('-d', '--drpver', type=str, default=None, help='Check the build of this pipeline version instead of a calibration set')
+@click.option('--redux-dir', type=str, default=None, help='Reductions root directory for --drpver. Defaults to $LVM_SPECTRO_REDUX')
+@click.option('-o', '--output', type=str, default='lvm-calibrations-problems.txt', help='Text file for the list')
+@cloup.constraint(mutually_exclusive, ['calib_dir', 'drpver'])
+def qa_calib_problems_cli(epochs, epochs_file, calib_dir, drpver, redux_dir, output):
+    """List what is wrong with the calibration epochs: one line per problem, the errors first.
+
+    ERROR: do not use the calibration before someone has looked at it (a master is missing, or fewer than
+    8 standard fibers have a measured twilight flat). WARNING: it can be used, but not everything was as it
+    should be (standard fibers not lit, incomplete arc sets, few exposures, frames marked bad). With
+    --drpver, the warnings of the build and its frame tables are read too; a calibration set holds only
+    masters. Each long-term build writes the same list for its own epoch beside its log.
+    """
+    from lvmdrp.qa.calib_problems import problems_text, set_problems
+    if not epochs:
+        from lvmdrp.functions.run_calseq import load_epochs_file
+        epochs = sorted(load_epochs_file('calibration', epochs_path=epochs_file, verbose=False) or [])
+    if not epochs:
+        raise click.UsageError('no calibration epochs')
+    problems = set_problems(epochs, calib_dir=calib_dir, drpver=drpver, redux_dir=redux_dir)
+    label = drpver or (os.path.basename(os.path.normpath(calib_dir)) if calib_dir else None)
+    text = problems_text(problems, epochs, label=label)
+    with open(output, 'w') as f:
+        f.write(text)
+    click.echo(text)
+    click.echo(f'written to {output}')
+
+
 @cloup.command('qa-calib-check', short_help='Check the masters and frames of a calibration epoch and write a summary of the outliers', context_settings=dict(show_default=True))
 @click.option('-e', '--epoch', type=int, default=None, help='MJD of the calibration epoch. Without it, the masters of all the epochs of the master table are checked')
 @click.option('-d', '--drpver', type=str, default=None, help='Pipeline version of the build to check: with -e, its masters of the epoch are measured and its frame table read; without, its master table is checked')
@@ -1684,6 +1720,7 @@ calibrations.add_command(qa_fiberflats_cli)
 calibrations.add_command(qa_calib_frames_cli)
 calibrations.add_command(qa_calib_masters_cli)
 calibrations.add_command(qa_calib_check_cli)
+calibrations.add_command(qa_calib_problems_cli)
 calibrations.add_command(qa_twilights_cli)
 calibrations.add_command(qa_domes_cli)
 calibrations.add_command(qa_wavelengths_cli)
@@ -1742,7 +1779,8 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     pattern (b*). The pixel masks and flats (pixelmasks/) and the stellar models (stellar_models/)
     are always included, and so is the sky-model version the reductions use (sky_model_version in
     lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
-    which are then checked against it. --skip-sky-model leaves the sky model out.
+    which are then checked against it. --skip-sky-model leaves the sky model out. The geocoronal table the
+    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1795,6 +1833,18 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
 
     if version:
         _get_sky_model(cd, target, version)
+
+    geo_table = geocoronal_table_name()
+    if geo_table:
+        a = Access()
+        a.remote()
+        path = cd.add_geocoronal_table(a, target, geo_table)
+        a.set_stream()
+        a.commit()
+        if os.path.isfile(path):
+            log.info(f'geocoronal table: {path}')
+        else:
+            log.warning(f'geocoronal table {geo_table}: not found at Utah; no geocoronal estimate in the headers')
 
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
@@ -1963,6 +2013,49 @@ def gaia_cache(mjd, mjd_list, mjd_range, check, fetch, skip_utah, gaia_cache_dir
     sources = ['gaia'] if skip_utah else ['utah', 'gaia']
     gaiacache.check_or_fetch(mjds, fetch=fetch, fetch_from=sources, cache_dir=gaia_cache_dir,
                              table_prefix=table_prefix)
+
+
+@click.group('geocoronal', short_help='Build the geocoronal table')
+def geocoronal_cli():
+    pass
+
+
+@geocoronal_cli.command('build', short_help='Build a geocoronal table from the CFrames of a DRP version')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose CFrames are measured')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=61229, show_default=True,
+              help='last night (SJD); the default is the last night before the storm of July 2026')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file; default: that of --drpver')
+@click.option('--measurements', 'measurements_file', type=str, default=None,
+              help='refit measurements made before (a measurement file or a table) instead of measuring')
+@click.option('--wham-fields', 'fields_file', type=str, default=None,
+              help="the dark WHAM fields; default: lvmdrp's etc/darkest_WHAM_list.csv")
+@click.option('--output-name', type=str, default=None,
+              help='file name of the table; default: lvm-geocoronal-drp<DRPVER>-<YYMMDD>.fits')
+@click.option('--calib-dir', type=str, default=None,
+              help='calibration directory to write into; default: the one in use')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True,
+              help='processes for the measurements')
+def geocoronal_build(drpver, first_mjd, last_mjd, drpall_file, measurements_file, fields_file, output_name,
+                     calib_dir, n_jobs):
+    """Measure the geocoronal Hα at the dark WHAM fields in the CFrames of a DRP version, fit the model,
+    and write the table into the calibration directory (geocoronal/<name>).
+
+    The measurements are written to the current directory, so that a table can be refitted with
+    --measurements without measuring again. An existing table of the same name is moved to
+    <name>.old.fits.
+    """
+    from lvmdrp.core.geocoronal_build import build
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    build(drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+          measurements_file=measurements_file, fields_file=fields_file, output_name=output_name,
+          calib_dir=calib_dir, n_jobs=n_jobs)
+
+
+cli.add_command(geocoronal_cli)
 
 
 if __name__ == "__main__":

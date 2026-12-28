@@ -508,8 +508,13 @@ def _column(table, name: str) -> np.ndarray:
 def model_targets(table, channel: str) -> np.ndarray:
     """The modelled components of each exposure, from the drpall sky-line plane columns.
 
+    In an exposure whose lvmFrames were corrected, the sky lines show only what is left. The
+    correction applied (the ``ffcorr_*`` columns) is added back, so that the values are always
+    the error the flats alone leave.
+
     Args:
-        table: drpall table (pandas DataFrame or astropy Table) with the ``skyplane_*`` columns.
+        table: drpall table (pandas DataFrame or astropy Table) with the ``skyplane_*`` columns
+            and, if there are corrected exposures, the ``ffcorr_*`` columns.
         channel: 'b', 'r' or 'z'.
 
     Returns:
@@ -519,8 +524,15 @@ def model_targets(table, channel: str) -> np.ndarray:
     f = np.column_stack([_column(table, f'skyplane_{channel}_f{k}') for k in (1, 2, 3)])
     with np.errstate(invalid='ignore'):
         f = 100 * (f / np.mean(f, axis=1)[:, None] - 1)
-    return np.column_stack([f, _column(table, f'skyplane_{channel}_gx'),
-                            _column(table, f'skyplane_{channel}_gy')])
+    plane = np.column_stack([_column(table, f'skyplane_{channel}_{k}') for k in ('gx', 'gy')])
+
+    applied = _column(table, f'{FRAME_PREFIX.lower()}_applied') == 1
+    if applied.any():
+        corr = np.column_stack([_column(table, f'{FRAME_PREFIX.lower()}_{channel}_{k}') for k in MODEL_COMPONENTS])[applied]
+        total = (1 + f[applied] / 100) * (1 + corr[:, :3] / 100)
+        f[applied] = 100 * (total / np.mean(total, axis=1)[:, None] - 1)
+        plane[applied] += corr[:, 3:]
+    return np.column_stack([f, plane])
 
 
 def select_exposures(table, channel: str, epoch: np.ndarray, minexp: float = 300.0) -> np.ndarray:
@@ -848,6 +860,10 @@ def create_flat_models(drpall: str, epoch_mjds: Sequence[int], channels: str = '
 DIRECT_GUARD = 1.5
 # largest difference between the r OH residual plane and the b, z mean for r OH to be used, %/10 mm
 DIRECT_RGUARD = 1.5
+# largest error of a tilt measured in the sky lines of an exposure for it to be used, %/10 mm
+MAX_TILT_ERROR = 1.0
+# rms position of the science fibers along x or y, mm
+FIBER_POSITION_RMS = 3.7
 # keyword prefix of the record of the correction in the header
 APPLIED_PREFIX = 'FLATGRAD'
 
@@ -1091,6 +1107,10 @@ def correct_cframe(rss, mjd: int, drpver: Optional[str] = None, from_sandbox: bo
         The dict returned by :func:`apply_flat_models`, or None if the frame was not corrected.
     """
     try:
+        if rss._header.get(f'{FRAME_PREFIX} APPLIED') is True:
+            log.warning('the lvmFrames of this exposure were already corrected for the large-scale flat-field '
+                        'error; lvmCFrame not corrected')
+            return None
         files = find_flat_models(mjd, drpver=drpver, from_sandbox=from_sandbox)
         if len(files) < 3:
             log.info(f'no large-scale flat-field error model for MJD {mjd} (found {sorted(files)}); '
@@ -1141,6 +1161,7 @@ def correction_columns() -> Dict[str, Tuple[str, str]]:
             add(prefix, f'{ch} FILE', 'str')
             add(prefix, f'{ch} MODELID', 'str')
     add(FRAME_PREFIX, 'SOURCE', 'str')
+    add(FRAME_PREFIX, 'REASON', 'str')
     add(FRAME_PREFIX, 'RMODE', 'str')
     add(FRAME_PREFIX, 'GUARD')
     add(FRAME_PREFIX, 'RGUARD')
@@ -1249,6 +1270,8 @@ def apply_frame_correction(frame, channel: str, coeffs: Optional[Dict[str, float
         log.info(f'large-scale flat-field correction of channel {channel} removed')
         return total
     frame.setHdrValue(f'HIERARCH {p} SOURCE', source, 'how the correction was obtained')
+    if f'{p} REASON' in hdr:
+        hdr.remove(f'HIERARCH {p} REASON', ignore_missing=True)
     for comp in MODEL_COMPONENTS:
         unit = '% (mean 1), all fibers' if comp.startswith('f') else '%/10mm, Sci fibers'
         frame.setHdrValue(f'HIERARCH {p} {ch} {comp.upper()}', round(float(coeffs[comp]), 5),
@@ -1262,7 +1285,10 @@ def apply_frame_correction(frame, channel: str, coeffs: Optional[Dict[str, float
 
 
 def _measured_plane(header, name: str) -> Optional[Dict[str, float]]:
-    """A sky-line plane from the SKYPLANE keywords of a header, factors in % (mean 1); None if missing."""
+    """A sky-line plane from the SKYPLANE keywords of a header, factors in % (mean 1); None if missing.
+
+    'err' is the error of the plane (gx and gy together, %/10 mm) from the scatter of the fibers, 0 if not recorded.
+    """
     try:
         f = np.array([float(header[f'SKYPLANE {name} F{k}']) for k in (1, 2, 3)])
         gx, gy = float(header[f'SKYPLANE {name} GX']), float(header[f'SKYPLANE {name} GY'])
@@ -1273,7 +1299,9 @@ def _measured_plane(header, name: str) -> Optional[Dict[str, float]]:
     if n <= 0 or not np.all(np.isfinite(vals)) or np.any(vals <= -999) or np.any(f <= 0):
         return None
     f = 100 * (f / f.mean() - 1)
-    return {'f1': f[0], 'f2': f[1], 'f3': f[2], 'gx': gx, 'gy': gy, 'n': n}
+    rms = float(header.get(f'SKYPLANE {name} RMS', 0.0))
+    err = np.sqrt(2 / n) * max(rms, 0.0) / (FIBER_POSITION_RMS / 10)
+    return {'f1': f[0], 'f2': f[1], 'f3': f[2], 'gx': gx, 'gy': gy, 'n': n, 'err': err}
 
 
 def _combine(first: Dict[str, float], second: Dict[str, float]) -> Dict[str, float]:
@@ -1294,7 +1322,7 @@ def _difference(total: Dict[str, float], part: Dict[str, float]) -> Dict[str, fl
 def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
                        previous: Optional[Dict[str, Optional[Dict[str, float]]]] = None,
                        direct: bool = True, guard: float = DIRECT_GUARD, rguard: float = DIRECT_RGUARD,
-                       min_fibers: int = 0) -> Optional[Dict]:
+                       min_fibers: int = 0, max_error: float = MAX_TILT_ERROR) -> Optional[Dict]:
     """The large-scale flat-field correction of each channel of one exposure, for its lvmFrames.
 
     The sky-line planes measured in the exposure's lvmCFrame (the ``SKYPLANE``
@@ -1303,16 +1331,18 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
     measured error of a channel is the previous correction combined with them. The
     lines used are 5577 (b), 8399 (z) and the summed r OH lines (r).
 
-    - With `models` and `direct`: the residuals are the measured errors minus the
-      models (evaluated from MJD, TESCIFO and TESCIKM). If the b and z residual
-      planes agree to within `guard`, b and z take their measured errors, and r the
-      model plus the mean of the b and z residuals, averaged with its own r OH
-      residual if that agrees to within `rguard`. Otherwise the models are used.
-    - With `models` alone: the models.
-    - With `direct` and no models (a new epoch): b and z take their measured
-      errors; r its r OH factors (6364 if r OH is missing) and the mean of the b
-      and z planes, averaged with the r OH plane if it agrees to within `rguard`.
-      There is no guard.
+    - With `direct`, if b and z are well measured (at least `min_fibers` fibers, and an
+      error of the plane of at most `max_error`): b and z take their measured errors. With
+      `models`, the r plane is the model plus the mean of what b and z show beyond their
+      models, averaged with its own r OH residual if that agrees to within `rguard`; the r
+      factors are its own (r OH, or 6364 if r OH is not well measured), because the
+      factors of r do not follow those of b and z. Without models, r takes its r OH
+      factors (6364 if r OH is missing) and the mean of the b and z planes, averaged with
+      the r OH plane if it agrees to within `rguard`.
+    - Otherwise the models (evaluated from MJD, TESCIFO and TESCIKM), if there are any.
+
+    The b and z planes can really differ, so a difference beyond the models of more than
+    `guard` is recorded and logged, but the measurement is used.
 
     Args:
         header: the lvmCFrame header, with the SKYPLANE keywords, MJD, TESCIFO and TESCIKM.
@@ -1320,9 +1350,10 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
         previous: {channel: correction applied to the lvmFrames} (see
             :func:`read_frame_correction`), or None.
         direct: use the exposure's own measurements.
-        guard: largest b - z residual plane difference for the direct step, %/10 mm.
+        guard: b - z residual plane difference above which there is a warning, %/10 mm.
         rguard: largest r OH - (b, z mean) plane difference for r OH to be used, %/10 mm.
         min_fibers: fewest fibers in the b and z plane fits for the direct step.
+        max_error: largest error of the b and z planes for the direct step, %/10 mm.
 
     Returns:
         A dict with 'coeffs' ({channel: {component: value}}), 'mode' ('direct' or
@@ -1339,7 +1370,7 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
         prev = previous.get(key[0])
         measured[key] = _combine(prev, m) if (m is not None and prev is not None) else m
         if m is not None:
-            measured[key]['n'] = m['n']
+            measured[key].update(n=m['n'], err=m['err'])
     out = {'mode': 'model', 'rmode': 'none', 'guard': np.nan, 'rguard': np.nan, 'model': None,
            'measured': measured}
 
@@ -1355,30 +1386,42 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
     out['model'] = values
 
     b, z, roh = measured['b'], measured['z'], measured['r_oh']
-    have_bz = b is not None and z is not None and min(b['n'], z['n']) >= min_fibers
+    have_bz = b is not None and z is not None
+    if have_bz and (min(b['n'], z['n']) < min_fibers or max(b['err'], z['err']) > max_error):
+        log.warning(f"sky lines not well measured: {b['n']} and {z['n']} fibers in b and z (at least {min_fibers} needed), "
+                    f"error of the plane {b['err']:.2f} and {z['err']:.2f} %/10mm (at most {max_error})")
+        have_bz = False
     keys = ('f1', 'f2', 'f3', 'gx', 'gy')
     if direct and have_bz and values is not None:
         res = {ch: _difference(measured[key], values[ch]) for ch, key in (('b', 'b'), ('z', 'z'))}
         out['guard'] = float(np.hypot(res['b']['gx'] - res['z']['gx'], res['b']['gy'] - res['z']['gy']))
-        if out['guard'] <= guard:
-            rres = {k: 0.5 * (res['b'][k] + res['z'][k]) for k in keys}
-            out['rmode'] = 'bz'
-            if roh is not None and roh['n'] >= min_fibers:
-                own = _difference(roh, values['r'])
-                out['rguard'] = float(np.hypot(own['gx'] - rres['gx'], own['gy'] - rres['gy']))
-                if out['rguard'] <= rguard:
-                    rres = {k: 0.5 * (own[k] + rres[k]) for k in keys}
-                    out['rmode'] = 'oh+bz'
-            out['coeffs'] = {'b': {k: b[k] for k in keys}, 'z': {k: z[k] for k in keys},
-                             'r': _combine(values['r'], rres)}
-            out['mode'] = 'direct'
-            return out
+        if out['guard'] > guard:
+            log.warning(f"the b and z planes differ by {out['guard']:.2f} %/10mm beyond the model")
+        rres = {k: 0.5 * (res['b'][k] + res['z'][k]) for k in keys}
+        out['rmode'] = 'bz'
+        if roh is not None and roh['n'] >= min_fibers:
+            own = _difference(roh, values['r'])
+            out['rguard'] = float(np.hypot(own['gx'] - rres['gx'], own['gy'] - rres['gy']))
+            if out['rguard'] <= rguard:
+                rres = {k: 0.5 * (own[k] + rres[k]) for k in keys}
+                out['rmode'] = 'oh+bz'
+        r = _combine(values['r'], rres)
+        # the factors of r do not follow those of b and z: its own, if one of its lines is well measured
+        own_r = [m for m in (roh, measured['r'])
+                 if m is not None and m['n'] >= min_fibers and m['err'] <= max_error]
+        if own_r:
+            r.update({k: own_r[0][k] for k in ('f1', 'f2', 'f3')})
+        else:
+            log.warning('r sky lines not well measured: factors of r from the model and the b and z lines')
+        out['coeffs'] = {'b': {k: b[k] for k in keys}, 'z': {k: z[k] for k in keys}, 'r': r}
+        out['mode'] = 'direct'
+        return out
     if values is not None:
         out['coeffs'] = {ch: dict(values[ch]) for ch in 'brz'}
         return out
     if not direct or not have_bz:
         log.warning('no flat-field error model, and ' +
-                    ('the direct step not asked for' if not direct else 'no b and z sky-line planes') +
+                    ('the direct step not asked for' if not direct else 'no well-measured b and z sky-line planes') +
                     '; no correction')
         return None
     rown = roh if roh is not None else measured['r']
@@ -1394,13 +1437,34 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
     out['coeffs'] = {'b': {k: b[k] for k in keys}, 'z': {k: z[k] for k in keys},
                      'r': {**{k: rown[k] for k in ('f1', 'f2', 'f3')}, **plane}}
     out['mode'] = 'direct'
-    log.info('no flat-field error model: direct step from the exposure alone, without the guard')
+    log.info('no flat-field error model: direct step from the exposure alone')
     return out
 
 
-def correct_frames(frame_paths: Dict[str, str], cframe_path: str, mjd: int, drpver: Optional[str] = None,
+def record_no_correction(rss, direct: bool = True) -> bool:
+    """Records in the header of a frame that it was not corrected for the large-scale flat-field error.
+
+    A frame that has a correction is left as it is.
+
+    Args:
+        rss: an lvmFrame or lvmCFrame, its header changed in place.
+        direct: the exposure's own sky lines could have been used, not only the model.
+
+    Returns:
+        True if it was recorded.
+    """
+    if rss._header.get(f'{FRAME_PREFIX} APPLIED') is True:
+        return False
+    rss.setHdrValue(f'HIERARCH {FRAME_PREFIX} APPLIED', False, 'large-scale flat-field correction applied (#268)')
+    rss.setHdrValue(f'HIERARCH {FRAME_PREFIX} SOURCE', 'none', 'how the correction was obtained')
+    rss.setHdrValue(f'HIERARCH {FRAME_PREFIX} REASON',
+                    'no usable sky lines, no model' if direct else 'no model, sky lines not used', 'why not corrected')
+    return True
+
+
+def correct_frames(frame_paths: Dict[str, str], cframe_path: Optional[str] = None, mjd: int = None, drpver: Optional[str] = None,
                    from_sandbox: bool = True, direct: bool = True,
-                   epochs_kind: str = 'calibration') -> Optional[Dict]:
+                   epochs_kind: str = 'calibration', header=None) -> Optional[Dict]:
     """Corrects the lvmFrames of one exposure for the large-scale flat-field error, in place.
 
     The correction is taken from the sky-line planes in the header of the exposure's
@@ -1410,9 +1474,12 @@ def correct_frames(frame_paths: Dict[str, str], cframe_path: str, mjd: int, drpv
     The steps after the lvmFrames (flux-calibration sky, resampling, flux calibration,
     joining, sky subtraction) have to be run again afterwards.
 
+    Without sky-line planes the model alone is used. If there is no model either, the
+    lvmFrames keep their flux and record that they were not corrected.
+
     Args:
         frame_paths: {channel: lvmFrame path} for b, r and z.
-        cframe_path: the exposure's lvmCFrame, with the SKYPLANE keywords.
+        cframe_path: the exposure's lvmCFrame, with the SKYPLANE keywords; not needed with `header`.
         mjd: MJD of the exposure, to find the model files.
         drpver: DRP version, for the calibration directories of a reduction.
         from_sandbox: look for the model files in the sandbox calibration directories.
@@ -1420,6 +1487,7 @@ def correct_frames(frame_paths: Dict[str, str], cframe_path: str, mjd: int, drpv
         epochs_kind: where the model files are looked for (see :func:`find_flat_models`);
             by default the calibration epoch, since the model describes what the
             twilight flats of that epoch leave.
+        header: the header of the exposure's lvmCFrame, if it is not read from a file.
 
     Returns:
         The dict returned by :func:`frame_coefficients`, or None if nothing was corrected.
@@ -1428,21 +1496,27 @@ def correct_frames(frame_paths: Dict[str, str], cframe_path: str, mjd: int, drpv
     from astropy.io import fits
     from lvmdrp.core.rss import lvmFrame
 
-    if not os.path.isfile(cframe_path):
-        log.error(f'no lvmCFrame with the sky-line planes: {cframe_path}')
-        return None
-    header = fits.getheader(cframe_path)
-    if 'SKYPLANE Z GX' not in header:
-        log.error(f'no sky-line planes (SKYPLANE keywords) in {cframe_path}')
-        return None
     missing = [p for p in frame_paths.values() if not os.path.isfile(p)]
     if len(frame_paths) < 3 or missing:
         log.error(f'lvmFrames missing: {missing or sorted(frame_paths)}')
         return None
+    if header is None:
+        if cframe_path is not None and os.path.isfile(cframe_path):
+            header = fits.getheader(cframe_path)
+        else:
+            log.warning(f'no lvmCFrame with the sky-line planes: {cframe_path}')
+            header = fits.getheader(frame_paths['b'])
+    if 'SKYPLANE Z GX' not in header:
+        log.warning('no sky-line planes (SKYPLANE keywords): only the model can be used')
 
     files = find_flat_models(mjd, drpver=drpver, from_sandbox=from_sandbox, epochs_kind=epochs_kind)
-    models = {ch: read_flat_model(p) for ch, p in files.items()} if len(files) == 3 else None
-    if models is None:
+    models = None
+    if len(files) == 3:
+        try:
+            models = {ch: read_flat_model(p) for ch, p in files.items()}
+        except Exception as err:
+            log.warning(f'could not read the large-scale flat-field error model: {err}')
+    else:
         log.info(f'no large-scale flat-field error model for MJD {mjd} (found {sorted(files)})')
     frames = {ch: lvmFrame.from_file(p) for ch, p in frame_paths.items()}
     previous = {ch: read_frame_correction(frames[ch]._header, ch) for ch in frames}
@@ -1450,6 +1524,9 @@ def correct_frames(frame_paths: Dict[str, str], cframe_path: str, mjd: int, drpv
     result = frame_coefficients(header, models=models, previous=previous, direct=direct,
                                 min_fibers=int(0.7 * MIN_FIBER_FRACTION * nsci))
     if result is None:
+        for ch, p in frame_paths.items():
+            if record_no_correction(frames[ch], direct=direct):
+                frames[ch].writeFitsData(p)
         return None
     info = {'RMODE': (result['rmode'], 'r: oh+bz, bz, 6364+bz or none'),
             'GUARD': (round(result['guard'], 3) if np.isfinite(result['guard']) else -1.0,
@@ -1478,7 +1555,8 @@ def link_calibration_tree(src_root: str, dst_root: str) -> int:
     Every file under `src_root` gets a symbolic link at the same place under
     `dst_root` (directories are created); existing entries are left as they are.
     A calibration file can then be replaced in the new tree, by removing its link
-    and writing the file, without touching the original.
+    and writing the file, without touching the original. The records of a calibration
+    set (README.txt and MANIFEST.csv at its top) are not linked: they describe that set.
 
     Args:
         src_root: the calibration directory (e.g. $LVM_MASTER_DIR).
@@ -1488,6 +1566,7 @@ def link_calibration_tree(src_root: str, dst_root: str) -> int:
         The number of links made.
     """
     import os
+    from lvmdrp.utils.calibset import MANIFEST, README
     src_root, dst_root = os.path.abspath(src_root), os.path.abspath(dst_root)
     if dst_root == src_root or dst_root.startswith(src_root + os.sep):
         raise ValueError(f'the new calibration directory {dst_root} must be outside {src_root}')
@@ -1498,6 +1577,8 @@ def link_calibration_tree(src_root: str, dst_root: str) -> int:
         # os.walk doesn't descend into linked directories: link them as directories
         names = filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
         for name in names:
+            if dirpath == src_root and name in (README, MANIFEST):
+                continue
             dst = os.path.join(target, name)
             if not os.path.lexists(dst):
                 os.symlink(os.path.join(dirpath, name), dst)

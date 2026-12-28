@@ -6,6 +6,10 @@
 calib_dir: sandbox/calib_2.0.0dev
 # version label (DRPVER, the redux directory) when $LVMDRP_VERSION is not set. Empty: the package version
 drpver: 2.0.0dev
+# estimate of the geocoronal Halpha of each telescope in the headers (SKY <T>_GEO_*): the table of
+# model constants and per-half-night values, geocoronal/<geocoronal_table> in the calibration directory
+# (drp get-calibs downloads it). Empty, or a file that is missing: no estimate
+geocoronal_table: lvm-geocoronal-drp1.4.0-alpha-261220.fits
 quick: false
 reduction_steps:
   preproc_raw_frame:
