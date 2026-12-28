@@ -2,6 +2,8 @@
 """Tests of envcheck: the environment report and the batch checks (local, and Slurm with a stand-in)"""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -18,6 +20,10 @@ def fake_env(tmp_path, monkeypatch):
     (tmp_path / 'LVMCORE_DIR' / 'etc').mkdir()
     (tmp_path / 'LVMCORE_DIR' / 'etc' / 'exclude-exposures.yaml').write_text('excludes: []\n')
     monkeypatch.setattr(cluster, 'slurm_available', lambda: False)
+    monkeypatch.delenv('LVMSKY_IONEX_DIR', raising=False)
+    monkeypatch.setenv('LVMSKY_CACHE_DIR', str(tmp_path / 'skyml_cache'))
+    os.makedirs(os.path.dirname(envcheck.wind_model_file()))
+    open(envcheck.wind_model_file(), 'w').close()
     return tmp_path
 
 
@@ -33,6 +39,24 @@ def test_check_environment_missing_and_unwritable(fake_env, monkeypatch):
     assert 'missing: LVM_MASTER_DIR' in problems
     assert 'no raw data directory' in problems
     assert 'no exclude list in LVMCORE_DIR' in problems
+
+
+def test_wind_model(fake_env, monkeypatch):
+    os.remove(envcheck.wind_model_file())
+    monkeypatch.setattr(envcheck.shutil, 'which', lambda name: '/bin/gfortran')
+    problem, = [p for p in envcheck.check_environment() if 'wind' in p]
+    assert 'typical wind' in problem and 'gfortran' not in problem
+    monkeypatch.setattr(envcheck.shutil, 'which', lambda name: None)
+    problem, = [p for p in envcheck.check_environment() if 'wind' in p]
+    assert 'needs gfortran' in problem
+
+
+def test_wind_model_is_where_lvmskyml_looks(fake_env):
+    from lvmdrp.core.skygaia import LVMSKYML_DIR
+    env = dict(os.environ, PYTHONPATH=str(LVMSKYML_DIR / 'src'), LVMSKY_DATA_ROOT=str(fake_env))
+    code = 'from lvmskyml.context.thermosphere import HWM_DIR; print(HWM_DIR / "src")'
+    out = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True)
+    assert out.stdout.split()[-1:] == [os.path.dirname(envcheck.wind_model_file())], out.stderr
 
 
 def test_calibration_dir(fake_env, monkeypatch):
