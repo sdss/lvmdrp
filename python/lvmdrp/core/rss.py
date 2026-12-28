@@ -328,6 +328,8 @@ class RSS(FiberRows):
         use_weights : bool, optional
             use inverse variance weights for channel combination, by default True
 
+        A channel without flux calibration is masked if another one is calibrated: its units are different.
+
         Returns
         -------
         RSS
@@ -335,6 +337,17 @@ class RSS(FiberRows):
         """
 
         rsss = [copy(rss_b), copy(rss_r), copy(rss_z)]
+
+        uncalibrated = [rss._header is not None and rss._header.get('FLUXCAL') == 'NONE' for rss in rsss]
+        if any(uncalibrated) and not all(uncalibrated):
+            for i in numpy.flatnonzero(uncalibrated):
+                log.error(f"channel {'brz'[i]} is not flux calibrated: masked in the joined spectra")
+                rss = rsss[i]
+                rss._data = numpy.full_like(rss._data, numpy.nan)
+                rss._mask = numpy.ones(rss._data.shape, dtype=bool)
+                for name in ('_error', '_sky', '_sky_error'):
+                    if getattr(rss, name) is not None:
+                        setattr(rss, name, numpy.full_like(getattr(rss, name), numpy.nan))
 
         # get wavelengths
         log.info("merging wavelength arrays")
@@ -384,7 +397,9 @@ class RSS(FiberRows):
         # propagate pixel mask
         new_mask = numpy.logical_or.reduce(masks, axis=0)
         masked_fibers = new_mask.all(axis=1)
-        new_mask[:, mask_overlap_br|mask_overlap_rz] = numpy.logical_and.reduce(masks[:, :, mask_overlap_br|mask_overlap_rz], axis=0)
+        # where two channels overlap, a pixel is bad only if it is in both (the third channel has no data there)
+        new_mask[:, mask_overlap_br] = masks[0][:, mask_overlap_br] & masks[1][:, mask_overlap_br]
+        new_mask[:, mask_overlap_rz] = masks[1][:, mask_overlap_rz] & masks[2][:, mask_overlap_rz]
         new_mask[masked_fibers] = True
 
         # define weights for channel combination
@@ -489,6 +504,10 @@ class RSS(FiberRows):
                 new_hdr.set(f'FLUXCAL{channel}', rss._header['FLUXCAL'],
                             f'flux calibration method of channel {channel.lower()}', after=after)
                 after = f'FLUXCAL{channel}'
+        # and the units are those of the calibrated channels
+        units = [rss._header['BUNIT'] for rss, masked in zip(rsss, uncalibrated) if not masked and 'BUNIT' in rss._header]
+        if units:
+            new_hdr['BUNIT'] = (units[0], 'physical units of the array values')
         quality.combine(new_hdr, [rss._header for rss in rsss])
         methods = [rss._header['FLUXCAL'] for rss in rsss if 'FLUXCAL' in rss._header]
         if len(methods) == len(rsss):

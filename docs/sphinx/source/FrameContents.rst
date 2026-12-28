@@ -35,7 +35,8 @@ The CFrame
        (``EXTAMCON = ROW``; frames without that card have every fiber at the
        science airmass). It is divided by each fiber's own exposure time: the
        exposure time for the science and sky fibers, and ``STDnEXP`` for the fiber
-       of standard star *n*. A channel with ``NONE`` is in electron / (Å s).
+       of standard star *n*. A channel with ``NONE`` is masked if another
+       channel is calibrated; if none is, the frame is in electron / (Å s).
        Pixels flagged in ``MASK`` are NaN.
    * - ``IVAR``
      - The inverse variance of ``FLUX``.

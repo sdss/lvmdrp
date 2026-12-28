@@ -19,6 +19,7 @@ This document records the main changes to the drp code.
 - ``<channel><spectrograph> WAVE SKYOFF`` is 0 for a spectrograph whose wavelengths were not corrected, instead of the mean of the few fibers measured
 - An exposure whose reduction stopped has a row in the drpall, with the reason in the new column ``stopped`` and 4 in ``status``, which is now 2 for an exposure that finished; ``drp summary`` adds these rows too
 - The flags ``SENSBR`` and ``SENSRZ`` say that the flux calibrations applied to two neighboring channels disagree by more than 5% with the reference curves; the values are in the headers and in the drpall (``sens_br``, ``sens_rz``)
+- A channel without flux calibration is masked in the lvmCFrame and lvmSFrame if another channel is calibrated; before, it was joined to them in electrons
 - The drpall has the raw data quality ``QAQUAL`` and ``QAFLAG`` as ``qaqual`` and ``qaflag`` (#125)
 
 

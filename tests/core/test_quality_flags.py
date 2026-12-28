@@ -135,6 +135,37 @@ def test_sensitivities_between_channels(methods, levels, expected, flags):
     assert ('SENSBR' in checked, 'SENSRZ' in checked) == tuple(e is not None for e in expected)
 
 
+@pytest.mark.parametrize('bad', ['b', 'r', 'z', 'br', 'brz', ''])
+def test_channel_without_flux_calibration_is_masked(bad):
+    """ its counts reach neither its own range nor the range shared with a calibrated channel """
+    waves = [np.arange(3600, 5800.1, 0.5), np.arange(5775, 7570.1, 0.5), np.arange(7520, 9800.1, 0.5)]
+    frames = [_frame(c, w, (), 'NONE' if c in bad else 'MOD') for c, w in zip('brz', waves)]
+    for frame, c in zip(frames, 'brz'):
+        frame._data = frame._data * (1000. if c in bad else 1.)
+        frame._header['BUNIT'] = 'electron / (Angstrom s)' if c in bad else 'erg / (Angstrom s cm2)'
+    joined = RSS.from_channels(*frames)
+    wave = joined._wave
+    if bad in ('brz', ''):
+        # all alike: nothing is masked
+        assert not joined._mask.any() and np.allclose(joined._data, 1000. if bad else 1.)
+        return
+    assert joined._header['BUNIT'] == 'erg / (Angstrom s cm2)'
+    good = np.any([(wave >= w[0]) & (wave <= w[-1]) for c, w in zip('brz', waves) if c not in bad], axis=0)
+    assert (joined._mask == ~good).all()
+    assert np.allclose(joined._data[:, good], 1.) and not (joined._data[:, ~good] > 1.).any()
+    # the frames of the channels stay as they were
+    assert all((f._data == (1000. if c in bad else 1.)).all() and not f._mask.any() for f, c in zip(frames, 'brz'))
+
+
+def test_overlap_is_masked_only_where_both_channels_are():
+    waves = [np.arange(3600, 5800.1, 0.5), np.arange(5775, 7570.1, 0.5), np.arange(7520, 9800.1, 0.5)]
+    frames = [_frame(c, w, (), 'MOD') for c, w in zip('brz', waves)]
+    for i, where in ((0, 5780.), (1, 5780.), (0, 5790.), (1, 7540.), (2, 7540.), (2, 7550.)):
+        frames[i]._mask[7, np.searchsorted(waves[i], where)] = True
+    joined = RSS.from_channels(*frames)
+    assert np.argwhere(joined._mask).tolist() == [[7, np.searchsorted(joined._wave, w)] for w in (5780., 7540.)]
+
+
 def test_from_spectrographs_keeps_all_flags():
     wave = np.arange(3600, 3700.1, 0.5)
     frames = [_frame(f'b{i}', wave, f) for i, f in ((1, ['SATURATED']), (2, ['SHIFTNONE']), (3, []))]
