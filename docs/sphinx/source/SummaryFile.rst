@@ -119,6 +119,16 @@ Flux Calibration
    * - ``fluxcal_b`` / ``fluxcal_r`` / ``fluxcal_z``
      - ``FLUXCALB`` / ``FLUXCALR`` / ``FLUXCALZ``
      - Flux calibration method of each channel; empty for frames without these keywords
+   * - ``sci_nstar_b`` / ``sci_nstar_r`` / ``sci_nstar_z``
+     - ``SCINSTB`` / ``SCINSTR`` / ``SCINSTZ``
+     - Number of field stars that measure the ``SCI`` calibration, per channel
+   * - ``sci_err_b`` / ``sci_err_r`` / ``sci_err_z``
+     - ``SCIERRB`` / ``SCIERRR`` / ``SCIERRZ``
+     - Error of the ``SCI`` calibration expected from its stars, in percent, per channel
+   * - ``sci_flag_b`` / ``sci_flag_r`` / ``sci_flag_z``
+     - ``SCIFLGB`` / ``SCIFLGR`` / ``SCIFLGZ``
+     - ``ok`` or ``unreliable``: whether the ``SCI`` calibration can be trusted (see
+       :ref:`sci-fluxcal-quality`)
 
 Science Telescope (``sci``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

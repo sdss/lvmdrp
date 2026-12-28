@@ -11,9 +11,10 @@ What an exposure needs is taken from the same rules the run uses:
 * standard stars (MOD and STD methods): the ``STD{n}ID`` of every standard star marked
   acquired (``STD{n}ACQ``) in the raw header, less the stars that the LVM standard-star
   table marks as having no XP spectrum, which the run leaves out;
-* field stars (SCI method): the field-star list ``<expnum>_ids.ecsv`` and the XP spectrum
-  of every star on it. A list with no stars is a valid answer (a field with no Gaia star
-  bright enough), not a missing one.
+* field stars (SCI method): the list of the stars in the field, ``<expnum>_field_G16.5.ecsv``,
+  the list of those chosen, ``<expnum>_sci_stars.ecsv``, and the XP spectrum of every star
+  chosen. A list with no stars is a valid answer (a field with no star that can be used), not
+  a missing one.
 
 An XP spectrum counts as cached when both ``gaia_spec_<id>.csv`` and
 ``gaia_spec_<id>_sampling.csv`` are present.
@@ -170,7 +171,7 @@ def field_list_ids(list_path):
     Parameters
     ----------
     list_path : str or pathlib.Path
-        the ``<expnum>_ids.ecsv`` file
+        the ``<expnum>_sci_stars.ecsv`` file
 
     Returns
     -------
@@ -210,8 +211,8 @@ def check_exposure(expnum, header, files, cache_dir, no_xp):
     std_needed = [sid for sid in stds if sid not in no_xp]
     std_missing = [sid for sid in std_needed if not spectrum_cached(sid, files)]
 
-    list_name = f"{expnum}_ids.ecsv"
-    field_list = list_name in files
+    list_name = fluxcal.field_star_list_name(expnum)
+    field_list = list_name in files and fluxcal.field_stars_name(expnum) in files
     field_ids, field_missing, note = [], [], ""
     if field_list:
         try:
@@ -563,7 +564,8 @@ def missing_files(exposures):
     names = []
     if "field_list" in exposures:
         no_list = exposures[exposures["field_list"].eq(False) & exposures["note"].fillna("").eq("")]
-        names += [f"{int(e)}_ids.ecsv" for e in no_list["expnum"]]
+        names += [name(int(e)) for e in no_list["expnum"]
+                  for name in (fluxcal.field_stars_name, fluxcal.field_star_list_name)]
     for sid in missing_ids(exposures):
         names += [f"gaia_spec_{sid}.csv", f"gaia_spec_{sid}_sampling.csv"]
     return names

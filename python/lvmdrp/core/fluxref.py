@@ -44,12 +44,22 @@ MIN_GOOD_STANDARDS = 8
 MAX_MEAN_SENSITIVITY = 1e-12
 # the check of the flux calibration against the reference: bands clear of the strong telluric absorption
 # (lower, middle, upper edge, A), and the limit (100 ln, about per cent) on the shape within a channel and on
-# the colour between channels; the level is recorded but not checked (clouds change it, and the curve of the
+# the color between channels; the level is recorded but not checked (clouds change it, and the curve of the
 # exposure is then the right one)
 CHECK_BANDS = {'b': (4000, 4750, 5500), 'r': (6000, 6400, 6800), 'z': (8400, 8650, 8900)}
 CHECK_LIMIT = 10.0
 # the method used instead of one that fails the check: the first of these that passes
 CHECK_ORDER = ('MOD', 'SCI', 'STD')
+
+# SCI in a channel is unreliable with fewer field stars than this, or with a larger expected error (%).
+# Measured against MOD: the error is about 1.5 % up to this limit and 9 % or more above it
+SCI_MIN_STARS = 3
+SCI_MAX_ERROR = 7.5
+# the level of SCI against MOD at a night: the median over the exposures within this many nights, or, with
+# fewer than SCI_LEVEL_MIN of them, within twice as many, up to SCI_LEVEL_WIDEST
+SCI_LEVEL_HALF_WINDOW = 30
+SCI_LEVEL_WIDEST = 120
+SCI_LEVEL_MIN = 3
 
 
 class FluxReference:
@@ -61,15 +71,17 @@ class FluxReference:
         curves: {channel: array (nights, wavelengths)}; NaN where a channel has no curve for a night.
         breaks: the first nights of the segments after the first.
         header: the primary header of the table.
+        levels: {channel: the level of SCI against MOD at each night, 100 ln}, or None if not measured.
     """
 
-    def __init__(self, mjds, waves: dict, curves: dict, breaks=DEFAULT_BREAKS, header=None):
+    def __init__(self, mjds, waves: dict, curves: dict, breaks=DEFAULT_BREAKS, header=None, levels=None):
         self.mjds = np.asarray(mjds, dtype=int)
         self.waves = {c: np.asarray(w, dtype=float) for c, w in waves.items()}
         self.curves = {c: np.asarray(v, dtype=float) for c, v in curves.items()}
         self.breaks = tuple(sorted(int(b) for b in breaks))
         self.header = header if header is not None else fits.Header()
         self.segments = segment_of(self.mjds, self.breaks)
+        self.levels = {c: np.asarray(v, dtype=float) for c, v in (levels or {}).items()}
 
     @classmethod
     def from_file(cls, path: str) -> 'FluxReference':
@@ -78,8 +90,12 @@ class FluxReference:
             nights = Table(hdus['NIGHTS'].data)
             waves = {c: np.array(hdus[f'WAVE_{c.upper()}'].data) for c in CHANNELS if f'WAVE_{c.upper()}' in hdus}
             curves = {c: np.array(hdus[f'SENS_{c.upper()}'].data) for c in waves}
+            levels = None
+            if 'SCI_LEVEL' in hdus:
+                table = Table(hdus['SCI_LEVEL'].data)
+                levels = {c: np.array(table[f'LEVEL_{c.upper()}']) for c in CHANNELS}
         breaks = [int(b) for b in str(header.get('BREAKS', '')).split(',') if b.strip()]
-        return cls(nights['MJD'], waves, curves, breaks=breaks, header=header)
+        return cls(nights['MJD'], waves, curves, breaks=breaks, header=header, levels=levels)
 
     def night(self, channel: str, mjd: int) -> Optional[int]:
         """The night of the table whose curve `mjd` takes: the nearest of its segment with a curve."""
@@ -91,6 +107,15 @@ class FluxReference:
             return None
         i = np.flatnonzero(ok)
         return int(self.mjds[i[np.argmin(np.abs(self.mjds[i] - int(mjd)))]])
+
+    def sci_level(self, channel: str, mjd: int) -> Optional[float]:
+        """The level of SCI against MOD (100 ln) in a channel at a night: that of the nearest night of its
+        segment with one, or None."""
+        level = self.levels.get(str(channel).lower())
+        if level is None:
+            return None
+        i = np.flatnonzero((self.segments == segment_of(mjd, self.breaks)) & np.isfinite(level))
+        return float(level[i[np.argmin(np.abs(self.mjds[i] - int(mjd)))]]) if i.size else None
 
     def curve(self, channel: str, mjd: int, wave=None):
         """The reference curve of a channel for a night, on `wave` (default: the table's), or None."""
@@ -162,18 +187,18 @@ def _log_ratio(wave, ratio, lo, hi):
 
 
 def compare_with_reference(ratios: dict, limit: float = CHECK_LIMIT) -> dict:
-    """Each method's curve against the reference, per channel: level, shape and colour.
+    """Each method's curve against the reference, per channel: level, shape and color.
 
     Args:
         ratios: ``{channel: {method: (wave, ratio)}}``, ``ratio`` the method's curve over the reference
             (both with, or both without, the telluric absorption).
-        limit: the largest shape and colour that pass.
+        limit: the largest shape and color that pass.
 
     Returns:
-        ``{channel: {method: dict(level, shape, colour, reason)}}``: ``level`` 100 ln of the median ratio in
+        ``{channel: {method: dict(level, shape, color, reason)}}``: ``level`` 100 ln of the median ratio in
         the band (:data:`CHECK_BANDS`), ``shape`` the level of the upper half of the band minus that of the
-        lower half, ``colour`` the level minus the median level of the method's channels; ``reason`` is
-        '' if the curve passes (or is missing), else 'shape', 'colour', 'shape, colour' or
+        lower half, ``color`` the level minus the median level of the method's channels; ``reason`` is
+        '' if the curve passes (or is missing), else 'shape', 'color', 'shape, color' or
         'not positive' (the median of the ratio is not above 0).
     """
     out, negative = {}, {}
@@ -193,8 +218,8 @@ def compare_with_reference(ratios: dict, limit: float = CHECK_LIMIT) -> dict:
             if method not in out[c]:
                 continue
             row = out[c][method]
-            row['colour'] = row['level'] - median
-            reasons = [name for name in ('shape', 'colour') if np.isfinite(row[name]) and abs(row[name]) > limit]
+            row['color'] = row['level'] - median
+            reasons = [name for name in ('shape', 'color') if np.isfinite(row[name]) and abs(row[name]) > limit]
             if negative[c, method]:
                 reasons = ['not positive']
             row['reason'] = ', '.join(reasons)
@@ -210,6 +235,13 @@ def replacement(method: str, failed) -> str:
         if m not in failed:
             return m
     return 'NONE'
+
+
+def sci_reliable(header, channel: str) -> bool:
+    """Whether the field stars measure the calibration of a channel reliably: enough stars (``SCINST<C>``)
+    and a small enough expected error (``SCIERR<C>``)."""
+    cam = channel.upper()
+    return header.get(f'SCINST{cam}', 0) >= SCI_MIN_STARS and 0 < header.get(f'SCIERR{cam}', -999.9) <= SCI_MAX_ERROR
 
 
 # --- building a table
@@ -353,6 +385,18 @@ def read_drpall(path: str) -> Table:
         return Table.read(path)
 
 
+def drpall_fframes(drpver: str, first_mjd: int = 0, last_mjd: int = 99999, drpall_file: Optional[str] = None) -> list:
+    """The FFrames on disk of a DRP version, from a drpall file (by default its own)."""
+    from lvmdrp.utils.metadata import drpall_path
+    if drpall_file is None:
+        drpall_file = drpall_path(drpver)
+        if not os.path.isfile(drpall_file):
+            drpall_file = os.path.splitext(drpall_file)[0] + '.h5'
+    paths = fframe_paths(read_drpall(drpall_file), drpver, first_mjd, last_mjd)
+    log.info(f'drpall {drpall_file}: {len(paths)} FFrames to read')
+    return paths
+
+
 def build(drpver: str, first_mjd: int = 0, last_mjd: int = 99999, drpall_file: Optional[str] = None,
           paths: Optional[list] = None, breaks=DEFAULT_BREAKS, half_window: int = DEFAULT_HALF_WINDOW,
           output_name: Optional[str] = None, calib_dir: Optional[str] = None, n_jobs: int = 1,
@@ -375,13 +419,7 @@ def build(drpver: str, first_mjd: int = 0, last_mjd: int = 99999, drpall_file: O
         the path of the table. An existing table of that name is moved to ``<name>.old.fits``.
     """
     if paths is None:
-        from lvmdrp.utils.metadata import drpall_path
-        if drpall_file is None:
-            drpall_file = drpall_path(drpver)
-            if not os.path.isfile(drpall_file):
-                drpall_file = os.path.splitext(drpall_file)[0] + '.h5'
-        paths = fframe_paths(read_drpall(drpall_file), drpver, first_mjd, last_mjd)
-        log.info(f'drpall {drpall_file}: {len(paths)} FFrames to read')
+        paths = drpall_fframes(drpver, first_mjd, last_mjd, drpall_file)
     if n_jobs > 1:
         with Pool(n_jobs) as pool:
             rows = pool.map(read_mod_curve, paths, chunksize=16)
@@ -412,4 +450,118 @@ def build(drpver: str, first_mjd: int = 0, last_mjd: int = 99999, drpall_file: O
     hdus.writeto(out)
     log.info(f'reference table {out}: {hdus[0].header["NNIGHTS"]} nights, channels '
              f'{", ".join(c for c in CHANNELS if c in waves)}')
+    return out
+
+
+# --- the level of SCI against MOD
+
+def read_sci_level(path: str) -> Optional[tuple]:
+    """The level of SCI against MOD of one FFrame: (channel, night, 100 ln), or None if it has none.
+
+    SCI is the factor of the reference its field stars give in the channel (``SCIK<C>``, before any level is
+    taken out), MOD its level against the same reference (``FRMODL<C>``). Only frames calibrated with MOD in
+    which SCI is measured reliably count.
+    """
+    try:
+        header = fits.getheader(path)
+        channel = str(header.get('CCD', '')).strip()[:1].lower()
+        cam = channel.upper()
+        factor, mod = header.get(f'SCIK{cam}', -999.9), header.get(f'FRMODL{cam}', -999.9)
+        if channel not in CHANNELS or header.get('FLUXCAL') != 'MOD' or not sci_reliable(header, cam):
+            return None
+        if factor <= 0 or mod <= -999:
+            return None
+        return channel, night_of(header), 100 * np.log(factor) - mod
+    except (OSError, KeyError, ValueError, TypeError) as e:
+        log.warning(f'cannot read {path}: {e}')
+        return None
+
+
+def sci_levels(mjds, measured: list, breaks=DEFAULT_BREAKS, half_window: int = SCI_LEVEL_HALF_WINDOW) -> tuple:
+    """The level of SCI against MOD at each night.
+
+    Args:
+        mjds: the nights wanted.
+        measured: :func:`read_sci_level` results of the frames.
+        breaks: the first nights of new segments; frames of another segment don't count.
+        half_window: nights on each side in the median along time.
+
+    Returns:
+        ({channel: level at each night, NaN where there are too few exposures}, {channel: number of exposures})
+    """
+    mjds = np.asarray(mjds, dtype=int)
+    levels, numbers = {}, {}
+    for c in CHANNELS:
+        nights = np.array([m for ch, m, _ in measured if ch == c], dtype=int)
+        values = np.array([v for ch, _, v in measured if ch == c], dtype=float)
+        level, number = np.full(mjds.size, np.nan), np.zeros(mjds.size, dtype=np.int32)
+        for k, m in enumerate(mjds):
+            window = half_window
+            while window <= max(SCI_LEVEL_WIDEST, half_window):
+                near = (np.abs(nights - m) <= window) & (segment_of(nights, breaks) == segment_of(m, breaks))
+                if near.sum() >= SCI_LEVEL_MIN:
+                    level[k], number[k] = np.median(values[near]), near.sum()
+                    break
+                window *= 2
+        levels[c], numbers[c] = level, number
+    return levels, numbers
+
+
+def add_sci_level(table: str, drpver: str, first_mjd: int = 0, last_mjd: int = 99999, drpall_file: Optional[str] = None,
+                  paths: Optional[list] = None, half_window: int = SCI_LEVEL_HALF_WINDOW,
+                  output_name: Optional[str] = None, calib_dir: Optional[str] = None, n_jobs: int = 1) -> str:
+    """Measure the level of SCI against MOD in the FFrames of a DRP version and add it to a reference table.
+
+    The FFrames must have been reduced with a reference table (any; only the ratio of SCI to MOD counts).
+
+    Args:
+        table: the name of the reference table, in ``fluxcal/`` of the calibration directory.
+        drpver: the DRP version whose FFrames are read.
+        first_mjd, last_mjd: the nights to use, both included.
+        drpall_file: the drpall file that lists the exposures; by default that of `drpver`.
+        paths: the FFrames to read, instead of those of the drpall.
+        half_window: nights on each side in the median along time.
+        output_name: the file name of the new table; by default the same name.
+        calib_dir: the calibration directory; by default the one in use.
+        n_jobs: processes reading the FFrames.
+
+    Returns:
+        the path of the new table. An existing table of that name is moved to ``<name>.old.fits``.
+    """
+    if paths is None:
+        paths = drpall_fframes(drpver, first_mjd, last_mjd, drpall_file)
+    if n_jobs > 1:
+        with Pool(n_jobs) as pool:
+            rows = pool.map(read_sci_level, paths, chunksize=16)
+    else:
+        rows = [read_sci_level(p) for p in paths]
+    measured = [r for r in rows if r is not None and first_mjd <= r[1] <= last_mjd]
+    log.info(f'{len(measured)} of {len(paths)} FFrames have both MOD and a reliable SCI')
+    if not measured:
+        raise ValueError(f'no FFrame of {drpver} has both MOD and a reliable SCI measured against a reference')
+    source = table_path(table, calib_dir=calib_dir)
+    reference = FluxReference.from_file(source)
+    levels, numbers = sci_levels(reference.mjds, measured, breaks=reference.breaks, half_window=half_window)
+    if not any(np.isfinite(v).any() for v in levels.values()):
+        raise ValueError(f'fewer than {SCI_LEVEL_MIN} exposures of {drpver} near any night of {source}: no level measured')
+    hdu = Table({'MJD': reference.mjds.astype(np.int32)})
+    for c in CHANNELS:
+        hdu[f'LEVEL_{c.upper()}'] = levels[c].astype(np.float32)
+        hdu[f'NEXP_{c.upper()}'] = numbers[c]
+    hdu = fits.BinTableHDU(hdu, name='SCI_LEVEL')
+    hdu.header['DRPVER'] = (drpver, 'DRP version of the FFrames')
+    hdu.header['HALFWIN'] = (int(half_window), 'nights on each side in the median along time')
+    hdu.header['NFRAMES'] = (len(measured), 'FFrames used')
+    hdu.header['BUILT'] = (datetime.date.today().isoformat(), 'date the level was measured')
+    out = table_path(output_name or table, calib_dir=calib_dir)
+    with fits.open(source, memmap=False) as hdus:
+        new = fits.HDUList([h.copy() for h in hdus if h.name != 'SCI_LEVEL'] + [hdu])
+    if os.path.isfile(out):
+        os.replace(out, os.path.splitext(out)[0] + '.old.fits')
+    new.writeto(out)
+    for c in CHANNELS:
+        if np.isfinite(levels[c]).any():
+            log.info(f'  {c}: SCI against MOD {np.nanmin(levels[c]):+.1f} to {np.nanmax(levels[c]):+.1f} %, '
+                     f'{int(np.isfinite(levels[c]).sum())} of {reference.mjds.size} nights')
+    log.info(f'reference table with the level of SCI: {out}')
     return out

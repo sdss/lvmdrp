@@ -9,7 +9,7 @@ import pytest
 from astropy.table import Table
 
 from lvmdrp.core.fluxcal import GaiaXPSpectra
-from lvmdrp.functions.fluxCalMethod import local_background, select_field_stars
+from lvmdrp.functions.fluxCalMethod import choose_field_stars, local_background, select_field_stars
 
 ARCSEC = 1 / 3600
 PITCH = 37.1
@@ -21,7 +21,7 @@ def offset(ra, dec, east, north):
 
 
 def hex_fibers(ra0, dec0, rings=2):
-    """Fiber centres on a hexagonal grid of PITCH arcsec around (ra0, dec0), centre first."""
+    """Fiber centers on a hexagonal grid of PITCH arcsec around (ra0, dec0), center first."""
     pos = []
     for q in range(-rings, rings + 1):
         for r in range(-rings, rings + 1):
@@ -100,7 +100,7 @@ def live_fibers():
 
 
 def test_local_background_is_the_median_of_the_ring():
-    """The star's own fiber (100) is left out; the background is the median of its six neighbours."""
+    """The star's own fiber (100) is left out; the background is the median of its six neighbors."""
     values = np.full(len(FRA), 50.0)
     values[0] = 100.0
     ring = np.where((FDIST > 1) & (FDIST < 1.2 * PITCH))[0]
@@ -124,7 +124,7 @@ def test_fibers_with_a_bright_star_are_left_out():
 
 
 def test_next_ring_when_too_few_fibers_are_left():
-    """With only two neighbours live, the second ring is added."""
+    """With only two neighbors live, the second ring is added."""
     ring = np.where((FDIST > 1) & (FDIST < 1.2 * PITCH))[0]
     keep = np.ones(len(FRA), dtype=bool)
     keep[ring[2:]] = False
@@ -161,3 +161,27 @@ def test_fetch_field_stars_reads_the_cache(tmp_path):
     assert list(s.columns) == ['source_id', 'ra', 'dec', 'phot_g_mean_mag', 'bp_rp', 'has_xp_continuous']
     assert s.has_xp_continuous.dtype == bool
     assert list(s.has_xp_continuous) == [True, False]
+
+
+def test_choose_field_stars_uses_live_fibers_and_keeps_the_list(tmp_path):
+    """Fibers that are dead or not in the science IFU have no star; the list chosen is written for drp gaia-cache."""
+    s = stars([(FRA[k], FDEC[k], g, True) for k, g in ((0, 12.0), (1, 11.0), (2, 13.0), (3, 13.5))])
+    Table.from_pandas(s).write(tmp_path / '7_field_G16.5.ecsv', format='ascii.ecsv')
+    slitmap = live_fibers()
+    slitmap['fiberid'] += 100
+    slitmap['targettype'] = ['science'] * len(FRA)
+    slitmap['fibstatus'] = 0
+    slitmap['fibstatus'][1] = 1
+    slitmap['targettype'][2] = 'SKY'
+    field, chosen = choose_field_stars(7, RA0, DEC0, slitmap, cache_dir=str(tmp_path))
+    assert len(field) == 4
+    assert list(chosen.source_id) == [1, 4] and list(chosen.fiberid) == [101, 104]
+    assert list(Table.read(tmp_path / '7_sci_stars.ecsv', format='ascii.ecsv')['source_id']) == [1, 4]
+
+
+def test_choose_field_stars_none(tmp_path):
+    Table.from_pandas(stars([(RA0, DEC0, 15.5, True)])).write(tmp_path / '7_field_G16.5.ecsv', format='ascii.ecsv')
+    slitmap = live_fibers()
+    slitmap['targettype'], slitmap['fibstatus'] = ['science'] * len(FRA), 0
+    assert len(choose_field_stars(7, RA0, DEC0, slitmap, cache_dir=str(tmp_path))[1]) == 0
+    assert len(Table.read(tmp_path / '7_sci_stars.ecsv', format='ascii.ecsv')) == 0

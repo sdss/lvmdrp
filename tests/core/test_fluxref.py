@@ -105,9 +105,9 @@ def test_compare_with_reference():
                   'SCI': (wave[c], np.full(500, 1.3 if c == 'b' else 1.0))} for c in 'brz'}
     out = fluxref.compare_with_reference(ratios)
     assert out['r']['MOD']['level'] == pytest.approx(100 * np.log(1.2))
-    assert all(out[c]['MOD']['reason'] == '' and abs(out[c]['MOD']['colour']) < 1e-9 for c in 'brz')
+    assert all(out[c]['MOD']['reason'] == '' and abs(out[c]['MOD']['color']) < 1e-9 for c in 'brz')
     assert out['z']['STD']['shape'] == pytest.approx(100 * np.log(1.3)) and 'shape' in out['z']['STD']['reason']
-    assert out['b']['SCI']['reason'] == 'colour' and out['r']['SCI']['reason'] == ''
+    assert out['b']['SCI']['reason'] == 'color' and out['r']['SCI']['reason'] == ''
     # a method without a curve has no level and no reason
     out = fluxref.compare_with_reference({'b': {'STD': (wave['b'], np.full(500, np.nan))}})
     assert np.isnan(out['b']['STD']['level']) and out['b']['STD']['reason'] == ''
@@ -152,3 +152,40 @@ def test_build_one_exposure_time(tmp_path):
     out = fluxref.build('test', paths=paths, calib_dir=str(tmp_path), output_name='900.fits', exptime=900)
     assert fluxref.FluxReference.from_file(out).curve('b', 60500)[0] == pytest.approx(5e-14)
     assert fits.getheader(out)['EXPTIME'] == 900.0
+
+
+def _level_frame(path, channel, smjd, sci, mod, **cards):
+    cam = channel.upper()
+    header = fits.Header({'CCD': channel, 'SMJD': smjd, 'FLUXCAL': 'MOD', f'SCINST{cam}': 10, f'SCIERR{cam}': 2.0,
+                          f'SCIK{cam}': float(np.exp(sci / 100)), f'FRMODL{cam}': mod})
+    header.update(cards)
+    fits.PrimaryHDU(header=header).writeto(path)
+    return str(path)
+
+
+def test_sci_level(tmp_path):
+    curves = [_fframe(tmp_path / f'{m}{c}.fits', c, m, 5e-14) for m in (60900, 60984, 60990, 61200) for c in 'brz']
+    fluxref.build('test', paths=curves, calib_dir=str(tmp_path), output_name='ref.fits', breaks=(60985,))
+    assert fluxref.FluxReference.from_file(tmp_path / 'fluxcal' / 'ref.fits').sci_level('b', 60900) is None
+    # SCI 5 % above MOD before the break and 3 % below after it; MOD itself 12 % from the reference
+    paths = [_level_frame(tmp_path / f's{k}{c}.fits', c, m, 12 + v, 12.0) for c in 'br'
+             for k, (m, v) in enumerate([(60970, 4), (60975, 5), (60980, 6), (60990, -3), (60995, -3), (61000, -3)])]
+    # not used: calibrated with SCI, or too few stars, or too large an error
+    paths += [_level_frame(tmp_path / 'n1.fits', 'b', 60975, 90, 0.0, FLUXCAL='SCI'),
+              _level_frame(tmp_path / 'n2.fits', 'b', 60975, 90, 0.0, SCINSTB=2),
+              _level_frame(tmp_path / 'n3.fits', 'b', 60975, 90, 0.0, SCIERRB=9.0)]
+    out = fluxref.add_sci_level('ref.fits', 'test', paths=paths, calib_dir=str(tmp_path))
+    ref = fluxref.FluxReference.from_file(out)
+    assert ref.sci_level('b', 60984) == pytest.approx(5.0, abs=1e-3)
+    assert ref.sci_level('r', 60985) == pytest.approx(-3.0, abs=1e-3)
+    # 60900 is 70 nights from the first exposure: from the wider window; 61200 has none, the nearest night's
+    assert ref.sci_level('b', 60900) == pytest.approx(5.0, abs=1e-3)
+    assert ref.sci_level('b', 61200) == pytest.approx(-3.0, abs=1e-3)
+    # z was not measured; the curves are those of the first table, which is kept
+    assert ref.sci_level('z', 60984) is None and ref.curve('b', 60984)[0] == pytest.approx(5e-14)
+    assert (tmp_path / 'fluxcal' / 'ref.old.fits').exists()
+    assert Table.read(out, hdu='SCI_LEVEL')['NEXP_B'].tolist()[1] == 3
+    with pytest.raises(ValueError):
+        fluxref.add_sci_level('ref.fits', 'test', paths=paths[-3:], calib_dir=str(tmp_path))
+    with pytest.raises(ValueError, match='fewer than 3'):
+        fluxref.add_sci_level('ref.fits', 'test', paths=paths[:2], calib_dir=str(tmp_path))

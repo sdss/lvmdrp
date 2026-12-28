@@ -347,7 +347,7 @@ def fluxcal_reference(drpver, first_mjd, last_mjd, drpall_file, breaks, half_win
                       exptime, n_jobs):
     """Build the reference sensitivity curves of the flux calibration: for each channel and night, the
     MOD sensitivity of the FFrames of a DRP version (the median of the night, then a running median
-    over neighbouring nights that restarts at each break), written into the calibration directory as
+    over neighboring nights that restarts at each break), written into the calibration directory as
     fluxcal/<name>. Name the table as fluxcal_reference in lvmdrp.yaml for the reductions to use it.
     An existing table of the same name is moved to <name>.old.fits.
     """
@@ -358,6 +358,31 @@ def fluxcal_reference(drpver, first_mjd, last_mjd, drpall_file, breaks, half_win
     fluxref.build(drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
                   breaks=fluxref.DEFAULT_BREAKS if breaks is None else breaks, half_window=half_window,
                   output_name=output_name, calib_dir=calib_dir, n_jobs=n_jobs, exptime=exptime)
+
+
+@fluxcal_cli.command('sci-level', short_help='Measure the level of SCI against MOD and add it to a reference table')
+@click.option('--table', type=str, required=True, help='name of the reference table in fluxcal/ of the calibration directory')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose FFrames are read; reduced with a reference table')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=99999, show_default=True, help='last night (SJD)')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file listing the exposures; default: that of --drpver')
+@click.option('--half-window', type=int, default=30, show_default=True,
+              help='nights on each side in the running median along time')
+@click.option('--output-name', type=str, default=None, help='file name of the new table; default: that of --table')
+@click.option('--calib-dir', type=str, default=None, help='calibration directory with the table; default: the one in use')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True, help='processes reading the FFrames')
+def fluxcal_sci_level(table, drpver, first_mjd, last_mjd, drpall_file, half_window, output_name, calib_dir, n_jobs):
+    """Measure the level of the SCI flux calibration against MOD, by channel and night, in the exposures of a
+    DRP version that have both, and add it to a reference table. The reductions that use the table take it
+    out of SCI. An existing table of the same name is moved to <name>.old.fits.
+    """
+    from lvmdrp.core import fluxref
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    fluxref.add_sci_level(table, drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+                          half_window=half_window, output_name=output_name, calib_dir=calib_dir, n_jobs=n_jobs)
 
 
 cli.add_command(fluxcal_cli)

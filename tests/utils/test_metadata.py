@@ -69,6 +69,9 @@ def test_collect_header_data(make_framefits):
                'sci_rms_senb': 2.0e-14, 'sci_rms_senr': 2.0e-14, 'sci_rms_senz': 2.0e-14,
                'mod_rms_senb': 2.0e-14, 'mod_rms_senr': 2.0e-14, 'mod_rms_senz': 2.0e-14,
                'fluxcal': "MOD", 'fluxcal_b': None, 'fluxcal_r': None, 'fluxcal_z': None,
+               'sci_nstar_b': None, 'sci_nstar_r': None, 'sci_nstar_z': None,
+               'sci_err_b': None, 'sci_err_r': None, 'sci_err_z': None,
+               'sci_flag_b': None, 'sci_flag_r': None, 'sci_flag_z': None,
                'ffcorr_reason': None}
 
     assert {k: hdr_data[k] for k in expdata} == expdata

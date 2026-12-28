@@ -24,7 +24,7 @@ from lvmdrp.core.constants import (CAMERAS, SPEC_CHANNELS, get_masters_dir, set_
                                     get_lvmdrp_version, get_gaia_cache_dir)
 from lvmdrp.core.rss import RSS, lvmCFrame
 from lvmdrp.functions.astrometryMethod import add_astrometry
-from lvmdrp.core.astrometry import load_guider_header, telescope_center
+from lvmdrp.core.astrometry import fiber_positions, load_guider_header, telescope_center
 from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame,
                                           create_pixelmask, detrend_frame,
                                           subtract_straylight,
@@ -37,7 +37,7 @@ from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames, record_no_correction
 from lvmdrp.core import fluxcal, fluxref
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection, \
-    sci_common_factor, reference_check
+    sci_common_factor, reference_check, choose_field_stars
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
                                    update_summary_file, convert_h5_to_fits, drpall_path)
@@ -1406,8 +1406,8 @@ def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal
             fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
             fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir(), reference=reference)
 
-    # with a reference, one SCI factor for the three channels, and each method checked against it
-    sci_common_factor(hsci_all_bands)
+    # with a reference, one SCI factor for the three channels, on the scale of MOD, and each method checked against it
+    sci_common_factor(hsci_all_bands, reference)
     reference_check(hsci_all_bands, reference)
 
     for channel, hsci_path in zip("brz", hsci_all_bands):
@@ -2270,6 +2270,8 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
     """
     log.info("start of Gaia XP spectra caching for science field flux calibration")
     gaia_cache_dir = get_gaia_cache_dir()
+    slitmap = read_fibermap(as_table=True)
+    science = slitmap[slitmap["targettype"] == "science"]
     # parse MJDs
     mjds = parse_mjds(mjds)
     if isinstance(mjds, int):
@@ -2301,7 +2303,7 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
                 # IFU centre (fibre 975) as the run computes it: Sci guider coadd, else commanded
                 agcsci_path = path.full('lvm_agcam_coadd', mjd=exposure["mjd"], specframe=expnum, tel='sci')
                 guider_header = load_guider_header(agcsci_path)
-                ra, dec, _, source = telescope_center("Sci", guider_header, header)
+                ra, dec, pa, source = telescope_center("Sci", guider_header, header)
                 if ra == 0.0 and dec == 0.0:
                     log.error(f"no Sci position for {expnum = } (no solved guider coadd, no POSCIRA/POSCIDE), skipping")
                     failed_expnums.append(expnum)
@@ -2311,7 +2313,11 @@ def cache_sci_xp_spectra(mjds: Union[int, str, list], min_acquired=999, ignore_c
             # cache corresponding gaia spectra
             if not dry_run:
                 try:
-                    fluxcal.get_xp_spectra_from_tile(expnum, ra, dec, lim_mag=13.5, n_spectra=15, cache_only=True, cache_dir=gaia_cache_dir, ignore_cache=ignore_cache)
+                    # the stars are chosen as the reduction does, from the positions of the fibers on the sky
+                    science["ra"], science["dec"] = fiber_positions(science["xpmm"], science["ypmm"], ra, dec, pa)
+                    _, chosen = choose_field_stars(expnum, ra, dec, science, cache_dir=gaia_cache_dir, ignore_cache=ignore_cache)
+                    fluxcal.get_xp_spectra_from_ids([int(s) for s in chosen["source_id"]], cache_only=True,
+                                                    cache_dir=gaia_cache_dir, ignore_cache=ignore_cache)
                 except Exception as e:
                     log.error(f"failed caching of Gaia spectra for {expnum = }: {e}")
                     failed_expnums.append(expnum)
