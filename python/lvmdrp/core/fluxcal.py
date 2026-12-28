@@ -645,6 +645,56 @@ class GaiaXPSpectra(object):
 
         return gaia_table
 
+    def fetch_field_stars(self, label, ra, dec, lim_mag, ignore_cache=False):
+        """Fetch every Gaia star in the science IFU brighter than a limit, and cache the list.
+
+        Unlike `fetch_sources`, no star is left out for want of an XP spectrum and the list is not
+        cut to the brightest few: it is meant for matching stars to fibres before choosing them,
+        and for finding other stars in a star's fibre. Only positions, magnitudes and the XP flag
+        are asked. The stars are asked of ESA, then of ESA as an asynchronous job, then of AIP.
+
+        Parameters
+        ----------
+        label : str
+            Cache label used to write the star list.
+        ra : float
+            Tile center right ascension in degrees.
+        dec : float
+            Tile center declination in degrees.
+        lim_mag : float
+            Faintest Gaia G magnitude asked.
+        ignore_cache : bool, optional
+            If True, ignore a cached list and ask Gaia again.
+
+        Returns
+        -------
+        pandas.DataFrame
+            source_id, ra, dec, phot_g_mean_mag, bp_rp and has_xp_continuous (bool) of the stars.
+        """
+        IFU_INNER_RADIUS = np.sqrt(3.0)/2 * (30.2/2) / 60.0
+        FIELD_QUERY = f"""
+            SELECT source_id, ra, dec, phot_g_mean_mag, bp_rp, has_xp_continuous
+            FROM gaiadr3.gaia_source_lite WHERE
+            DISTANCE({ra}, {dec}, ra, dec) < {IFU_INNER_RADIUS} AND phot_g_mean_mag < {lim_mag}"""
+
+        cache_path = self.cache_dir / f"{label}_field_G{lim_mag:.1f}.ecsv"
+        if not ignore_cache and cache_path.exists():
+            stars = Table.read(cache_path, format="ascii.ecsv")
+        else:
+            # imported here: importing astroquery.gaia prints the archive's status messages
+            from astroquery.gaia import Gaia
+            stars = query_gaia_routes(f"the field star list of {label}", [
+                ("ESA", lambda: Gaia.launch_job(FIELD_QUERY).get_results()),
+                ("ESA async", lambda: Gaia.launch_job_async(FIELD_QUERY).get_results()),
+                ("AIP", lambda: _one_dimensional(aip_job(FIELD_QUERY)))])
+            stars.write(cache_path, format="ascii.ecsv", serialize_method="data_mask", overwrite=True)
+
+        stars.rename_columns(stars.colnames, [c.lower() for c in stars.colnames])
+        stars = stars.to_pandas()
+        # the flag comes back as a boolean or as the text 'True'/'False', depending on the service
+        stars["has_xp_continuous"] = stars["has_xp_continuous"].astype(str).str.lower() == "true"
+        return stars
+
     def fetch_xp_spectra(self, source_ids, ignore_cache=False):
         """Fetch and cache XP spectra for requested Gaia source IDs.
 
