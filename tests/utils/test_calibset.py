@@ -113,6 +113,32 @@ def test_link_calibration_tree_links_linked_directories(source_set, tmp_path):
     assert os.path.islink(out / 'sky_models') and (out / 'sky_models' / 'model.fits').read_text() == 'm'
 
 
+def test_records_of_the_source_set_are_not_changed(source_set, tmp_path):
+    """ a set made from a set with README.txt and MANIFEST.csv gets its own, also if it had links to them """
+    middle, out = tmp_path / 'calib_middle', tmp_path / 'calib_out'
+    calibset.build_calibration_set(str(middle), source_dir=str(source_set))
+    (middle / 'pixelmasks' / 'README.txt').write_text('about the masks')
+    calibset.write_manifest(str(middle))
+    before = {n: (middle / n).read_text() for n in ('README.txt', 'MANIFEST.csv')}
+    _stage1_flats('cstest15', 60465)
+    calibset.build_calibration_set(str(out), source_dir=str(middle), flats_from='cstest15')
+    assert not any(os.path.islink(out / n) for n in before)
+    assert (out / 'README.txt').read_text().count('source:') == 1
+    assert os.path.islink(out / 'pixelmasks' / 'README.txt')
+    # a set of an earlier version, with links to the records of its source
+    for write in (lambda: calibset.build_calibration_set(str(out), source_dir=str(middle), accept_changes=True),
+                  lambda: calibset.tag_epoch_masters(str(out), 'cstest15', 60465, ('fiberflat_twilight',), accept_changes=True)):
+        for n in before:
+            (out / n).unlink()
+            os.symlink(middle / n, out / n)
+        write()
+        assert not any(os.path.islink(out / n) for n in before)
+        assert {n: (middle / n).read_text() for n in before} == before
+    assert 'create-tag' in (out / 'README.txt').read_text()
+    assert calibset.check_calibration_set(str(out)) == {'changed': [], 'missing': [], 'added': []}
+    assert calibset.check_calibration_set(str(middle)) == {'changed': [], 'missing': [], 'added': []}
+
+
 def test_manifest_records_the_set(source_set, tmp_path):
     out = tmp_path / 'calib_m'
     _stage1_flats('cstest6', 60465)

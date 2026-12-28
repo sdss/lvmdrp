@@ -81,6 +81,24 @@ def manifest_entries(set_dir: str, checksum: bool = False) -> Dict[str, Dict[str
     return entries
 
 
+def unlink_records(set_dir: str) -> None:
+    """Replaces links at README.txt and MANIFEST.csv of a calibration set by copies of the files.
+
+    Sets made by earlier versions may have links there to the records of their source set,
+    which would be overwritten when the records of this set are written.
+
+    Args:
+        set_dir: the calibration set.
+    """
+    for name in (README, MANIFEST):
+        path = os.path.join(set_dir, name)
+        if os.path.islink(path):
+            target = os.path.realpath(path)
+            os.remove(path)
+            if os.path.isfile(target):
+                shutil.copy2(target, path)
+
+
 def write_manifest(set_dir: str, checksum: bool = False) -> int:
     """Writes MANIFEST.csv of a calibration set (see :func:`manifest_entries`); returns the number of rows."""
     entries = manifest_entries(set_dir, checksum=checksum)
@@ -378,6 +396,7 @@ def build_calibration_set(out_dir: str, source_dir: Optional[str] = None, master
     log.info(f'{result["links"]} links made, {len(result["copied"])} masters copied into {out_dir}')
 
     stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    unlink_records(out_dir)
     new = not os.path.exists(os.path.join(out_dir, README))
     with open(os.path.join(out_dir, README), 'a') as f:
         if new:
@@ -518,6 +537,7 @@ def record_tagging(set_dir: str, command: str, lines: Sequence[str], copied: Seq
         check: the comparison with the manifest made before copying (:func:`check_before_tagging`).
     """
     from lvmdrp.core.constants import get_lvmcore_version, get_lvmdrp_version
+    unlink_records(set_dir)
     readme = os.path.join(set_dir, README)
     if os.path.isfile(readme):
         stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
