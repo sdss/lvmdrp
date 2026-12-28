@@ -10,8 +10,9 @@ lvmskyml's own sky subtraction on an lvmCFrame and reads back what
 The trained models, lvmskyml's data tables and the atmospheric context of the training
 exposures are in a sky-data directory, by default ``<calibration
 directory>/sky_models/<version>/``.  What lvmskyml downloads or computes for new
-exposures goes to its caches: the Gaia cache of lvmdrp (``LVM_GAIA_CACHE_DIR``) and
-``LVMSKY_CACHE_DIR``, by default ``skyml_cache`` beside the default Gaia cache.
+exposures goes to two caches: the Gaia cache of lvmdrp (``LVM_GAIA_CACHE_DIR``) and
+``skyml_cache`` (:func:`lvmdrp.core.constants.get_skyml_cache_dir`), whose place is given to
+lvmskyml as ``LVMSKY_CACHE_DIR``: its own default is inside ``sandbox/calib``.
 
 lvmskyml runs as its own command (``python -m lvmskyml single``) in a child process: its
 fiber-fit workers need one native (BLAS/OpenMP) thread each, which can only be set
@@ -31,7 +32,7 @@ from astropy.io import fits
 
 from lvmdrp import log
 from lvmdrp.core import extinction, skygaia
-from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.core.constants import get_masters_dir, get_skyml_cache_dir
 from lvmdrp.core.fluxcal import GaiaUnavailable
 
 
@@ -157,6 +158,7 @@ def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
         command += ["--gaia-dir", str(gaia_dir)]
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(skygaia.LVMSKYML_DIR / "src"), env.get("PYTHONPATH")) if p)
+    env["LVMSKY_CACHE_DIR"] = get_skyml_cache_dir()
     env.setdefault("MPLBACKEND", "Agg")
     env["NO_COLOR"] = "1"  # plain text in lvmskyml's messages and tracebacks
     log.info(f"running lvmskyml {lvmskyml_source().get('commit', '')[:8] or '(unknown commit)'} "

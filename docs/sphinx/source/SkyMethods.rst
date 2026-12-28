@@ -137,18 +137,23 @@ the steps that make a new model, described in its ``README.md``.
   until one answers; see :ref:`gaia-data-sky`.
 - For an exposure that is not among the training exposures: solar activity (GFZ
   Potsdam), maps of the ionosphere and GNSS data. They are kept in
-  ``LVMSKY_CACHE_DIR``, by default ``skyml_cache`` beside the default Gaia cache.
-  ``python -m lvmskyml prepare-context`` obtains them for many exposures beforehand
-  (with ``PYTHONPATH`` set as below).
+  ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``, or ``$LVMSKY_CACHE_DIR`` if it is
+  set. ``python -m lvmskyml prepare-context`` obtains them for many exposures beforehand
+  (with the two variables set as below).
 
-**A wind model,** for the same exposures. It is compiled once for each cache
-(``LVMSKY_CACHE_DIR``), and needs ``gfortran``; ``meson`` and ``ninja``, which it also
+**A wind model,** for the same exposures. It is compiled once for each
+``skyml_cache``, and needs ``gfortran``; ``meson`` and ``ninja``, which it also
 needs, are installed with lvmdrp. The command downloads the source code from GitHub:
 
 .. code-block:: console
 
    export PYTHONPATH=$(python -c "from lvmdrp.core.skygaia import LVMSKYML_DIR; print(LVMSKYML_DIR / 'src')")
+   export LVMSKY_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_skyml_cache_dir; print(get_skyml_cache_dir())")
    python -m lvmskyml.context.thermosphere build-hwm
+
+``drp run`` tells lvmskyml itself where the cache is. For lvmskyml's own commands
+``LVMSKY_CACHE_DIR`` has to be set, as here: their default is another directory, where the
+DRP does not look.
 
 **Time and memory.** With 8 processes, ``skyml-block`` takes about one minute per
 exposure, and about 6 GB of memory.
