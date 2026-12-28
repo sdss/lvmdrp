@@ -82,7 +82,7 @@ def test_apply_fluxcal_flags(tmp_path, monkeypatch, requested, std, sci, flags):
 
 
 def _frame(ccd, wave, flags=(), method=None):
-    slitmap = read_fibermap(as_table=True)
+    slitmap = read_fibermap(as_table=True).copy()
     shape = (len(slitmap), wave.size)
     header = fits.Header({'EXPOSURE': 1, 'CCD': ccd})
     for name in flags:
@@ -130,7 +130,7 @@ def test_from_spectrographs_keeps_all_flags():
 @pytest.mark.parametrize('n, channel_flags', [
     (0, set()), (3, set()), (4, {'SHIFTSUBST'}), (18, {'SHIFTSUBST', 'SHIFTNONE'})])
 def test_block_shifts(n, channel_flags):
-    header, slitmap = fits.Header(), read_fibermap(as_table=True)
+    header, slitmap = fits.Header(), read_fibermap(as_table=True).copy()
     quality.record_block_shifts(header, slitmap, np.arange(18) < n, 'b', 2)
     assert header['HIERARCH B2 FIBER NSUBST'] == n
     assert _names(header, 'b') == channel_flags
@@ -141,7 +141,7 @@ def test_block_shifts(n, channel_flags):
 
 def test_sky():
     waves = {'b': (3600, 5800), 'r': (5775, 7570), 'z': (7520, 9800)}
-    wave, slitmap, header = np.arange(3600, 9800.1, 5), read_fibermap(as_table=True), fits.Header()
+    wave, slitmap, header = np.arange(3600, 9800.1, 5), read_fibermap(as_table=True).copy(), fits.Header()
     sky = np.ones((len(slitmap), wave.size))
     science = np.asarray(slitmap['telescope']).astype(str) == 'Sci'
     sky[science[:, None] & (wave > 7570)] = 0

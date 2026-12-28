@@ -197,7 +197,8 @@ def record_sky(header, slitmap, wave, sky, windows):
     windows : dict
         {channel: (first, last wavelength)}; the parts shared by two channels are left out
     """
-    good = np.asarray(slitmap['fibstatus']) == 0
+    good = (np.asarray(slitmap['fibstatus']) == 0 if 'fibstatus' in slitmap.colnames
+            else np.ones(len(slitmap), dtype=bool))
     science = good & (np.char.strip(np.asarray(slitmap['telescope']).astype(str)) == 'Sci')
     for channel, (first, last) in windows.items():
         others = [limits for other, limits in windows.items() if other != channel]
