@@ -220,6 +220,117 @@ def to_native_wave(rss, wave=None):
     return new_rss
 
 
+def _unlit_std_fibers(fflat: RSS, select_exposed: np.ndarray, threshold: float = 0.5, half_width: int = 15,
+                      expnum: int = None) -> np.ndarray:
+    """Find the standard fibers named as exposed in a flat exposure that received no light
+
+    The flat of each such fiber is compared with the median flat of the good science fibers
+    within `half_width` slit positions on the same spectrograph. Lit standard fibers are at
+    0.9-1.3 of their neighbors; a fiber named by CALIBFIB that was not lit is near 0.
+
+    Parameters
+    ----------
+    fflat : RSS
+        Fiber flat of one exposure
+    select_exposed : numpy.ndarray
+        Boolean selection of the standard fibers named as exposed
+    threshold : float, optional
+        Lowest ratio to the neighbors counted as lit, by default 0.5
+    half_width : int, optional
+        Half width in slit positions of the neighborhood, by default 15
+    expnum : int, optional
+        Exposure number, for the log only
+
+    Returns
+    -------
+    numpy.ndarray
+        Boolean selection of the named standard fibers that received no light
+    """
+    slitmap = fflat._slitmap
+    spec = np.asarray(slitmap["spectrographid"])
+    good_sci = (slitmap["telescope"] == "Sci") & (slitmap["fibstatus"] == 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        level = np.nanmedian(np.where(fflat._mask, np.nan, fflat._data), axis=1)
+    unlit = np.zeros(len(slitmap), dtype=bool)
+    for i in np.where(select_exposed)[0]:
+        lo, hi = max(i - half_width, 0), min(i + half_width + 1, len(slitmap))
+        near = np.arange(lo, hi)[good_sci[lo:hi] & (spec[lo:hi] == spec[i])]
+        ref = np.nanmedian(level[near]) if len(near) else np.nan
+        ratio = level[i] / ref if np.isfinite(ref) and ref > 0 else np.nan
+        if not ratio >= threshold:
+            unlit[i] = True
+            log.warning(f"  for {expnum = } standard fiber {slitmap['orig_ifulabel'][i]} was named as exposed but is at "
+                        f"{ratio:.3f} of its science neighbors: not lit, interpolated from its slit neighbors")
+    return unlit
+
+
+def _removed_gradient_cards(fflats: List[RSS], channel: str) -> List[Tuple[str, float, str]]:
+    """Header cards with what was removed from the flat exposures of a master flat, and when they were taken
+
+    The IFU gradient and the spectrograph factors removed from each exposure are in its
+    FIBERFLAT GCOEFF and FACTOR keywords (see `fit_fiberflat`). The master has none of them,
+    so it records their median over the exposures and, for the gradient and the factors,
+    their standard deviation. The cards are named `<channel> TWIREM ...`, not FIBERFLAT,
+    because the FIBERFLAT keywords of a master stand for corrections applied to the master.
+
+    Parameters
+    ----------
+    fflats : list[RSS]
+        Fiber flats of the exposures, with the headers written by `fit_fiberflat`
+    channel : str
+        Channel of the flats
+
+    Returns
+    -------
+    list[tuple[str, float, str]]
+        Keyword, value and comment of each card; values missing in all exposures are left out
+    """
+    sci = np.asarray(fflats[0]._slitmap["telescope"] == "Sci")
+    x = np.asarray(fflats[0]._slitmap["xpmm"], dtype=float)[sci]
+    y = np.asarray(fflats[0]._slitmap["ypmm"], dtype=float)[sci]
+
+    removed = {"GX": [], "GY": [], "F1": [], "F2": [], "F3": []}
+    for fflat in fflats:
+        hdr = fflat._header
+        try:
+            coeffs = [float(hdr[f"{channel} FIBERFLAT GCOEFF{i}"]) for i in (1, 2, 3, 4)]
+            factors = np.array([float(hdr[f"{channel} FIBERFLAT FACTOR{i}"]) for i in (1, 2, 3)])
+        except KeyError:
+            continue
+        # coefficients of 1, y, x and xy
+        level = np.nanmean(IFUGradient.ifu_gradient(coeffs, x, y, normalize=False))
+        removed["GX"].append(1000 * coeffs[2] / level)
+        removed["GY"].append(1000 * coeffs[1] / level)
+        for i, factor in enumerate(factors / factors.mean()):
+            removed[f"F{i+1}"].append(100 * (factor - 1))
+
+    cards = [(f"{channel} TWIREM NEXP", len(removed["GX"]), "exposures with gradient and factors removed")]
+    if removed["GX"]:
+        for name, values in removed.items():
+            what, unit = (f"gradient in {name[1].lower()}", "%/10mm") if name[0] == "G" else (f"factor of sp{name[1]}", "%")
+            cards.append((f"{channel} TWIREM {name}", round(float(np.median(values)), 3), f"removed {what}, median [{unit}]"))
+            cards.append((f"{channel} TWIREM {name}SD", round(float(np.std(values)), 3), f"removed {what}, std dev [{unit}]"))
+
+    for name, key, comment in (("KMIRROR", "TESCIKM", "Sci K-mirror angle, median [deg]"),
+                               ("FOCUS", "TESCIFO", "Sci telescope focus, median"),
+                               ("BENTEMPI", "BENTEMPI", "Sci telescope bench temperature, median [degC]"),
+                               ("TEMPSCI", "TEMPSCI", "outside the Sci telescope, median [degC]"),
+                               ("LABTEMP", "LABTEMP", "spectrograph room temperature, median [degC]")):
+        values = []
+        for fflat in fflats:
+            try:
+                value = float(fflat._header[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            # -999 stands for a missing value
+            if np.isfinite(value) and value > -900:
+                values.append(value)
+        if values:
+            cards.append((f"{channel} TWIREM {name}", round(float(np.median(values)), 2), comment))
+    return cards
+
+
 def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out_mflat: str, out_lvmflats: List[str],
                               in_cents: List[str], in_widths: List[str],
                               in_waves: List[str], in_lsfs: List[str], comb_method: str = "biweight",
@@ -302,6 +413,8 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
         else:
             select_nonexposed = select_allstd & (fibermap["orig_ifulabel"] != fiber_id)
             log.info(f"  for {expnum = } exposed {fiber_id = }")
+        # a named standard fiber that received no light (CALIBFIB set, nothing lit) is not used
+        select_nonexposed |= _unlit_std_fibers(fflat, select_allstd & ~select_nonexposed, expnum=expnum)
         # put std fibers in the right position
         fflat._data[select_nonexposed] = np.nan
         fflat._error[select_nonexposed] = np.nan
@@ -319,10 +432,19 @@ def combine_twilight_sequence(in_twilights: list[str], in_fflats: List[str], out
     del mflat._header[f"{channel} FIBERFLAT COADD"]
     del mflat._header["*FIBERFLAT GCOEFF?"]
     del mflat._header["*FIBERFLAT FACTOR?"]
+    # record what was removed from the exposures, and their conditions
+    for keyword, value, comment in _removed_gradient_cards(fflats, channel):
+        mflat.setHdrValue(f"HIERARCH {keyword}", value, comment)
 
     # mask invalid pixels
     mflat._mask |= np.isnan(mflat._data) | (mflat._data <= 0) | np.isinf(mflat._data)
     mflat._mask |= np.isnan(mflat._error) | (mflat._error <= 0) | np.isinf(mflat._error)
+    # record which standard fibers were measured and which are interpolated from their slit neighbors
+    std_interpolated = select_allstd & mflat._mask.all(axis=1)
+    mflat.setHdrValue("STDFMEAS", int((select_allstd & ~std_interpolated).sum()), "standard fibers with a measured flat")
+    mflat.setHdrValue("STDFINTP", int(std_interpolated.sum()), "standard fibers interpolated from slit neighbors")
+    log.info(f"standard fibers: {(select_allstd & ~std_interpolated).sum()} measured, {std_interpolated.sum()} interpolated "
+             f"({', '.join(fibermap[std_interpolated]['orig_ifulabel'])})")
     log.info(f"interpolating {mflat._mask.sum()} masked pixels ({mflat._mask.all(axis=1).sum()} fibers)")
     # interpolate masked fibers if any remaining
     mflat = mflat.interpolate_data(axis="X")
