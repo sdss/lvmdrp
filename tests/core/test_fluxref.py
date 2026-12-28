@@ -132,8 +132,9 @@ def test_load_reference(tmp_path):
     # no name: no reference
     assert fluxref.load_reference(None) is None
     # a table that is named must be there and be readable
-    with pytest.raises(fluxref.FluxReferenceError, match='does not exist'):
+    with pytest.raises(fluxref.FluxReferenceError, match='does not exist') as error:
         fluxref.load_reference('missing.fits', calib_dir=str(tmp_path))
+    assert f'drp get-calibs --calib-dir {tmp_path},' in str(error.value)
     (tmp_path / 'fluxcal' / 'broken.fits').write_text('not a table')
     with pytest.raises(fluxref.FluxReferenceError, match='cannot read'):
         fluxref.load_reference('broken.fits', calib_dir=str(tmp_path))

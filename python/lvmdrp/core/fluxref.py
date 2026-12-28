@@ -167,7 +167,9 @@ class FluxReferenceError(RuntimeError):
 
 @functools.lru_cache(maxsize=4)
 def _load(path: str) -> FluxReference:
-    advice = 'get it with drp get-calibs, or leave fluxcal_reference in lvmdrp.yaml empty to reduce without one'
+    calib_dir = os.path.dirname(os.path.dirname(path))
+    advice = (f'get it with drp get-calibs --calib-dir {calib_dir}, or leave fluxcal_reference in lvmdrp.yaml '
+              'empty to reduce without one')
     if not os.path.isfile(path):
         raise FluxReferenceError(f'the flux-calibration reference {path} does not exist: {advice}')
     try:
