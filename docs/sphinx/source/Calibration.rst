@@ -391,7 +391,10 @@ breaks, ``--exptime 900`` uses only the exposures of that exposure time, and
 ``--calib-dir`` writes into another calibration directory. An existing table of the same
 name is kept as ``<name>.old.fits``. The reductions use the table named by
 ``fluxcal_reference`` in the ``science_reduction`` section of ``lvmdrp.yaml``; with no
-name, or if the table is missing, ``SCI`` scales the fixed mean curves of lvmcore.
+name, ``SCI`` scales the fixed mean curves of lvmcore, and the sensitivity curves are not
+checked. If the table named there is missing or cannot be read, ``drp run`` stops at the
+start: get it with ``drp get-calibs``, or leave the name empty. The header keyword
+``FLUXREF`` of the frames records the table used, or ``none``.
 
 The field stars give a level that differs from that of ``MOD`` by a few percent and changes
 slowly with time. It is measured in the exposures that have both, reduced with a reference
@@ -427,8 +430,11 @@ reference.
 Quality of the SCI Calibration
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``SCI`` is applied when the standard stars can't be used, whatever its quality. The header of
-the frames and the summary file say how far to trust it, for each channel ``<C>``:
+``SCI`` is applied when the standard stars can't be used, also when its quality is poor. There
+is one exception: a mean sensitivity above 1e-12 erg / (ct cm2), more than 10 times the normal
+value. If ``SCI`` is ``ok`` it is kept, since the exposure may have lost most of its light; if it
+is ``unreliable``, ``STD`` is used in all three channels. The header of the frames and the
+summary file say how far to trust ``SCI``, for each channel ``<C>``:
 
 - ``SCINST<C>``: the number of field stars used;
 - ``SCIERR<C>``: the error in percent expected from the scatter between the stars, their number

@@ -1881,6 +1881,16 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
     log.info(f"lvmcore: {os.getenv('LVMCORE_DIR')} at commit {get_lvmcore_version()}")
     log.info(f"lvmdrp: commit {get_lvmdrp_version()}")
 
+    # the flux-calibration reference that lvmdrp.yaml names must be there, before anything is reduced
+    if not (no_sci or skip_fluxcal or from_cframe):
+        try:
+            reference = fluxref.load_reference(
+                get_config_options('reduction_steps.science_reduction').get('fluxcal_reference'))
+        except fluxref.FluxReferenceError as err:
+            log.error(str(err))
+            return {}
+        log.info(f"flux-calibration reference: {reference.name if reference else 'none'}")
+
     if mjd is None and expnum is None:
         log.error("you must provide either an exposure number `expnum` or an MJD `mjd`. None was given")
         return {}

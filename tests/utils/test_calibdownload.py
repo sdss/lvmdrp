@@ -9,6 +9,7 @@ import os
 
 import pytest
 from click.testing import CliRunner
+from sdss_access.path.path import AccessError
 
 from lvmdrp.utils import calibdownload as cd
 
@@ -228,6 +229,34 @@ def test_cli_downloads_the_geocoronal_table(sas, monkeypatch):
     fake = FakeAccess()
     res = _run(monkeypatch, fake, ['--calib-dir', str(target / 'other'), '--skip-sky-model'])
     assert res.exit_code == 0, res.output
+
+
+def test_cli_downloads_the_fluxcal_reference(sas, monkeypatch):
+    import lvmdrp
+    target = sas / 'sdsswork' / 'lvm' / 'sandbox' / 'calib_t'
+    section = lvmdrp.config['reduction_steps']
+    monkeypatch.setitem(section, 'science_reduction', {'fluxcal_reference': 'ref-v1.fits'})
+    path = str(target / 'fluxcal' / 'ref-v1.fits')
+    fake = FakeAccess(serve={path: 'table'})
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
+    assert res.exit_code == 0, res.output
+    assert fake.files == [path]
+    assert (target / 'fluxcal' / 'ref-v1.fits').read_text() == 'table'
+    # not at Utah: an error, since drp run needs it
+    class NotThere(FakeAccess):
+        # sdss_access raises an error for a file that is not at Utah
+        def set_stream(self):
+            if self.files:
+                raise AccessError('Return code 23')
+            super().set_stream()
+
+    res = _run(monkeypatch, NotThere(), ['--calib-dir', str(target / 'other'), '--skip-sky-model'])
+    assert res.exit_code == 1 and 'ref-v1.fits: not downloaded from Utah' in res.output
+    # no table named: none is asked for
+    monkeypatch.setitem(section, 'science_reduction', {'fluxcal_reference': None})
+    fake = FakeAccess()
+    res = _run(monkeypatch, fake, ['--calib-dir', str(target), '--skip-sky-model'])
+    assert res.exit_code == 0 and fake.files == []
 
 
 def test_choose_download_dir_says_which_setting(sas):
