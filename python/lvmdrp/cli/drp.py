@@ -21,6 +21,7 @@ from lvmdrp import log, __version__ as drpver
 from lvmdrp.main import (run_drp, run_outcomes, reduce_file, check_daily_mjd, parse_mjds, parse_expnums, read_expfile,
                          create_drpall, cache_std_xp_spectra, cache_sci_xp_spectra)
 from lvmdrp.functions.skyMethod import configureSkyModel_drp, SKY_METHODS
+from lvmdrp.core.geocoronal import table_name as geocoronal_table_name
 from lvmdrp.utils.metadata import get_frames_metadata, get_master_metadata
 from lvmdrp.utils.cluster import run_cluster, run_cluster_cals
 
@@ -1742,7 +1743,8 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     pattern (b*). The pixel masks and flats (pixelmasks/) and the stellar models (stellar_models/)
     are always included, and so is the sky-model version the reductions use (sky_model_version in
     lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
-    which are then checked against it. --skip-sky-model leaves the sky model out.
+    which are then checked against it. --skip-sky-model leaves the sky model out. The geocoronal table the
+    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1795,6 +1797,18 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
 
     if version:
         _get_sky_model(cd, target, version)
+
+    geo_table = geocoronal_table_name()
+    if geo_table:
+        a = Access()
+        a.remote()
+        path = cd.add_geocoronal_table(a, target, geo_table)
+        a.set_stream()
+        a.commit()
+        if os.path.isfile(path):
+            log.info(f'geocoronal table: {path}')
+        else:
+            log.warning(f'geocoronal table {geo_table}: not found at Utah; no geocoronal estimate in the headers')
 
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
@@ -1962,6 +1976,49 @@ def gaia_cache(mjd, mjd_list, mjd_range, check, fetch, skip_utah, gaia_cache_dir
     sources = ['gaia'] if skip_utah else ['utah', 'gaia']
     gaiacache.check_or_fetch(mjds, fetch=fetch, fetch_from=sources, cache_dir=gaia_cache_dir,
                              table_prefix=table_prefix)
+
+
+@click.group('geocoronal', short_help='Build the geocoronal table')
+def geocoronal_cli():
+    pass
+
+
+@geocoronal_cli.command('build', short_help='Build a geocoronal table from the CFrames of a DRP version')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose CFrames are measured')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=61229, show_default=True,
+              help='last night (SJD); the default is the last night before the storm of July 2026')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file; default: that of --drpver')
+@click.option('--measurements', 'measurements_file', type=str, default=None,
+              help='refit measurements made before (a measurement file or a table) instead of measuring')
+@click.option('--wham-fields', 'fields_file', type=str, default=None,
+              help="the dark WHAM fields; default: lvmdrp's etc/darkest_WHAM_list.csv")
+@click.option('--output-name', type=str, default=None,
+              help='file name of the table; default: lvm-geocoronal-drp<DRPVER>-<YYMMDD>.fits')
+@click.option('--calib-dir', type=str, default=None,
+              help='calibration directory to write into; default: the one in use')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True,
+              help='processes for the measurements')
+def geocoronal_build(drpver, first_mjd, last_mjd, drpall_file, measurements_file, fields_file, output_name,
+                     calib_dir, n_jobs):
+    """Measure the geocoronal Hα at the dark WHAM fields in the CFrames of a DRP version, fit the model,
+    and write the table into the calibration directory (geocoronal/<name>).
+
+    The measurements are written to the current directory, so that a table can be refitted with
+    --measurements without measuring again. An existing table of the same name is moved to
+    <name>.old.fits.
+    """
+    from lvmdrp.core.geocoronal_build import build
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    build(drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+          measurements_file=measurements_file, fields_file=fields_file, output_name=output_name,
+          calib_dir=calib_dir, n_jobs=n_jobs)
+
+
+cli.add_command(geocoronal_cli)
 
 
 if __name__ == "__main__":

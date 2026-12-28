@@ -77,7 +77,10 @@ def test_collect_header_data(make_framefits):
     # and the flat-field correction columns, empty too
     corr = {k: v for k, v in hdr_data.items() if k.startswith(('ffcorr_', 'flatgrad_'))}
     assert len(corr) == 60 and all(v is None for v in corr.values())
-    assert set(hdr_data) == set(expdata) | set(skyplane) | set(corr)
+    # and the geocoronal estimate, empty for a frame reduced without a geocoronal table
+    geo = {k: v for k, v in hdr_data.items() if '_geo_' in k or k.startswith('geo_')}
+    assert len(geo) == 14 and all(v is None for v in geo.values())
+    assert set(hdr_data) == set(expdata) | set(skyplane) | set(corr) | set(geo)
 
 
 def test_collect_header_data_skyplane(make_framefits):
