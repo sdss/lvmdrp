@@ -1478,7 +1478,8 @@ def link_calibration_tree(src_root: str, dst_root: str) -> int:
     Every file under `src_root` gets a symbolic link at the same place under
     `dst_root` (directories are created); existing entries are left as they are.
     A calibration file can then be replaced in the new tree, by removing its link
-    and writing the file, without touching the original.
+    and writing the file, without touching the original. The records of a calibration
+    set (README.txt and MANIFEST.csv at its top) are not linked: they describe that set.
 
     Args:
         src_root: the calibration directory (e.g. $LVM_MASTER_DIR).
@@ -1488,6 +1489,7 @@ def link_calibration_tree(src_root: str, dst_root: str) -> int:
         The number of links made.
     """
     import os
+    from lvmdrp.utils.calibset import MANIFEST, README
     src_root, dst_root = os.path.abspath(src_root), os.path.abspath(dst_root)
     if dst_root == src_root or dst_root.startswith(src_root + os.sep):
         raise ValueError(f'the new calibration directory {dst_root} must be outside {src_root}')
@@ -1498,6 +1500,8 @@ def link_calibration_tree(src_root: str, dst_root: str) -> int:
         # os.walk doesn't descend into linked directories: link them as directories
         names = filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
         for name in names:
+            if dirpath == src_root and name in (README, MANIFEST):
+                continue
             dst = os.path.join(target, name)
             if not os.path.lexists(dst):
                 os.symlink(os.path.join(dirpath, name), dst)
