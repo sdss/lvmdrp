@@ -391,7 +391,10 @@ breaks, ``--exptime 900`` uses only the exposures of that exposure time, and
 ``--calib-dir`` writes into another calibration directory. An existing table of the same
 name is kept as ``<name>.old.fits``. The reductions use the table named by
 ``fluxcal_reference`` in the ``science_reduction`` section of ``lvmdrp.yaml``; with no
-name, or if the table is missing, ``SCI`` scales the fixed mean curves of lvmcore.
+name, ``SCI`` scales the fixed mean curves of lvmcore, and the sensitivity curves are not
+checked. If the table named there is missing or cannot be read, ``drp run`` stops at the
+start: get it with ``drp get-calibs``, or leave the name empty. The header keyword
+``FLUXREF`` of the frames records the table used, or ``none``.
 
 The field stars give a level that differs from that of ``MOD`` by a few percent and changes
 slowly with time. It is measured in the exposures that have both, reduced with a reference

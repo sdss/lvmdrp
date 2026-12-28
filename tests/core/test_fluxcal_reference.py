@@ -149,13 +149,15 @@ def _h_file(path, cards, std_upper=6e-14, n_negative=0):
 
 @pytest.fixture
 def reference():
-    return fluxref.FluxReference([60500], {'b': WAVE_B}, {'b': np.full((1, WAVE_B.size), 5e-14)}, breaks=())
+    return fluxref.FluxReference([60500], {'b': WAVE_B}, {'b': np.full((1, WAVE_B.size), 5e-14)}, breaks=(),
+                                 name='ref.fits')
 
 
 def test_apply_fluxcal_sci_scales_the_reference(tmp_path, reference):
     h, slitmap = _h_file(tmp_path / 'h.fits', {'SCIK': 1.1, 'SCIREFN': 60500})
     fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='SCI', reference=reference)
     assert fframe._header['FLUXCAL'] == 'SCI'
+    assert fframe._header['FLUXREF'] == 'ref.fits'
     assert np.allclose(fframe._fluxcal_sci['mean'].value, 1.1 * 5e-14, rtol=1e-6, atol=0)
     # science rows: the reference times the factor, with the telluric transmission at the Science airmass
     expected = 1.1 * 5e-14 / TRANSMISSION * 10 ** (0.4 * extinction.extinction_curve(WAVE_B) * 1.2) / 900.0

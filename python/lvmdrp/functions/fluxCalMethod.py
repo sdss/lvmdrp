@@ -468,6 +468,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     sci_weights = _sci_star_weights(fframe._header, sci_cols, channel)
     sci_mean = np.array([weighted_biweight_location(sci_arr[k, :], sci_weights) for k in range(sci_arr.shape[0])])
     sci_rms = np.array([weighted_biweight_scale(sci_arr[k, :], sci_weights) for k in range(sci_arr.shape[0])])
+    fframe.setHdrValue("FLUXREF", "none" if reference is None else reference.name, "flux-calibration reference table")
     # SCI that scales the reference: one factor for the three channels (sci_common_factor) times
     # the reference of the night, free of the atmosphere like MOD
     sci_scaled = False

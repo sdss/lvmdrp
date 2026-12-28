@@ -128,9 +128,32 @@ def test_load_reference(tmp_path):
     fluxref.build('test', paths=paths, calib_dir=str(tmp_path), output_name='ref.fits')
     ref = fluxref.load_reference('ref.fits', calib_dir=str(tmp_path))
     assert ref.night('B', 60501) == 60500
-    # no name, or a table that is missing: no reference
+    assert ref.name == 'ref.fits'
+    # no name: no reference
     assert fluxref.load_reference(None) is None
-    assert fluxref.load_reference('missing.fits', calib_dir=str(tmp_path)) is None
+    # a table that is named must be there and be readable
+    with pytest.raises(fluxref.FluxReferenceError, match='does not exist'):
+        fluxref.load_reference('missing.fits', calib_dir=str(tmp_path))
+    (tmp_path / 'fluxcal' / 'broken.fits').write_text('not a table')
+    with pytest.raises(fluxref.FluxReferenceError, match='cannot read'):
+        fluxref.load_reference('broken.fits', calib_dir=str(tmp_path))
+
+
+def test_run_stops_without_the_named_reference(tmp_path, monkeypatch):
+    """ drp run reduces nothing if the table named in lvmdrp.yaml is missing; runs that don't use it go on """
+    from lvmdrp import main
+
+    reached = []
+    monkeypatch.setattr(main, 'set_masters_dir', lambda d: d)
+    monkeypatch.setattr(main, 'get_config_options', lambda *a, **k: {'fluxcal_reference': 'missing.fits'})
+    monkeypatch.setattr(fluxref, 'table_path', lambda name, calib_dir=None: str(tmp_path / name))
+    monkeypatch.setattr(main, 'parse_mjds', lambda mjd: reached.append(mjd) or [])
+    assert main.run_drp(mjd=60500, calib_dir=str(tmp_path)) == {} and not reached
+    for option in ('no_sci', 'skip_fluxcal', 'from_cframe'):
+        main.run_drp(mjd=60500, calib_dir=str(tmp_path), **{option: True})
+    monkeypatch.setattr(main, 'get_config_options', lambda *a, **k: {'fluxcal_reference': None})
+    main.run_drp(mjd=60500, calib_dir=str(tmp_path))
+    assert len(reached) == 4
 
 
 def test_science_reduction_takes_every_configured_option():
