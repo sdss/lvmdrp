@@ -66,6 +66,7 @@ from lvmdrp.qa.calibrations import (frame_qa_table, master_qa_table, write_qa_ta
 
 
 from sdss_access import Access
+from sdss_access.path.path import AccessError
 
 
 calibration_types = set(CALIBRATION_TYPES) - {"bias", "dome"}
@@ -1815,7 +1816,8 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     are always included, and so is the sky-model version the reductions use (sky_model_version in
     lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
     which are then checked against it. --skip-sky-model leaves the sky model out. The geocoronal table the
-    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too.
+    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too, and so is the
+    flux-calibration reference (fluxcal_reference, fluxcal/<name>), without which drp run stops.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1881,12 +1883,31 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
         else:
             log.warning(f'geocoronal table {geo_table}: not found at Utah; no geocoronal estimate in the headers')
 
+    ref_table = cd.fluxcal_reference_name()
+    ref_path = None
+    if ref_table:
+        a = Access()
+        a.remote()
+        ref_path = cd.add_fluxcal_reference(a, target, ref_table)
+        try:
+            a.set_stream()
+            a.commit()
+        except AccessError as err:
+            # raised also when the file is not at Utah
+            log.error(f'flux-calibration reference {ref_table}: {err}')
+        if os.path.isfile(ref_path):
+            log.info(f'flux-calibration reference: {ref_path}')
+
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
             for path in cd.remove_epochs(target, only_here):
                 log.info(f'removed {path}')
         else:
             click.echo('nothing removed')
+
+    if ref_path and not os.path.isfile(ref_path):
+        raise click.ClickException(f'flux-calibration reference {ref_table}: not downloaded from Utah; the other files '
+                                   'were, but drp run stops without it (fluxcal_reference in lvmdrp.yaml)')
 
 
 def _get_sky_model(cd, target, version):
