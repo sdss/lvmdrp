@@ -2040,9 +2040,10 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             kwargs = dict(get_config_options('reduction_steps.science_reduction'))
             if sky_method is not None:
                 kwargs['skymethod'] = sky_method
+            # a trial that writes other files, or options that exclude each other, say nothing about the exposures
+            record = not new_cframe and not (from_cframe and from_frame)
             for expnum in sci['expnum'].unique():
-                # a trial that writes other files says nothing about the exposure
-                if not new_cframe:
+                if record:
                     stopped.started(drpver, tileid, mjd, expnum)
                 with Timer(name=f'Reduction EXPNUM {expnum}', logger=log.info):
                     try:
@@ -2073,17 +2074,17 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                         update_error_file(tileid, mjd, expnum, trace)
                         log.info(f"the log file can be found here: {logfile_path}")
                         outcomes[int(expnum)] = 'failed'
-                        if not new_cframe:
+                        if record:
                             _summarize_stopped(tileid, mjd, expnum, e, skip_drpall=skip_drpall, cframe=skip_skysub)
                         continue
                     if completed is True:
                         outcomes[int(expnum)] = 'done'
-                        if not new_cframe:
+                        if record:
                             stopped.finished(drpver, tileid, expnum)
                     else:
                         log.error(f'the reduction of exposure {expnum} stopped before its end')
                         outcomes[int(expnum)] = 'failed'
-                        if not new_cframe:
+                        if record:
                             _summarize_stopped(tileid, mjd, expnum, stopped.ReductionStopped('stopped before its end, see the log'),
                                                skip_drpall=skip_drpall, cframe=skip_skysub)
 

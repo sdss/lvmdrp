@@ -2,8 +2,6 @@
 #
 # Tests of the records of exposures that stopped, and of their rows in the drpall
 
-import json
-
 import pandas as pd
 import pytest
 
@@ -138,3 +136,19 @@ def test_run_drp(tmp_path, redux, monkeypatch, result, options, reason):
     assert main.run_drp(mjd=60315, expnum=9640, **options) == {9640: 'done' if reason is None else 'failed'}
     assert [r['reason'] for r in stopped.read_records(VERSION)] == ([] if reason is None else [reason])
     assert rows == ([] if reason is None or options else [reason])
+
+
+@pytest.mark.parametrize('options', [{'from_cframe': True, 'new_cframe': True}, {'from_cframe': True, 'from_frame': True}])
+def test_run_drp_no_record(tmp_path, redux, monkeypatch, options):
+    """ trials and options that exclude each other leave no record """
+    (tmp_path / 'raw' / '60315').mkdir(parents=True)
+    monkeypatch.setenv('LVM_DATA_S', str(tmp_path / 'raw'))
+    frames = pd.DataFrame({'expnum': [9640], 'mjd': 60315, 'tileid': TILE, 'camera': 'b1', 'imagetyp': 'object', 'qaqual': 'GOOD'})
+    monkeypatch.setattr(main, 'update_metadata', lambda mjd: None)
+    monkeypatch.setattr(main, 'get_frames_metadata', lambda mjd: frames)
+    monkeypatch.setattr(main, 'load_excludes', lambda: None)
+    monkeypatch.setattr(main, 'remove_excluded_frames', lambda frames, excludes: frames)
+    monkeypatch.setattr(main, 'start_logging', lambda *a: 'log')
+    monkeypatch.setattr(main, 'science_reduction', lambda *a, **k: None)
+    assert main.run_drp(mjd=60315, expnum=9640, **options) == {9640: 'failed'}
+    assert stopped.read_records(VERSION) == []

@@ -8,6 +8,7 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from lvmdrp.utils.stopped import ReductionStopped
 from lvmdrp.utils.bitmask import ChannelQuality
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import flatgradient as fg
@@ -658,7 +659,8 @@ def from_cframe_run(tmp_path, monkeypatch):
 def test_science_reduction_from_cframe(from_cframe_run):
     main, calls, frames = from_cframe_run
     # no lvmCFrame yet: stops, nothing written
-    assert main.science_reduction(44604, from_cframe=True) is None
+    with pytest.raises(ReductionStopped, match='no lvmCFrame'):
+        main.science_reduction(44604, from_cframe=True)
     assert calls == []
     open(frames['CFrame'], 'w').close()
     # not corrected by default; written in place, then sky subtraction and drpall from it
