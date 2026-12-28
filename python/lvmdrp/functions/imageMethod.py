@@ -245,8 +245,14 @@ def _create_trace_regions(out_trace, table_data, table_poly, table_poly_all, lab
 
 def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=None, fiber_model=None,
                               columns=[500, 1000, 1500, 2000, 2500, 3000],
-                              column_width=100, shift_range=[-5,5], per_block=False, axs=None):
+                              column_width=100, shift_range=[-5,5], per_block=False, max_departure=1.0, axs=None):
     """Returns the updated fiber trace centroids after fixing the thermal shifts
+
+    Each fiber block gets its own shift. The reference traces of a few blocks (those with a standard fiber) come from
+    another dome flat than the rest of the camera, so their shifts can depart from the shift of the camera (the median
+    over the blocks) by several tenths of a pixel. A block that departs by more than `max_departure` was matched to the
+    wrong fibers: it is measured again around the shift of the camera. Columns that still depart are not used, and a
+    block with less than half of its columns left (too faint, or matched to the wrong fibers) takes the camera shift.
 
     Parameters
     ----------
@@ -266,6 +272,10 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
         number of columns to add around the given columns, defaults to 100
     shift_range : list
         range of shifts to consider, defaults to [-5,5]
+    per_block : bool
+        measure one shift per fiber block, defaults to False (one for all fibers)
+    max_departure : float
+        largest departure (pixels) of the shift of a block from the shift of the camera, defaults to 1.0
 
     Returns
     -------
@@ -306,22 +316,35 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
         cc.append(matches.get("cc"))
         cc_model.append(matches.get("model"))
 
-    # calculate per-fiber-block statistics
     column_shifts = numpy.asarray(column_shifts)
+
+    # measure again, around the shift of the camera, the blocks matched to the wrong fibers
+    mu = float(numpy.nan_to_num(bn.nanmedian(column_shifts)))
+    departures = numpy.abs(numpy.nan_to_num(bn.nanmedian(column_shifts, axis=1) - mu))
+    for iblock in numpy.where(departures > max_departure)[0]:
+        first_shift = bn.nanmedian(column_shifts[iblock])
+        column_shifts[iblock], matches = image.measure_fiber_shifts(
+            fiber_model, centroid_blocks[iblock], columns=columns, column_width=column_width,
+            shift_range=shift_range, guess_shift=int(round(mu)))
+        lags[iblock], cc[iblock], cc_model[iblock] = matches.get("lags"), matches.get("cc"), matches.get("model")
+        log.info(f"fiber block {iblock+1} measured again around the shift of the camera ({mu:.3f} pixels): "
+                 f"{first_shift:.3f} -> {bn.nanmedian(column_shifts[iblock]):.3f} pixels")
+
+    # calculate per-fiber-block statistics
     mu = numpy.nan_to_num(bn.nanmedian(column_shifts))
     sg = numpy.nan_to_num(bn.nanstd(column_shifts))
-    mu_blk = numpy.nan_to_num(bn.nanmedian(column_shifts, axis=1))
+    good_columns = numpy.abs(column_shifts - mu) <= max_departure
+    mu_blk = numpy.nan_to_num(bn.nanmedian(numpy.where(good_columns, column_shifts, numpy.nan), axis=1))
     sg_blk = numpy.nan_to_num(bn.nanstd(column_shifts, axis=1))
     mu_col = numpy.nan_to_num(bn.nanmedian(column_shifts, axis=0))
     sg_col = numpy.nan_to_num(bn.nanstd(column_shifts, axis=0))
 
-    # threshold large values
-    threshold = 0.5
-    mu_blk_th = numpy.where(numpy.abs(mu_blk) <= threshold, mu_blk, mu)
-    mu_col_th = numpy.where(numpy.abs(mu_col) <= threshold, mu_col, mu)
+    # replace shifts far from the shift of the camera, or measured in too few columns
+    mu_blk_th = numpy.where(good_columns.sum(axis=1) >= 0.5 * len(columns), mu_blk, mu)
+    mu_col_th = numpy.where(numpy.abs(mu_col - mu) <= max_departure, mu_col, mu)
 
     # report thresholded shifts
-    for idx in zip(*numpy.where(numpy.abs(column_shifts) > threshold)):
+    for idx in zip(*numpy.where(numpy.abs(column_shifts - mu) > max_departure)):
         if any(idx):
             b, c = idx[0] + 1, columns[idx[1]]
             warnings.warn(f"large thermal shift @ (block, column) = {(b, c)}: {column_shifts[idx]:.3f}")
@@ -353,7 +376,7 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
     # make QA plots for fiber shift measurements
     if axs is not None:
         blocks = numpy.arange(column_shifts.shape[0]) + 1
-        flagged = list(zip(*numpy.where(numpy.abs(column_shifts) > threshold)))
+        flagged = list(zip(*numpy.where(numpy.abs(column_shifts - mu) > max_departure)))
         idx = numpy.argpartition(numpy.abs(numpy.nan_to_num(column_shifts)).ravel(), -5)[-5:][::-1]
         worse = list(zip(*numpy.unravel_index(idx, column_shifts.shape)))
 
@@ -387,7 +410,7 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
                 ax_flg.plot(b+1, c+1, "ow", mew=0, ms=15)
             for b, c in flagged:
                 ax_flg.plot(b+1, c+1, "x", mew=2, color="tab:red", ms=10)
-            im = ax_flg.imshow(column_shifts.T, origin="lower", extent=[0.5, 18.5, 0.5, len(columns)+0.5], interpolation="none", cmap="coolwarm", vmin=-threshold, vmax=threshold, aspect="auto")
+            im = ax_flg.imshow(column_shifts.T, origin="lower", extent=[0.5, 18.5, 0.5, len(columns)+0.5], interpolation="none", cmap="coolwarm", vmin=mu-max_departure, vmax=mu+max_departure, aspect="auto")
             ax_flg.set_xticks(range(1, len(blocks)+1))
             ax_flg.set_yticks(range(1, len(columns)+1))
             ax_flg.set_yticklabels(columns)

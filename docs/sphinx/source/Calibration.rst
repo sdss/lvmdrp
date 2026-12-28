@@ -312,7 +312,7 @@ fiber at the time of the calibration sequence.
 7. Dead or low-S/N fibers, and standard fibers without a lit exposure, are
    interpolated from their neighbors on the slit. The header keywords
    ``STDFMEAS`` and ``STDFINTP`` give the number of standard fibers measured and
-   interpolated.
+   interpolated, and ``STDFMISS`` the numbers of the P1 fibers not measured.
 8. Normalisation is anchored to a reference wavelength (e.g., the [O I]
    5577 Å sky line for the blue channel) to set the absolute scale.
 
@@ -509,6 +509,33 @@ described in :ref:`calibration-quality`.
 Pre-built master calibrations can be downloaded from the SAS::
 
     drp get-calibs -m <mjd>
+
+.. _calibration-problems:
+
+Problems of the Calibrations
+----------------------------
+
+Each long-term build ends by writing a short list of what is wrong with its epoch, in plain
+words, beside its log: ``lvm-calibrations-11111-<epoch>-problems.txt``. Look at it before the
+calibrations are used. To make one list for all the epochs, the errors first::
+
+    drp calibrations qa-calib-problems -d <drpver>          # the epochs of a build
+    drp calibrations qa-calib-problems --calib-dir <dir>    # the epochs of a calibration set
+
+The list is written to ``lvm-calibrations-problems.txt`` (``-o`` for another name). There are two
+levels:
+
+- ``ERROR``: do not use the calibration before someone has looked at it. A master is missing or
+  cannot be read, the build stopped, or fewer than 8 of the 12 standard-star fibers have a measured
+  twilight flat, so that the standard stars should not be used for the flux calibration.
+- ``WARNING``: the calibration can be used, but not everything was as it should be. One to four
+  standard-star fibers have no measured flat; a fiber named in the header of a twilight received no
+  light; an arc set is incomplete; a master was made from few exposures; frames were marked bad.
+
+A calibration set holds only the masters, so with ``--calib-dir`` only these are checked; the notes
+of the build and its frame tables are read with ``-d``. The list reports problems, it does not stop
+a build or leave anything out. For values that differ from those of other frames or epochs, see
+:ref:`calibration-quality`.
 
 .. _calibration-quality:
 

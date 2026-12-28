@@ -670,7 +670,7 @@ class Image(Header):
         '''
         self._header.append(('COMMENT', comstr), bottom=True)
 
-    def measure_fiber_shifts(self, ref_image, trace_cent, columns=[500, 1000, 1500, 2000, 2500, 3000], column_width=25, shift_range=[-5,5], axs=None):
+    def measure_fiber_shifts(self, ref_image, trace_cent, columns=[500, 1000, 1500, 2000, 2500, 3000], column_width=25, shift_range=[-5,5], guess_shift=None, axs=None):
         '''Measure the (thermal, flexure, ...) shift between the fiber (traces) in 2 detrended images in the y (cross dispersion) direction.
 
         Uses cross-correlations between (medians of a number of) columns to determine
@@ -686,7 +686,9 @@ class Image(Header):
         column_width: int
             window width around each value in columns to use
         shift_range: List[int]
-            minimal and maximal value for shift
+            minimal and maximal value for shift, relative to the guess
+        guess_shift: int
+            guess of the shift, defaults to None (measured in a wide column at the center)
 
         Returns
         -------
@@ -703,17 +705,18 @@ class Image(Header):
         axs_cc, axs_fb = axs.get("cc", [None]*len(columns)), axs.get("block")
 
         # calculate shift guess along central wide column
-        guess_column = 2000
-        cents = trace_cent._data[:, guess_column]
-        cmin, cmax = int(cents.min()), int(cents.max())
-        s1 = bn.nanmedian(ref_data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
-        s2 = bn.nanmedian(self._data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
-        guess_shift = _align_fiber_blocks(s1, s2, axs=None)
+        if guess_shift is None:
+            guess_column = 2000
+            cents = trace_cent._data[:, guess_column]
+            cmin, cmax = int(cents.min()), int(cents.max())
+            s1 = bn.nanmedian(ref_data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
+            s2 = bn.nanmedian(self._data[cmin-10:cmax+10,guess_column-500:guess_column+500], axis=1)
+            guess_shift = _align_fiber_blocks(s1, s2, axs=None)
 
-        if numpy.abs(guess_shift) >= 3:
-            warnings.warn(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
-            self.add_header_comment(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
-            guess_shift = 0
+            if numpy.abs(guess_shift) >= 3:
+                warnings.warn(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
+                self.add_header_comment(f"guess fiber thermal shift too large {guess_shift = } pixels, setting guess shift to zero")
+                guess_shift = 0
 
         shifts = numpy.zeros(len(columns))
         matches = {"lags": [], "cc": [], "model": []}
