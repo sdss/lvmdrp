@@ -36,6 +36,8 @@ import numpy as np
 from lvmdrp import log
 from lvmdrp.core.constants import get_lvmcore_version, get_lvmdrp_version
 from lvmdrp.core.fit_profile import IFUGradient
+from lvmdrp.qa import quality
+from lvmdrp.utils.bitmask import ChannelQuality
 
 # fitted lines: arm -> (line center, side bands), Angstrom
 SKYLINES = {
@@ -538,7 +540,8 @@ def model_targets(table, channel: str) -> np.ndarray:
 def select_exposures(table, channel: str, epoch: np.ndarray, minexp: float = 300.0) -> np.ndarray:
     """Selects the exposures used to fit the model of one channel.
 
-    Used: DRPQUAL 0, at least `minexp` seconds, focus and K-mirror angle known,
+    Used: no flag against the counts of any channel (``ChannelQuality.COUNTS``), or DRPQUAL 0
+    in a table without the flags of the channels, at least `minexp` seconds, focus and K-mirror angle known,
     all components measured, at least `MIN_FIBER_FRACTION` of the usual number of
     fibers fitted, and no component more than `OUTLIER_SIGMA` robust standard
     deviations from the median of its epoch.
@@ -557,7 +560,12 @@ def select_exposures(table, channel: str, epoch: np.ndarray, minexp: float = 300
     ok = np.all(np.isfinite(V), axis=1) & np.isfinite(nfib)
     ok &= np.isfinite(_column(table, 'sci_focpos')) & np.isfinite(_column(table, 'sci_kmpos'))
     ok &= _column(table, 'exptime') >= minexp
-    if 'drpqual' in table:
+    if all(f'drpqual_{ch}' in table for ch in 'brz'):
+        for ch in 'brz':
+            # -999: an exposure reduced before there were flags of the channels
+            flags = np.asarray(table[f'drpqual_{ch}']).astype(int)
+            ok &= (flags < 0) | ((flags & ChannelQuality.COUNTS.value) == 0)
+    elif 'drpqual' in table:
         ok &= np.asarray(table['drpqual']) == 0
     if not ok.any():
         return ok
@@ -1264,6 +1272,8 @@ def apply_frame_correction(frame, channel: str, coeffs: Optional[Dict[str, float
     p, ch = FRAME_PREFIX, channel.upper()
     frame.setHdrValue(f'HIERARCH {p} APPLIED', coeffs is not None,
                       'large-scale flat-field correction applied (#268)')
+    quality.record(hdr, 'FLATNONE', coeffs is None, channel)
+    quality.record(hdr, 'FLATMODEL', coeffs is not None and source == 'model', channel)
     if coeffs is None:
         for comp in MODEL_COMPONENTS:
             hdr.remove(f'HIERARCH {p} {ch} {comp.upper()}', ignore_missing=True)
@@ -1441,7 +1451,7 @@ def frame_coefficients(header, models: Optional[Dict[str, Dict]] = None,
     return out
 
 
-def record_no_correction(rss, direct: bool = True) -> bool:
+def record_no_correction(rss, direct: bool = True, channels: str = 'brz') -> bool:
     """Records in the header of a frame that it was not corrected for the large-scale flat-field error.
 
     A frame that has a correction is left as it is.
@@ -1449,6 +1459,7 @@ def record_no_correction(rss, direct: bool = True) -> bool:
     Args:
         rss: an lvmFrame or lvmCFrame, its header changed in place.
         direct: the exposure's own sky lines could have been used, not only the model.
+        channels: the channels in the frame.
 
     Returns:
         True if it was recorded.
@@ -1459,6 +1470,8 @@ def record_no_correction(rss, direct: bool = True) -> bool:
     rss.setHdrValue(f'HIERARCH {FRAME_PREFIX} SOURCE', 'none', 'how the correction was obtained')
     rss.setHdrValue(f'HIERARCH {FRAME_PREFIX} REASON',
                     'no usable sky lines, no model' if direct else 'no model, sky lines not used', 'why not corrected')
+    for ch in channels:
+        quality.record(rss._header, 'FLATNONE', True, ch)
     return True
 
 
@@ -1525,7 +1538,7 @@ def correct_frames(frame_paths: Dict[str, str], cframe_path: Optional[str] = Non
                                 min_fibers=int(0.7 * MIN_FIBER_FRACTION * nsci))
     if result is None:
         for ch, p in frame_paths.items():
-            if record_no_correction(frames[ch], direct=direct):
+            if record_no_correction(frames[ch], direct=direct, channels=ch):
                 frames[ch].writeFitsData(p)
         return None
     info = {'RMODE': (result['rmode'], 'r: oh+bz, bz, 6364+bz or none'),

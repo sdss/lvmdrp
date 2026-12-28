@@ -63,8 +63,8 @@ The CFrame
    * - ``SLITMAP``
      - One row per fiber: ``fiberid``, ``spectrographid``, ``telescope`` (``Sci``,
        ``SkyE``, ``SkyW`` or ``Spec`` for the standard stars), ``targettype``,
-       ``fibstatus``, the fiber's ``ra`` and ``dec``, and its place in the IFU and
-       on the slit.
+       ``fibstatus``, the fiber's ``ra`` and ``dec``, its place in the IFU and
+       on the slit, and ``drpqual``, its quality flags (see :ref:`summary-quality-flags`).
 
 ``fibstatus`` is 0 for a good fiber, 1 dead, 2 low throughput, 3 repaired,
 4 short, and 5 for a fiber with no usable data in the exposure (its row is NaN and

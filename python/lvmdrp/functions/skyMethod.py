@@ -28,6 +28,7 @@ from lvmdrp.core.constants import (
     SKYCORR_CONFIG_PATH,
     SKYMODEL_CONFIG_PATH,
     SKYMODEL_INST_PATH,
+    SPEC_CHANNELS,
 )
 from lvmdrp.core.plot import plt
 from lvmdrp.core.header import Header
@@ -45,6 +46,7 @@ from lvmdrp.core.spectrum1d import Spectrum1D, find_continuum
 from lvmdrp import log, path, __version__ as drpver
 from lvmdrp.utils.examples import fetch_example_data
 from lvmdrp.functions.sky_qa import run_qa
+from lvmdrp.qa.quality import record, record_sky
 
 description = "Provides methods for sky subtraction"
 
@@ -1597,6 +1599,8 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
 
     cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
     cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
+    record(cframe._header, 'SKYFALLBACK', bool(fallback))
+    record_sky(cframe._header, cframe._slitmap, cframe._wave, skydata, SPEC_CHANNELS)
     if fallback:
         # a header value holds printable ASCII only (lvmsky's messages carry colour codes)
         reason = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', fallback)

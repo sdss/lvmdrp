@@ -26,12 +26,9 @@ class BaseBitmask(IntFlag):
         return fmt_string.format(self.value)
 
     def get_name(self):
-        if self.name is not None:
-            return self.name
-        else:
-            bits = list(map(int, self._as_bitmask()))[::-1]
-            names = list(self.__class__.__members__.keys())
-            return ",".join([names[i] for i in range(len(names)) if bits[i]])
+        """names of the flags set, separated by commas ('' if none)"""
+        # NOTE: Python >= 3.11 gives combined flags a name of its own, 'A|B'
+        return ",".join(name for name, flag in self.__class__.__members__.items() if self.value & flag.value)
 
     def __str__(self):
         return f"{self.value}"
@@ -157,31 +154,60 @@ class ReductionStage(BaseBitmask):
     )  # fiber wavelength resampled to common wavelength/LSF vector
 
 
-class QualityFlag(BaseBitmask):
-    # TODO: add flag for overscan quality
-    OSFEATURES = auto()  # Overscan region has features.
-    EXTRACTBAD = auto()  # Many bad values in extracted frame.
-    EXTRACTBRIGHT = auto()  # Extracted spectra abnormally bright.
-    LOWEXPTIME = auto()  # Exposure time less than 10 minutes.
-    BADIFU = auto()  # One or more IFUs missing/bad in this frame.
-    HIGHSCAT = auto()  # High scattered light levels.
-    SCATFAIL = auto()  # Failure to correct high scattered light levels.
-    BADDITHER = auto()  # Bad dither location information.
-    ARCFOCUS = auto()  # Bad focus on arc frames.
-    RAMPAGINGBUNNY = auto()  # Rampaging dust bunnies in IFU flats.
-    SKYSUBBAD = auto()  # Bad sky subtraction.
-    SKYSUBFAIL = auto()  # Failed sky subtraction.
-    FULLCLOUD = auto()  # Completely cloudy exposure.
-    BADFLEXURE = auto()  # Abnormally high flexure LSF correction.
-    BGROOVEFAIL = auto()  # Possible B-groove glue failure.
-    RGROOVEFAIL = auto()  # Possible R-groove glue failure.
-    NOGUIDER = auto()  # No guider data available.
-    NOSPEC1 = auto()  # No data from spec1.
-    NOSPEC2 = auto()  # No data from spec2.
-    NOSPEC3 = auto()  # No data from spec3.
-    BLOWTORCH = auto()  # Blowtorch artifact detected.
-    SEVEREBT = auto()  # Severe blowtorch artifact.
-    SATURATED = auto()  # X% of saturated pixels in this frame.
+# NOTE: the values below are in the headers, the drpall and the documentation: never change or reuse one
+class ExposureQuality(BaseBitmask):
+    """flags of an exposure (DRPQUAL), set in lvmdrp.qa.quality"""
+    CHANNELB = 1 << 0  # A flag is set in channel b (DRPQUALB).
+    CHANNELR = 1 << 1  # A flag is set in channel r (DRPQUALR).
+    CHANNELZ = 1 << 2  # A flag is set in channel z (DRPQUALZ).
+    RAWBAD = 1 << 3  # Marked as not good in the raw data (QAQUAL).
+    HDRDEFAULT = 1 << 4  # A value was missing in the raw header, a default was used.
+    SCIPOSITION = 1 << 5  # Position of the science telescope not from its guider.
+    SKYEPOSITION = 1 << 6  # Position of the SkyE telescope not from its guider.
+    SKYWPOSITION = 1 << 7  # Position of the SkyW telescope not from its guider.
+    NOPOSITION = 1 << 8  # Position of a telescope missing.
+    FLUXCALMIXED = 1 << 9  # The channels are calibrated with different methods.
+    SKYINPUT = 1 << 10  # The sky model used a substitute for outside data (not set yet).
+    SKYFALLBACK = 1 << 11  # Another sky method was used than the one requested.
+
+
+class ChannelQuality(BaseBitmask):
+    """flags of one channel (DRPQUALB, DRPQUALR, DRPQUALZ), set in lvmdrp.qa.quality"""
+    FLUXCALNONE = 1 << 0  # Not flux calibrated.
+    FLUXCALFALLBACK = 1 << 1  # Another flux calibration method was used than the one requested.
+    FLUXCALNOREF = 1 << 2  # No reference curve to check the flux calibration against.
+    PWVDEFAULT = 1 << 3  # The flux calibration used the default water vapor.
+    FLATNONE = 1 << 4  # Not corrected for the large-scale flat-field error.
+    FLATMODEL = 1 << 5  # That correction is from the model only (information).
+    SHIFTNONE = 1 << 6  # The fiber shifts of a camera could not be measured.
+    SHIFTSUBST = 1 << 7  # Several fiber blocks of a camera have a substitute shift.
+    WAVENONE = 1 << 8  # A spectrograph has no wavelength correction from the sky lines.
+    SATURATED = 1 << 9  # Many pixels of a camera are saturated.
+    SKYFAIL = 1 << 10  # No sky subtracted from the science fibers.
+    SCIUNRELIABLE = 1 << 11  # The SCI flux calibration was used, and is unreliable (SCIFLG).
+    CALIBPROBLEM = 1 << 12  # The calibrations used have a known problem (not set yet).
+
+    @classproperty
+    def COUNTS(cls):
+        """the flags that say something against the counts themselves"""
+        return cls.SHIFTNONE | cls.SHIFTSUBST | cls.SATURATED
+
+
+class FiberQuality(BaseBitmask):
+    """flags of a fiber (column drpqual of the SLITMAP), set in lvmdrp.qa.quality"""
+    SHIFTSUBSTB = 1 << 0  # Block extracted with a substitute shift, in b.
+    SHIFTSUBSTR = 1 << 1  # The same in r.
+    SHIFTSUBSTZ = 1 << 2  # The same in z.
+    WAVENONEB = 1 << 3  # No wavelength correction from the sky lines, in b.
+    WAVENONER = 1 << 4  # The same in r.
+    WAVENONEZ = 1 << 5  # The same in z.
+    NOSKYB = 1 << 6  # Good fiber without sky subtraction, in b.
+    NOSKYR = 1 << 7  # The same in r.
+    NOSKYZ = 1 << 8  # The same in z.
+
+
+# the flags of the exposure, in the card DRPQUAL
+QualityFlag = ExposureQuality
 
 
 class PixMask(BaseBitmask):

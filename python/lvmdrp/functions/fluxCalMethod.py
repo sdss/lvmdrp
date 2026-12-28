@@ -42,6 +42,7 @@ from lvmdrp import log
 
 from lvmdrp.core.plot import plt, create_subplots, save_fig
 from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.qa import quality
 
 description = "provides flux calibration tasks"
 
@@ -428,6 +429,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     expnum = fframe._header["EXPOSURE"]
     channel = fframe._header["CCD"]
     sci_secz = fframe._header["SCIAM"]
+    requested = method
 
     # set masked pixels to NaN
     fframe.apply_pixelmask()
@@ -496,6 +498,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     if method == "NONE":
         log.info("skipping flux calibration")
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
+        quality.record(fframe._header, "FLUXCALNONE", True, channel)
         fframe.writeFitsData(out_fframe)
         return fframe
 
@@ -634,6 +637,16 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         rss.add_header_comment("template matching, standard and science field calibration yield unreliable average sensitivity, skipping flux calibration")
 
     fframe.setHdrValue("FLUXCAL", method, "flux calibration method")
+    quality.record(fframe._header, "FLUXCALNONE", method == "NONE", channel)
+    quality.record(fframe._header, "FLUXCALFALLBACK", method not in (requested, "NONE"), channel)
+    if reference is not None:
+        quality.record(fframe._header, "FLUXCALNOREF", f"FRREFN{channel.upper()}" not in fframe._header, channel)
+    if method == "MOD" or (method == "SCI" and sci_scaled):
+        pwv = fframe._header.get("PWV_MED", -999.9)
+        quality.record(fframe._header, "PWVDEFAULT", not (np.isfinite(pwv) and pwv > 0), channel)
+    if method == "SCI" and f"SCIFLG{channel.upper()}" in fframe._header:
+        quality.record(fframe._header, "SCIUNRELIABLE",
+                       fframe._header[f"SCIFLG{channel.upper()}"] == "unreliable", channel)
 
     if method == "SCI" and fframe._header.get(f"SCIFLG{channel.upper()}") == "unreliable":
         log.warning(f"the SCI flux calibration applied in {channel} is unreliable")

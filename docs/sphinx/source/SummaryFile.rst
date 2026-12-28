@@ -75,6 +75,14 @@ Identification and DRP Status
      - ``DRPQUAL``
      - Overwrites a same-named column already present from the raw exposure
        metadata (see :ref:`summary-non-header-columns`); the header value wins.
+       The flags are listed in :ref:`summary-quality-flags`.
+   * - ``qaqual``
+     - ``QAQUAL``
+     - Quality of the raw data: ``GOOD`` or ``BAD``. It is ``GOOD`` unless a header
+       fix in ``lvmcore`` says otherwise.
+   * - ``qaflag``
+     - ``QAFLAG``
+     - Flags of the raw data, a string of bits (e.g. ``0010``), from the header fixes
    * - ``dpos``
      - ``DPOS``
      -
@@ -84,6 +92,163 @@ Identification and DRP Status
    * - ``obstime``
      - ``OBSTIME``
      -
+
+.. _summary-quality-flags:
+
+Quality Flags
+~~~~~~~~~~~~~
+
+Each step of the reduction records what it knows went wrong, for example that a channel has no
+flux calibration. The flags do not judge the finished spectra. A value is the sum of the flags
+that are set:
+
+- ``DRPQUAL`` (column ``drpqual``): the exposure
+- ``DRPQUALB``, ``DRPQUALR``, ``DRPQUALZ`` (columns ``drpqual_b``, ``drpqual_r``, ``drpqual_z``): each
+  channel, with the flags of all its spectrographs. If one is set, ``DRPQUAL`` says so.
+- the column ``drpqual`` of the ``SLITMAP``: each fiber
+
+**A flag that is not set means that there is no problem only if its check was made.** ``DRPCHK``,
+``DRPCHKB``, ``DRPCHKR`` and ``DRPCHKZ`` (columns ``drpchk``, ``drpchk_b``, ...) have the same bits, set
+where the check was made. All are -999 in the drpall for an exposure reduced before they existed.
+
+The limits are in :mod:`lvmdrp.qa.quality`.
+
+Exposure:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 60
+
+   * - Flag
+     - Value
+     - Meaning
+   * - ``CHANNELB``
+     - 1
+     - A flag is set in channel b (DRPQUALB)
+   * - ``CHANNELR``
+     - 2
+     - A flag is set in channel r (DRPQUALR)
+   * - ``CHANNELZ``
+     - 4
+     - A flag is set in channel z (DRPQUALZ)
+   * - ``RAWBAD``
+     - 8
+     - Marked as not good in the raw data (QAQUAL)
+   * - ``HDRDEFAULT``
+     - 16
+     - A value was missing in the raw header, a default was used
+   * - ``SCIPOSITION``
+     - 32
+     - Position of the science telescope not from its guider
+   * - ``SKYEPOSITION``
+     - 64
+     - Position of the SkyE telescope not from its guider
+   * - ``SKYWPOSITION``
+     - 128
+     - Position of the SkyW telescope not from its guider
+   * - ``NOPOSITION``
+     - 256
+     - Position of a telescope missing
+   * - ``FLUXCALMIXED``
+     - 512
+     - The channels are calibrated with different methods
+   * - ``SKYINPUT``
+     - 1024
+     - The sky model used a substitute for outside data (not set yet)
+   * - ``SKYFALLBACK``
+     - 2048
+     - Another sky method was used than the one requested
+
+Channel:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 60
+
+   * - Flag
+     - Value
+     - Meaning
+   * - ``FLUXCALNONE``
+     - 1
+     - Not flux calibrated
+   * - ``FLUXCALFALLBACK``
+     - 2
+     - Another flux calibration method was used than the one requested
+   * - ``FLUXCALNOREF``
+     - 4
+     - No reference curve to check the flux calibration against
+   * - ``PWVDEFAULT``
+     - 8
+     - The flux calibration used the default water vapor
+   * - ``FLATNONE``
+     - 16
+     - Not corrected for the large-scale flat-field error
+   * - ``FLATMODEL``
+     - 32
+     - That correction is from the model only (information)
+   * - ``SHIFTNONE``
+     - 64
+     - The fiber shifts of a camera could not be measured
+   * - ``SHIFTSUBST``
+     - 128
+     - Several fiber blocks of a camera have a substitute shift
+   * - ``WAVENONE``
+     - 256
+     - A spectrograph has no wavelength correction from the sky lines
+   * - ``SATURATED``
+     - 512
+     - Many pixels of a camera are saturated
+   * - ``SKYFAIL``
+     - 1024
+     - No sky subtracted from the science fibers
+   * - ``SCIUNRELIABLE``
+     - 2048
+     - The SCI flux calibration was used, and is unreliable (SCIFLG)
+   * - ``CALIBPROBLEM``
+     - 4096
+     - The calibrations used have a known problem (not set yet)
+
+Fiber:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 15 60
+
+   * - Flag
+     - Value
+     - Meaning
+   * - ``SHIFTSUBSTB``
+     - 1
+     - Block extracted with a substitute shift, in b
+   * - ``SHIFTSUBSTR``
+     - 2
+     - The same in r
+   * - ``SHIFTSUBSTZ``
+     - 4
+     - The same in z
+   * - ``WAVENONEB``
+     - 8
+     - No wavelength correction from the sky lines, in b
+   * - ``WAVENONER``
+     - 16
+     - The same in r
+   * - ``WAVENONEZ``
+     - 32
+     - The same in z
+   * - ``NOSKYB``
+     - 64
+     - Good fiber without sky subtraction, in b
+   * - ``NOSKYR``
+     - 128
+     - The same in r
+   * - ``NOSKYZ``
+     - 256
+     - The same in z
+
+To get the names of the flags::
+
+    from lvmdrp.utils.bitmask import ChannelQuality
+    ChannelQuality(18).get_name()        # 'FLUXCALFALLBACK,FLATNONE'
 
 Flux Calibration
 ~~~~~~~~~~~~~~~~~

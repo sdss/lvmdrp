@@ -8,6 +8,7 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from lvmdrp.utils.bitmask import ChannelQuality
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import flatgradient as fg
 
@@ -405,6 +406,14 @@ def test_select_exposures():
     keep = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
     assert not keep[:6].any()
     assert keep[6:].mean() > 0.97
+    # flags of the flux calibration leave an exposure in; saturation, in any channel, does not
+    table['drpqual'] = 1
+    for ch in 'brz':
+        table[f'drpqual_{ch}'] = ChannelQuality.FLUXCALFALLBACK.value
+    table.loc[0, 'drpqual_r'] |= ChannelQuality.SATURATED.value
+    again = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
+    assert not again[0]
+    assert (again[1:] == keep[1:]).all()
 
 
 def test_fit_flat_model_too_few_exposures():

@@ -26,6 +26,7 @@ from lvmdrp.core import dataproducts as dp
 from lvmdrp.core import extinction
 from lvmdrp.core.fit_profile import IFUGradient
 from lvmdrp.core.plot import plot_gradient_fit
+from lvmdrp.qa import quality
 
 from lvmdrp import __version__ as drpver
 
@@ -279,6 +280,7 @@ class RSS(FiberRows):
             for hdr in hdrs[1:]:
                 hdr_out.update(hdr._header)
             hdr_out["CCD"] = channel
+            quality.combine(hdr_out, [hdr._header for hdr in hdrs], spectrographs=True)
         else:
             hdr_out = None
             channel = None
@@ -290,6 +292,8 @@ class RSS(FiberRows):
             if channel is not None:
                 slitmap_out[f"ypix_{channel}"][spec_idx] = rsss[i]._slitmap[f"ypix_{channel}"][spec_idx]
             slitmap_out["fibstatus"][spec_idx] = rsss[i]._slitmap["fibstatus"][spec_idx]
+        if any("drpqual" in rss._slitmap.colnames for rss in rsss):
+            slitmap_out["drpqual"] = numpy.bitwise_or.reduce([quality.fiber_flags(rss._slitmap) for rss in rsss])
 
         return cls(
             data=data_out,
@@ -485,11 +489,17 @@ class RSS(FiberRows):
                 new_hdr.set(f'FLUXCAL{channel}', rss._header['FLUXCAL'],
                             f'flux calibration method of channel {channel.lower()}', after=after)
                 after = f'FLUXCAL{channel}'
+        quality.combine(new_hdr, [rss._header for rss in rsss])
+        methods = [rss._header['FLUXCAL'] for rss in rsss if 'FLUXCAL' in rss._header]
+        if len(methods) == len(rsss):
+            quality.record(new_hdr, 'FLUXCALMIXED', len(set(methods)) > 1)
 
         # update slitmap
         new_slitmap = rsss[0]._slitmap.copy()
         new_slitmap["ypix_r"] = rsss[1]._slitmap["ypix_r"]
         new_slitmap["ypix_z"] = rsss[2]._slitmap["ypix_z"]
+        if any("drpqual" in rss._slitmap.colnames for rss in rsss):
+            new_slitmap["drpqual"] = numpy.bitwise_or.reduce([quality.fiber_flags(rss._slitmap) for rss in rsss])
 
         # create RSS
         new_rss = RSS(

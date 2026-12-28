@@ -129,10 +129,10 @@ def test_similar_problems_together(redux):
 
 def test_frame_problems(redux):
     assert 'no frame table' in frame_problems(60100, DRPVER, redux_dir=redux).problem[0]
-    _frames(60100, redux, qaqual=('GOOD', 'BAD'), drpqual=(4194304, 0), NMISSING=1)
+    _frames(60100, redux, qaqual=('GOOD', 'BAD'), drpqual=(1, 0), NMISSING=1)
     text = ' | '.join(frame_problems(60100, DRPVER, redux_dir=redux).problem)
     assert '1 of 2 frames chosen' in text and 'marked BAD (QAQUAL): 1001' in text
-    assert 'flagged SATURATED (DRPQUAL): 1000' in text
+    assert 'flagged CHANNELB (DRPQUAL): 1000' in text
 
 
 def test_write_and_command(redux, tmp_path):

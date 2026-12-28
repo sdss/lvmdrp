@@ -1568,7 +1568,10 @@ def _collect_header_data(filename: str) -> dict:
     dict
         the extracted header key/values
     """
-    hdr_dict_mapping = {'drpver': 'DRPVER', 'drpqual': 'DRPQUAL', 'dpos': 'DPOS', 'object': 'OBJECT',
+    hdr_dict_mapping = {'drpver': 'DRPVER', 'drpqual': 'DRPQUAL', 'drpchk': 'DRPCHK',
+                        'drpqual_b': 'DRPQUALB', 'drpqual_r': 'DRPQUALR', 'drpqual_z': 'DRPQUALZ',
+                        'drpchk_b': 'DRPCHKB', 'drpchk_r': 'DRPCHKR', 'drpchk_z': 'DRPCHKZ',
+                        'qaqual': 'QAQUAL', 'qaflag': 'QAFLAG', 'dpos': 'DPOS', 'object': 'OBJECT',
                         'obstime': 'OBSTIME',
                         # flux calibration parameters
                         'std_mean_senb': 'STDSENMB', 'std_mean_senr': 'STDSENMR', 'std_mean_senz': 'STDSENMZ',
@@ -1753,12 +1756,19 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
             df[colname] = df[colname].fillna('None').astype(str)
         else:
             dtypes[colname] = dt
+    # quality flags: missing (-999) in frames reduced before they were recorded
+    for colname in ('drpqual', 'drpchk', *(f'{c}_{ch}' for c in ('drpqual', 'drpchk') for ch in 'brz')):
+        df[colname] = pd.to_numeric(df[colname]).fillna(-999)
+        dtypes[colname] = 'int64'
     df = df.astype(dtypes)
 
     # replace empty strings in object column with None
     df['object'] = df['object'].fillna('None')
     df['skye_name'] = df['skye_name'].fillna('None')
     df['skyw_name'] = df['skyw_name'].fillna('None')
+    # raw data quality: QAFLAG is a string of bits, with leading zeros
+    df['qaqual'] = df['qaqual'].fillna('None').astype(str)
+    df['qaflag'] = df['qaflag'].fillna('None').astype(str)
     # replace NaN values by invalid value -999 (NaNs will be casted to strings)
     df.fillna(-999, inplace=True)
 
@@ -1772,7 +1782,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     # set min column sizes for some columns
     min_itemsize = {'skye_name': 20, 'skyw_name': 20, 'location': 120, 'agcam_location': 120,
                     'object': 24, 'filename': 120, 'obstime': 23, 'drpver': 15,
-                    'fluxcal': 5, 'fluxcal_b': 5, 'fluxcal_r': 5, 'fluxcal_z': 5, 'sci_astsrc': 15, 'skye_astsrc': 15, 'skyw_astsrc': 15}
+                    'qaqual': 8, 'qaflag': 8, 'fluxcal': 5, 'fluxcal_b': 5, 'fluxcal_r': 5, 'fluxcal_z': 5, 'sci_astsrc': 15, 'skye_astsrc': 15, 'skyw_astsrc': 15}
     min_itemsize.update({colname: 12 for colname, (_, dt) in corrections.items() if dt == 'str'})
     min_itemsize.update({f'sci_flag_{channel}': 10 for channel in 'brz'})
 

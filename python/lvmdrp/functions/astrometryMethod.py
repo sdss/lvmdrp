@@ -12,6 +12,7 @@ from lvmdrp.core.image import loadImage
 from lvmdrp.core.astrometry import (load_guider_header, set_telescope_astrometry, set_fibers_astrometry, set_altaz_params,
                                     label_position_keywords, name_sky_fields, group_position_keywords)
 from lvmdrp.core.constants import FIDUCIAL_PLATESCALE
+from lvmdrp.qa import quality
 
 
 description = "Provides tasks for calculating astrometry"
@@ -58,6 +59,7 @@ def add_astrometry(in_image: str, out_image: str, in_agcsci_image: str, in_agcsk
 
         set_telescope_astrometry(tel, guider_hdr, org_img)
         set_altaz_params(tel, org_img)
+    quality.record_positions(org_img._header)
 
     # say in the header which keywords are the commanded (PO*) and reported (TE*) positions
     label_position_keywords(org_img)
