@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from lvmdrp.core import astrometry
+from lvmdrp.core import astrometry, fluxcal
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import imageMethod
 from lvmdrp.functions.fluxCalMethod import apply_fluxcal
@@ -51,7 +51,13 @@ def test_names_of_several_flags():
     ('STD', BAD, BAD, {'FLUXCALNONE'}),
     ('NONE', GOOD, GOOD, {'FLUXCALNONE'}),
 ])
-def test_apply_fluxcal_flags(tmp_path, requested, std, sci, flags):
+def test_apply_fluxcal_flags(tmp_path, monkeypatch, requested, std, sci, flags):
+    class NoTellurics:
+        """ the model of the atmosphere is in the calibration directory, which the tests do not have """
+        def match_to_data(self, wave, *args, **kwargs):
+            return np.ones(len(wave))
+
+    monkeypatch.setattr(fluxcal, 'TelluricCalculator', NoTellurics)
     h = _h_file(tmp_path / 'h.fits', std=std, sci=sci)
     fits.setval(h, 'BUNIT', value='electron / Angstrom')
     apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method=requested)
