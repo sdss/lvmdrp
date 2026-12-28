@@ -272,15 +272,13 @@ def test_run_skyml_runs_the_command_line(tmp_path, monkeypatch):
 
 
 def test_the_copy_of_lvmskyml():
-    """ the copy says where it is from, and has the files the sky step needs, data files included """
+    """ the copy says where it is from, and is complete, data files and the steps for a new model included """
     from lvmdrp.core.skygaia import LVMSKYML_DIR
-    from lvmdrp.external.sync_lvmskyml import EXCLUDE
     source = xsky.lvmskyml_source()
     assert source['repository'].endswith('sdss/lvmskyml') and len(source['commit']) == 40
-    for name in ('LICENSE', 'src/lvmskyml/cli.py', 'src/lvmskyml/medians/data/GAIA3_G.vot',
+    for name in ('LICENSE', 'README.md', 'src/lvmskyml/cli.py', 'src/lvmskyml/prediction/train.py', 'src/lvmskyml/medians/data/GAIA3_G.vot',
                  'src/lvmskyml/medians/data/lco_extinction.txt'):
         assert (LVMSKYML_DIR / name).is_file()
-    assert not [name for name in EXCLUDE if (LVMSKYML_DIR / name).exists()]
 
 
 HEADER = {'SCIAM': 1.5, 'SKYEAM': 1.0, 'SKYWAM': 2.0}

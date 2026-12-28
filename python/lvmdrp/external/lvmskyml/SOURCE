@@ -1,4 +1,4 @@
-Unmodified copy of part of the lvmskyml repository -- DO NOT EDIT these files in lvmdrp.
+Unmodified copy of the lvmskyml package -- DO NOT EDIT these files in lvmdrp.
 Change lvmskyml instead and run python -m lvmdrp.external.sync_lvmskyml again.
 
 repository:  https://github.com/sdss/lvmskyml
@@ -7,5 +7,4 @@ commit:      656a0a1176f3b39d491ec2757fd36d7a3fcf042c
 commit date: 2026-12-25 16:45:17 -0600
 subject:     Use substitutes when outside data are missing for one exposure
 copied:      2026-12-28
-files:       LICENSE, src/lvmskyml
-excluded:    src/lvmskyml/check.py, src/lvmskyml/prediction/train.py, src/lvmskyml/prediction/wavelengths.py, src/lvmskyml/subtraction/__main__.py, src/lvmskyml/subtraction/block/__main__.py, src/lvmskyml/subtraction/block/_worker.py, src/lvmskyml/subtraction/block/reconstruction.py
+files:       LICENSE, README.md, src/lvmskyml

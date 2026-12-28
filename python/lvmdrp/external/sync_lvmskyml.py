@@ -2,9 +2,9 @@
 #
 """Copy the lvmskyml sky-subtraction code into lvmdrp.
 
-lvmdrp carries an unmodified copy of the parts of lvmskyml
-(https://github.com/sdss/lvmskyml) that its sky subtraction needs: the package
-without the modules in EXCLUDE, which only train or check models or run batches.
+lvmdrp carries an unmodified copy of the lvmskyml package
+(https://github.com/sdss/lvmskyml): the sky subtraction, and the steps that make
+a new model, which README.md there describes.  Its tests are not copied.
 
 The copy lives in python/lvmdrp/external/lvmskyml/ and must never be edited in
 lvmdrp: fixes go into lvmskyml and are brought over by running this module again.
@@ -33,17 +33,7 @@ import tempfile
 
 
 # what is copied, relative to the lvmskyml repository root
-MEMBERS = ["LICENSE", "src/lvmskyml"]
-# modules that the sky subtraction of one exposure does not use
-EXCLUDE = {
-    "src/lvmskyml/check.py",
-    "src/lvmskyml/prediction/train.py",
-    "src/lvmskyml/prediction/wavelengths.py",
-    "src/lvmskyml/subtraction/__main__.py",
-    "src/lvmskyml/subtraction/block/__main__.py",
-    "src/lvmskyml/subtraction/block/_worker.py",
-    "src/lvmskyml/subtraction/block/reconstruction.py",
-}
+MEMBERS = ["LICENSE", "README.md", "src/lvmskyml"]
 
 DEST = pathlib.Path(__file__).resolve().parent / "lvmskyml"
 
@@ -61,15 +51,14 @@ def sync(repo, ref, dest=DEST):
 
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            members = [m for m in tar.getmembers() if m.name not in EXCLUDE]
-            tar.extractall(tmp, members=members, filter="data")
-        n_files = sum(1 for m in members if m.isfile())
+            tar.extractall(tmp, filter="data")
+            n_files = sum(1 for m in tar.getmembers() if m.isfile())
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(tmp, dest)
 
     (dest / "SOURCE").write_text(
-        "Unmodified copy of part of the lvmskyml repository -- DO NOT EDIT these files in lvmdrp.\n"
+        "Unmodified copy of the lvmskyml package -- DO NOT EDIT these files in lvmdrp.\n"
         "Change lvmskyml instead and run python -m lvmdrp.external.sync_lvmskyml again.\n"
         "\n"
         "repository:  https://github.com/sdss/lvmskyml\n"
@@ -79,7 +68,6 @@ def sync(repo, ref, dest=DEST):
         f"subject:     {git(repo, 'show', '-s', '--format=%s', commit)}\n"
         f"copied:      {datetime.date.today().isoformat()}\n"
         f"files:       {', '.join(MEMBERS)}\n"
-        f"excluded:    {', '.join(sorted(EXCLUDE))}\n"
     )
     print(f"copied {n_files} files from lvmskyml {commit[:8]} ({ref}) to {dest}")
     return commit

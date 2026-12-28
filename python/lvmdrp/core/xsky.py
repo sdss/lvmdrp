@@ -2,8 +2,8 @@
 #
 """Run lvmskyml's machine-learning sky subtraction (SkyML) for lvmdrp.
 
-lvmdrp carries an unmodified copy of the parts of lvmskyml (https://github.com/sdss/lvmskyml)
-it needs, in ``external/lvmskyml`` (see ``external/sync_lvmskyml.py``).  This module runs
+lvmdrp carries an unmodified copy of lvmskyml (https://github.com/sdss/lvmskyml) in
+``external/lvmskyml`` (see ``external/sync_lvmskyml.py``).  This module runs
 lvmskyml's own sky subtraction on an lvmCFrame and reads back what
 ``functions/skyMethod.py`` needs to write the SFrame.
 

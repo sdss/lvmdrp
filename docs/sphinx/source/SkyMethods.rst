@@ -125,9 +125,10 @@ master calibrations: first its ``SHA256SUMS``, then the files listed there, whic
 it then checks against the list. A version without ``SHA256SUMS`` at Utah is not
 downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 
-**The lvmskyml code** is part of lvmdrp: an unmodified copy of the parts it needs, in
+**The lvmskyml code** is part of lvmdrp: an unmodified copy of the package, in
 ``python/lvmdrp/external/lvmskyml``. Its ``SOURCE`` file names the commit. Changes are made
-in lvmskyml and brought over with ``python -m lvmdrp.external.sync_lvmskyml``.
+in lvmskyml and brought over with ``python -m lvmdrp.external.sync_lvmskyml``. It includes
+the steps that make a new model, described in its ``README.md``.
 
 **Network access,** for outside data, each kept in a cache once obtained:
 
