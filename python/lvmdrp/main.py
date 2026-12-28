@@ -7,7 +7,7 @@ import yaml
 import shutil
 import traceback
 import pandas as pd
-from typing import Union, List
+from typing import Union, List, Optional
 from collections.abc import Iterator
 from functools import lru_cache
 from pprint import pformat
@@ -34,7 +34,7 @@ from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame
 from lvmdrp.functions.rssMethod import (determine_wavelength_solution, create_pixel_table, apply_fiberflat,
                                         resample_wavelength, shift_wave_skylines, join_spec_channels, stack_spectrographs)
 from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
-from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames
+from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames, record_no_correction
 from lvmdrp.core import fluxcal
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
@@ -1353,6 +1353,75 @@ def reduce_1d(mjd, calibrations, expnums=None, cameras=CAMERAS, replace_with_nan
                 create_pixel_table(in_rss=xframe_path, out_rss=wframe_path, in_waves=mwave_paths, in_lsfs=mlsf_paths)
 
 
+def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal_method: str = 'MOD',
+                      skip_waveres: bool = False, skip_fluxcal: bool = False) -> Optional[lvmCFrame]:
+    """ Run the steps from the lvmFrames of an exposure to its lvmCFrame, which is not written.
+
+    These are the sky for the flux calibration, the resampling, the flux calibration, the joining
+    of the channels and the measurement of the large-scale flat-field error from the sky lines
+    (header keywords of the lvmCFrame).
+
+    Returns the lvmCFrame, or None if the flux calibration is skipped or there is nothing to join.
+    """
+    if skip_waveres:
+        log.info("skipping flux-calibration sky and wavelength resampling")
+    else:
+        for channel in "brz":
+            frame_path = path.full('lvm_frame', mjd=mjd, tileid=tileid, drpver=drpver, expnum=expnum, kind=f'Frame-{channel}')
+            ssci_path = path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
+                                kind='s', camera=channel, imagetype=imagetyp, expnum=expnum)
+            hsci_path = path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
+                                kind='h', camera=channel, imagetype=imagetyp, expnum=expnum)
+
+            # sky for the flux calibration
+            with Timer(name='Combine Sky '+ssci_path, logger=log.info):
+                combine_skies(in_rss=frame_path, out_rss=ssci_path)
+
+            # resample wavelength into uniform grid along fiber IDs for science and sky fibers
+            with Timer(name='Resample '+hsci_path, logger=log.info):
+                resample_wavelength(in_rss=ssci_path,  out_rss=hsci_path, wave_range=SPEC_CHANNELS[channel], wave_disp=0.5, convert_to_density=True)
+
+
+    if skip_fluxcal:
+        log.info("skipping flux calibration")
+        return None
+
+    hsci_all_bands = [path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver, kind='h',
+                            camera=channel, imagetype=imagetyp, expnum=expnum) for channel in "brz"]
+
+    # #The model stellar atmosphere spectra selection
+    model_selection(hsci_all_bands, GAIA_CACHE_DIR=get_gaia_cache_dir())
+
+    for channel in "brz":
+        hsci_path = path.full('lvm_anc', mjd=mjd, tileid=tileid, drpver=drpver,
+                            kind='h', camera=channel, imagetype=imagetyp, expnum=expnum)
+        # use resampled frames for flux calibration in each camera, using standard stars observed in the spec telescope
+        #  and field stars found in the sci ifu
+        # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
+        with Timer(name='Fluxcal '+hsci_path, logger=log.info):
+            fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
+            fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
+
+            # flux-calibrate each channel
+            fframe_path = path.full("lvm_frame", mjd=mjd, drpver=drpver, tileid=tileid, expnum=expnum, kind=f'FFrame-{channel}')
+            apply_fluxcal(in_rss=hsci_path, out_fframe=fframe_path, method=fluxcal_method)
+
+    # stitch channels
+    fframe_paths = sorted(path.expand('lvm_frame', mjd=mjd, tileid=tileid, drpver=drpver, kind='FFrame-?', expnum=expnum))
+    if len(fframe_paths) == 0:
+        log.error('No fframe files found.  Cannot join spectrograph channels. Exiting pipeline.')
+        return None
+
+    with Timer(name=f'Join Channels {expnum}', logger=log.info):
+        cframe = join_spec_channels(in_fframes=fframe_paths, out_cframe=None, use_weights=True)
+
+    # measure the large-scale flat-field error from the sky lines (header keywords only, #268)
+    with Timer(name=f'Sky-line planes {expnum}', logger=log.info):
+        measure_cframe(cframe, raise_errors=False)
+
+    return cframe
+
+
 def _flatgrad_name(filename: str) -> str:
     """ The name of a test copy of a frame corrected for the flat-field gradient: <name>.flatgrad.fits[.gz] """
     for ext in ('.fits.gz', '.fits'):
@@ -1375,7 +1444,8 @@ def science_reduction(expnum: int,
                       skip_skysub: bool = False,
                       skip_drpall: bool = False,
                       skip_flatgrad: bool = False,
-                      flatgrad_direct: bool = False,
+                      flatgrad_direct: bool = True,
+                      flatgrad_cframe: bool = False,
                       from_cframe: bool = False,
                       from_frame: bool = False,
                       new_cframe: bool = False,
@@ -1391,22 +1461,26 @@ def science_reduction(expnum: int,
     passed to :func:`quick_sky_subtraction`; they normally come from the
     ``reduction_steps.science_reduction`` section of lvmdrp.yaml.
 
+    The exposure is corrected for the large-scale flat-field error (unless
+    ``skip_flatgrad``): the error is measured from the sky lines of a first lvmCFrame,
+    which is not written, every fiber of the lvmFrames is corrected, and the steps after
+    the lvmFrames are repeated (see :func:`lvmdrp.functions.flatgradient.correct_frames`).
+    With ``flatgrad_direct`` the correction is what the exposure's own sky lines show, or
+    the model of the epoch where they can't be used; without it always the model. If
+    neither is possible the reduction goes on, and the headers say that the exposure was
+    not corrected. ``flatgrad_cframe`` corrects the science fibers of the lvmCFrame
+    instead, with the model of the ffactor epoch.
+
     With ``from_cframe``, the reduction starts from the existing lvmCFrame: the
-    sky-line planes are measured (unless already in its header), the large-scale
-    flat-field correction is applied (unless ``skip_flatgrad``), the lvmCFrame is
-    replaced, and the sky subtraction and drpall update follow as usual. With
-    ``new_cframe`` as well, the corrected frames are written next to the originals
+    sky-line planes are measured (unless already in its header), the lvmCFrame is
+    corrected only with ``flatgrad_cframe``, and the sky subtraction and drpall update
+    follow as usual. With ``new_cframe`` as well, the frames are written next to the originals
     as ``lvmCFrame-<expnum>.flatgrad.fits`` and ``lvmSFrame-<expnum>.flatgrad.fits``,
     the originals are left as they are, and the drpall is not updated (for testing).
 
-    With ``from_frame``, the reduction starts from the existing lvmFrames: every fiber
-    of each channel is corrected for the large-scale flat-field error measured in the
-    sky lines of the existing lvmCFrame, with the model of the epoch if there is one
-    (``flatgrad_direct`` uses the exposure's own measurements; see
-    :func:`lvmdrp.functions.flatgradient.correct_frames`). A correction already in the
-    lvmFrames is replaced, not added to. The steps after the lvmFrames are then run
-    again (flux-calibration sky, resampling, flux calibration, joining, sky subtraction,
-    drpall), and the lvmCFrame correction is not applied.
+    With ``from_frame``, the reduction starts from the existing lvmFrames, corrected with
+    what was measured in the existing lvmCFrame. A correction already in the lvmFrames is
+    replaced, not added to. The steps after the lvmFrames are then run again.
 
     Returns:
         True if the reduction reached its end; None if it stopped early (an error or
@@ -1428,9 +1502,6 @@ def science_reduction(expnum: int,
     if from_frame:
         log.info("starting from the existing lvmFrames: skipping all steps before them")
         skip_2d = skip_1d = skip_wavecal = True
-        if not skip_flatgrad:
-            log.info("the correction goes into the lvmFrames: the lvmCFrame correction is not applied")
-            skip_flatgrad = True
 
     if debug_mode:
         aperture_extraction = True
@@ -1508,7 +1579,6 @@ def science_reduction(expnum: int,
 
             xsci_path = path.full("lvm_anc", drpver=drpver, kind="x", imagetype=sci["imagetyp"], **sci)
             wsci_path = path.full("lvm_anc", drpver=drpver, kind="w", imagetype=sci["imagetyp"], **sci)
-            ssci_path = path.full("lvm_anc", drpver=drpver, kind="s", imagetype=sci["imagetyp"], **sci)
             hsci_path = path.full("lvm_anc", drpver=drpver, kind="h", imagetype=sci["imagetyp"], **sci)
             lsci_path = path.full("lvm_anc", drpver=drpver, kind="l", imagetype=sci["imagetyp"], **sci)
             os.makedirs(os.path.dirname(hsci_path), exist_ok=True)
@@ -1567,77 +1637,41 @@ def science_reduction(expnum: int,
             with Timer(name='Thermal Shifts '+frame_path, logger=log.info):
                 shift_wave_skylines(in_frame=frame_path, out_frame=frame_path)
 
-    if from_frame:
-        frame_paths = {channel: path.full('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
-                                          expnum=sci_expnum, kind=f'Frame-{channel}') for channel in 'brz'}
+    # the correction of the lvmFrames for the large-scale flat-field error (#268)
+    frame_paths = {channel: path.full('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
+                                      expnum=sci_expnum, kind=f'Frame-{channel}') for channel in 'brz'}
+    correct_kwargs = dict(mjd=sci_mjd, drpver=drpver, from_sandbox=from_sandbox, direct=flatgrad_direct)
+    calibrate_kwargs = dict(expnum=sci_expnum, mjd=sci_mjd, tileid=sci_tileid, imagetyp=sci_imagetyp,
+                            fluxcal_method=fluxcal_method)
+    correct = not skip_flatgrad and not flatgrad_cframe
+    if from_frame and correct:
+        # measured before, in the existing lvmCFrame
         with Timer(name='Frame correction '+cframe_path, logger=log.info):
-            corrected = correct_frames(frame_paths, cframe_path, mjd=sci_mjd, drpver=drpver,
-                                       from_sandbox=from_sandbox, direct=flatgrad_direct)
-        if corrected is None:
-            log.error(f'the lvmFrames of exposure {sci_expnum} were not corrected; stopping')
-            return
+            correct_frames(frame_paths, cframe_path, **correct_kwargs)
 
-    if skip_waveres:
-            log.info("skipping flux-calibration sky and wavelength resampling")
-    else:
-        for channel in "brz":
-            frame_path = path.full('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver, expnum=sci_expnum, kind=f'Frame-{channel}')
-            ssci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
-                                kind='s', camera=channel, imagetype=sci_imagetyp, expnum=expnum)
-            hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
-                                kind='h', camera=channel, imagetype=sci_imagetyp, expnum=expnum)
+    cframe = _frames_to_cframe(skip_waveres=skip_waveres, skip_fluxcal=skip_fluxcal, **calibrate_kwargs)
+    if cframe is None and not skip_fluxcal:
+        return
 
-            # sky for the flux calibration
-            with Timer(name='Combine Sky '+ssci_path, logger=log.info):
-                combine_skies(in_rss=frame_path, out_rss=ssci_path)
-
-            # resample wavelength into uniform grid along fiber IDs for science and sky fibers
-            with Timer(name='Resample '+hsci_path, logger=log.info):
-                resample_wavelength(in_rss=ssci_path,  out_rss=hsci_path, wave_range=SPEC_CHANNELS[channel], wave_disp=0.5, convert_to_density=True)
-
-
-    if skip_fluxcal:
-        log.info("skipping flux calibration")
-    else:
-        hsci_all_bands = [path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver, kind='h',
-                                camera=channel, imagetype=sci_imagetyp, expnum=expnum) for channel in "brz"]
-
-        # #The model stellar atmosphere spectra selection
-        model_selection(hsci_all_bands, GAIA_CACHE_DIR=get_gaia_cache_dir())
-
-        for channel in "brz":
-            hsci_path = path.full('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
-                                kind='h', camera=channel, imagetype=sci_imagetyp, expnum=expnum)
-            # use resampled frames for flux calibration in each camera, using standard stars observed in the spec telescope
-            #  and field stars found in the sci ifu
-            # mode='GAIA' -> old behavior; 'model' -> new version with the spectra from the Pollux library
-            with Timer(name='Fluxcal '+hsci_path, logger=log.info):
-                fluxcal_standard_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
-                fluxcal_sci_ifu_stars(hsci_path, GAIA_CACHE_DIR=get_gaia_cache_dir())
-
-                # flux-calibrate each channel
-                fframe_path = path.full("lvm_frame", mjd=sci_mjd, drpver=drpver, tileid=sci_tileid, expnum=sci_expnum, kind=f'FFrame-{channel}')
-                apply_fluxcal(in_rss=hsci_path, out_fframe=fframe_path, method=fluxcal_method)
-
-        # stitch channels
-        fframe_paths = sorted(path.expand('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver, kind='FFrame-?', expnum=sci_expnum))
-        if len(fframe_paths) == 0:
-            log.error('No fframe files found.  Cannot join spectrograph channels. Exiting pipeline.')
-            return
-
-        with Timer(name='Join Channels '+cframe_path, logger=log.info):
-            cframe = join_spec_channels(in_fframes=fframe_paths, out_cframe=None, use_weights=True)
-
-        # measure the large-scale flat-field error from the sky lines (header keywords only, #268)
-        with Timer(name='Sky-line planes '+cframe_path, logger=log.info):
-            measure_cframe(cframe, raise_errors=False)
-
-        # correct the large-scale flat-field error with the model of the ffactor epoch, if there is one (#268)
+    if cframe is not None:
         if skip_flatgrad:
             log.info("skipping the large-scale flat-field correction")
-        else:
+        elif flatgrad_cframe:
             with Timer(name='Flat-field gradient '+cframe_path, logger=log.info):
                 correct_cframe(cframe, mjd=sci_mjd, drpver=drpver, from_sandbox=from_sandbox, direct=flatgrad_direct)
+        elif skip_waveres:
+            log.warning("the resampling is skipped: the large-scale flat-field correction is not applied")
+        elif not from_frame:
+            # measured in this first lvmCFrame, which is not written; the steps after the lvmFrames are then repeated
+            with Timer(name='Frame correction '+cframe_path, logger=log.info):
+                corrected = correct_frames(frame_paths, header=cframe._header, **correct_kwargs)
+            if corrected is None:
+                record_no_correction(cframe, direct=flatgrad_direct)
+            else:
+                log.info("repeating the steps after the lvmFrames with the corrected lvmFrames")
+                cframe = _frames_to_cframe(**calibrate_kwargs)
+                if cframe is None:
+                    return
 
         log.info(f"writing output RSS to {os.path.basename(cframe_path)}")
         cframe.writeFitsData(cframe_path)
@@ -1650,9 +1684,7 @@ def science_reduction(expnum: int,
         if 'HIERARCH SKYPLANE Z GX' not in cframe._header:
             with Timer(name='Sky-line planes '+cframe_path, logger=log.info):
                 measure_cframe(cframe, raise_errors=False)
-        if skip_flatgrad:
-            log.info("skipping the large-scale flat-field correction")
-        else:
+        if flatgrad_cframe and not skip_flatgrad:
             with Timer(name='Flat-field gradient '+cframe_path, logger=log.info):
                 correct_cframe(cframe, mjd=sci_mjd, drpver=drpver, from_sandbox=from_sandbox, direct=flatgrad_direct)
         if new_cframe:
@@ -1739,7 +1771,8 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             skip_waveres: bool = False, skip_fluxcal: bool = False, skip_skysub: bool = False,
             skip_drpall: bool = False, use_nightly_cals: bool = False, use_untagged_cals: bool = False,
             clean_ancillary: bool = False, debug_mode: bool = False, force_run: bool = False,
-              force_excluded: bool = False, skip_flatgrad: bool = False, flatgrad_direct: bool = False,
+              force_excluded: bool = False, skip_flatgrad: bool = False, flatgrad_direct: bool = True,
+              flatgrad_cframe: bool = False,
               from_cframe: bool = False, from_frame: bool = False, new_cframe: bool = False,
               calib_dir: str = None, sky_method: str = None) -> dict:
     """ Run the quick DRP
@@ -1787,13 +1820,16 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
     force_excluded : bool, optional
         Flag to force reductions of exposures listed in $LVMCORE_DIR/etc/exclude-exposures.yaml, by default False
     skip_flatgrad : bool, optional
-        Skip the large-scale flat-field correction of the lvmCFrames (applied when the model files of the
-        ffactor epoch exist), by default False
+        Skip the large-scale flat-field correction, by default False
     flatgrad_direct : bool, optional
-        Also apply the direct fit of the flat-field error left after the model, by default False
+        Correct each exposure with what its own sky lines show, and with the model of the epoch only where
+        they can't be used; if False, always with the model, by default True
+    flatgrad_cframe : bool, optional
+        Instead of the lvmFrames, correct the science fibers of the lvmCFrames, with the model files of the
+        ffactor epoch, by default False
     from_cframe : bool, optional
-        Start from the existing lvmCFrames: measure, correct the flat-field gradient and replace them,
-        then redo the sky subtraction and the drpall update, by default False
+        Start from the existing lvmCFrames: redo the sky subtraction and the drpall update (and, with
+        flatgrad_cframe, the correction of the lvmCFrames before them), by default False
     from_frame : bool, optional
         Start from the existing lvmFrames: correct every fiber for the large-scale flat-field error
         measured in the lvmCFrame (with the model of the epoch, if there is one), then redo the sky
@@ -1877,6 +1913,7 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                     force_excluded=force_excluded,
                     skip_flatgrad=skip_flatgrad,
                     flatgrad_direct=flatgrad_direct,
+                    flatgrad_cframe=flatgrad_cframe,
                     from_cframe=from_cframe,
                     from_frame=from_frame,
                     new_cframe=new_cframe,
@@ -2005,6 +2042,7 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                                         skip_drpall=skip_drpall,
                                         skip_flatgrad=skip_flatgrad,
                                         flatgrad_direct=flatgrad_direct,
+                                        flatgrad_cframe=flatgrad_cframe,
                                         from_cframe=from_cframe,
                                         from_frame=from_frame,
                                         new_cframe=new_cframe,

@@ -57,16 +57,6 @@ skyMethod
    :undoc-members:
    :show-inheritance:
 
-.. _api-cubeMethod:
-
-cubeMethod
-^^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.cubeMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-astrometryMethod:
 
 astrometryMethod
@@ -107,32 +97,12 @@ headerMethod
    :undoc-members:
    :show-inheritance:
 
-.. _api-plotMethod:
-
-plotMethod
-^^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.plotMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-commandMethod:
 
 commandMethod
 ^^^^^^^^^^^^^
 
 .. automodule:: lvmdrp.functions.commandMethod
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. _api-specialMethod:
-
-specialMethod
-^^^^^^^^^^^^^
-
-.. automodule:: lvmdrp.functions.specialMethod
    :members:
    :undoc-members:
    :show-inheritance:
@@ -253,26 +223,6 @@ spectrum1d
    :undoc-members:
    :show-inheritance:
 
-.. _api-cube:
-
-cube
-^^^^
-
-.. automodule:: lvmdrp.core.cube
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-.. _api-apertures:
-
-apertures
-^^^^^^^^^
-
-.. automodule:: lvmdrp.core.apertures
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 .. _api-astrometry:
 
 astrometry
@@ -329,6 +279,26 @@ fluxcal
 ^^^^^^^
 
 .. automodule:: lvmdrp.core.fluxcal
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. _api-geocoronal:
+
+geocoronal
+^^^^^^^^^^
+
+.. automodule:: lvmdrp.core.geocoronal
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. _api-geocoronal-build:
+
+geocoronal_build
+^^^^^^^^^^^^^^^^
+
+.. automodule:: lvmdrp.core.geocoronal_build
    :members:
    :undoc-members:
    :show-inheritance:

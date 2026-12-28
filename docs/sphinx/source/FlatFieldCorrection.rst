@@ -11,19 +11,13 @@ K-mirror angle and time. The pipeline measures this in every science exposure an
 - **Measurement**, in every science reduction: the strength of bright airglow lines, which
   should be nearly uniform across the IFU, is fitted with a plane and three spectrograph factors,
   and the result goes into the frame header and the drpall.
-- **Correction**: each exposure is divided by a *model* of that error, predicted for its
-  conditions from model files fitted per epoch, and optionally by what its own sky lines still
-  show (the *direct step*).
+- **Correction**, also in every science reduction: each exposure is corrected with what its own
+  sky lines show (the *direct step*). Where they can't be used, it is corrected with a *model* of
+  the error, predicted for its conditions from model files fitted per calibration epoch.
 
-Two ways of using this are available, and are being tested against each other:
-
-- **Flats with spectrograph factors** (the flats of the earlier releases, whose spectrograph
-  factors are measured from science exposures): a normal ``drp run`` corrects the lvmCFrame with
-  models fitted per ffactor epoch. This is the method of the correction applied to 1.3.2 to make
-  ``redux/1.4.0-alpha``.
-- **Flats from the twilights alone**: science is reduced once, the models are fitted per
-  calibration epoch, and the reduction is repeated from the lvmFrames with ``--from-frame``, which
-  corrects every fiber before the flux calibration (see `Flats from the twilights alone`_).
+This is meant for master flats made from the twilights alone (see `Flats from the twilights
+alone`_). Flats that include spectrograph factors measured from science exposures can instead be
+used with ``--flatgrad-cframe``, which corrects the lvmCFrame with models fitted per ffactor epoch.
 
 The code is in :mod:`lvmdrp.functions.flatgradient`.
 
@@ -107,42 +101,63 @@ The model epochs are of one of two kinds, and the two ways of applying the corre
 different ones:
 
 - ``--epochs calibration``: the calibration epochs, for flats made from the twilights alone; used
-  by ``drp run --from-frame``.
+  by a normal ``drp run``.
 - ``--epochs ffactor`` (the default): the ffactor epochs, for flats that include the spectrograph
-  factors measured from science exposures; used by the lvmCFrame correction of a normal
-  ``drp run``.
+  factors measured from science exposures; used by ``drp run --flatgrad-cframe``.
+
+The exposures fitted may have been corrected already: what was applied to them is added back to
+what their sky lines still show.
 
 
 Applying the correction
 -----------------------
 
-**In a normal** ``drp run``, after the flux calibration and the joining of the channels, the
-lvmCFrame is measured and then corrected with the model files of its ffactor epoch, if they exist
-(:func:`~lvmdrp.functions.flatgradient.correct_cframe`): the science fibers are divided by the
-predicted factors times the plane. What was applied is recorded as ``HIERARCH FLATGRAD ...`` cards;
-a frame already corrected is left as it is. ``--skip-flatgrad`` leaves the correction out.
+**In a normal** ``drp run``, the lvmFrames are flux calibrated and joined into a first lvmCFrame,
+which is not written. The error is measured in it, and every fiber of each channel's lvmFrame is
+corrected (:func:`~lvmdrp.functions.flatgradient.correct_frames`): all fibers, including the sky and
+standard-star fibers, are divided by the spectrograph factors, and the science fibers also by the
+plane. The steps after the lvmFrames (flux-calibration sky, resampling, flux calibration, joining)
+are then repeated, and the final lvmCFrame and the sky subtraction follow.
 
-**With** ``--from-frame``, the reduction starts from the existing lvmFrames: every fiber of each
-channel, including the sky and standard-star fibers, is divided by the spectrograph factors, and
-the science fibers also by the plane, with the model of the exposure's calibration epoch
-(:func:`~lvmdrp.functions.flatgradient.correct_frames`). The steps after the lvmFrames are then run
-again: flux-calibration sky, resampling, flux calibration, joining and sky subtraction. The
-correction is recorded as ``HIERARCH FFCORR ...`` cards in each lvmFrame, so that a rerun replaces
-it rather than adding to it.
+**What is applied** depends on what the exposure has:
 
-**The direct step** (``--flatgrad-direct``): after the model, what the exposure's own fitted lines
-still show is divided out as well, if the b and z planes agree to within 1.5 %/10 mm (otherwise
-the model alone is used); r takes the mean of the b and z planes, averaged with its own OH plane
-where that agrees. For an epoch without model files, ``--from-frame --flatgrad-direct`` uses the
-measured errors directly.
+.. list-table::
+   :header-rows: 1
 
-**With** ``--from-cframe``, the reduction starts from the existing lvmCFrame, corrects it as a
-normal run does, and redoes the sky subtraction; with ``--new-cframe`` as well, the corrected
-frames are written beside the originals as ``*.flatgrad.fits`` and the originals are kept.
+   * - Exposure
+     - Correction
+     - ``FFCORR SOURCE``
+   * - The lines in b and z are well measured: in enough fibers, and with an error of the plane of
+       at most 1 %/10 mm (from the scatter between the fibers)
+     - its own measurement; r takes the mean of the b and z planes, averaged with its own OH plane
+       where that agrees, and the factors from its own lines
+     - ``direct``
+   * - The lines are not well measured, but the calibration epoch has model files
+     - the model
+     - ``model``
+   * - Neither
+     - none; the reduction goes on, and ``FFCORR REASON`` says why
+     - ``none``
 
-If there is no model for an exposure, or the correction fails, this is logged and the frame is
-left as it is. The drpall records what was applied to each exposure: ``ffcorr_*`` columns with the
-values, the model file and its identifier, and the source of the correction.
+What was applied is recorded as ``HIERARCH FFCORR ...`` cards in each lvmFrame and in the frames made
+from it, and in the ``ffcorr_*`` columns of the drpall, with the model file and its identifier. The
+``SKYPLANE`` cards of the final lvmCFrame are measured after the correction, so they show what is left.
+
+The b and z planes can differ. A difference of more than 1.5 %/10 mm after the model gives a warning in
+the log, and is recorded as ``FFCORR GUARD``, but the measurement is used.
+
+**Options:**
+
+- ``--skip-flatgrad`` measures the error, but does not correct it.
+- ``--no-flatgrad-direct`` always uses the model, and leaves an exposure without one uncorrected.
+- ``--from-frame`` starts from the existing lvmFrames and lvmCFrame, for example after new model files
+  were made. A correction already in the lvmFrames is replaced, not added to.
+- ``--from-cframe`` starts from the existing lvmCFrame and redoes the sky subtraction. With
+  ``--new-cframe`` as well, the frames are written beside the originals as ``*.flatgrad.fits`` and the
+  originals are kept.
+- ``--flatgrad-cframe`` corrects the science fibers of the lvmCFrame, with the model of the ffactor
+  epoch, instead of the lvmFrames (:func:`~lvmdrp.functions.flatgradient.correct_cframe`). This is
+  recorded as ``HIERARCH FLATGRAD ...`` cards. It is refused if the lvmFrames were already corrected.
 
 **Checking a correction:** the planes of the held-out lines (``SKYPLANE ROH ...``,
 ``SKYPLANE ZOH ...`` and the ``skyplane_roh_*``, ``skyplane_zoh_*`` columns) should be close to
@@ -153,7 +168,7 @@ about 0.5 %/10 mm remain even when the correction is right.
 Flats from the twilights alone
 ------------------------------
 
-With master flats made from the twilights alone, science is reduced twice:
+With master flats made from the twilights alone:
 
 1. Make the master twilight flats of each calibration epoch, from its twilight nights in the
    epochs file::
@@ -165,17 +180,16 @@ With master flats made from the twilights alone, science is reduced twice:
        drp calibrations build-calib-set --out <set> --flats-from <label> -e <epoch>
        drp run -m <mjd> --calib-dir <set>
 
-   This writes the sky-line measurements into the headers and the drpall; with no model files in
-   the set, nothing is corrected yet, and the flux calibration still lacks the spectrograph
-   factors, so these frames are not final.
-3. Fit the model of each calibration epoch into the set::
+   Each exposure is corrected with its own sky lines. With no model files in the set, those whose
+   lines can't be used stay uncorrected (``ffcorr_source`` is ``none`` in the drpall).
+3. To correct these as well, fit the model of each calibration epoch into the set::
 
        drp calibrations fit-fiberflat-gradient --drpver <label> --epochs calibration \
            --shared-from <dir> --epoch-terms c0,t1 --out-dir <set>
 
-4. Reduce again from the lvmFrames::
+4. Reduce them again from the lvmFrames::
 
-       drp run -m <mjd> --calib-dir <set> --from-frame --flatgrad-direct
+       drp run -e <expnum> --calib-dir <set> --from-frame
 
    This is much faster than a full reduction, since it starts from the lvmFrames.
 
@@ -204,5 +218,5 @@ Things to know
 
 - The model is not extrapolated in time: after the last night of an epoch's data, the value at
   that night is used.
-- An epoch needs science nights before its model can be fitted; until then, use the direct step
-  alone (``--from-frame --flatgrad-direct``).
+- An epoch needs science nights before its model can be fitted; until then only the direct step
+  is possible.
