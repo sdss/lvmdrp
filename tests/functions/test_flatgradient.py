@@ -143,6 +143,17 @@ def test_fit_plane_too_few_fibers():
     assert fg.fit_plane(x, y, np.ones(50), np.ones(50, dtype=int)) is None
 
 
+def test_fit_plane_without_a_spectrograph():
+    """ a masked camera leaves its factor undetermined, so there is no result """
+    rng = np.random.default_rng(5)
+    x, y = _positions(1500, rng)
+    spec = rng.integers(1, 4, size=1500)
+    z = 50.0 * _throughput(x, y, spec) * (1 + 0.01 * rng.standard_normal(1500))
+    assert fg.fit_plane(x, y, z, spec) is not None
+    for lost in (1, 2, 3):
+        assert fg.fit_plane(x, y, np.where(spec == lost, np.nan, z), spec) is None
+
+
 def test_sky_fiber_factors():
     rng = np.random.default_rng(5)
     spec = np.tile([1, 2, 3], 20)

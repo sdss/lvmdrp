@@ -75,6 +75,8 @@ CLIP_SIGMA = 4.0
 # fewest fibers for a plane fit, and per spectrograph for sky-fiber factors
 MIN_FIBERS = 100
 MIN_SKY_FIBERS = 5
+# fewest fibers of each spectrograph for a plane fit
+MIN_SPECTROGRAPH_FIBERS = 30
 SKY_IFUS = ('SkyE', 'SkyW')
 
 
@@ -169,12 +171,14 @@ def fit_plane(x: np.ndarray, y: np.ndarray, z: np.ndarray, spec: np.ndarray,
         (normalized to a mean of 1), sp1, sp2 and sp3 (the mean of the model
         over the fibers of each spectrograph, relative to the mean over all
         fibers, %), rms (the rms residual per fiber, %) and n (the number of
-        fibers fitted); None if fewer than `min_fibers` fibers are usable.
+        fibers fitted); None if fewer than `min_fibers` fibers are usable, or fewer than
+        `MIN_SPECTROGRAPH_FIBERS` of a spectrograph (e.g. a masked camera): its factor is then not
+        determined, and takes the other factors and the plane with it.
     """
     x, y, z = (np.asarray(a, dtype=float) for a in (x, y, z))
     spec = np.asarray(spec, dtype=int)
     good = np.isfinite(z) & (z > 0) & np.isfinite(x) & np.isfinite(y)
-    if good.sum() < min_fibers:
+    if good.sum() < min_fibers or min(np.sum(good & (spec == s)) for s in (1, 2, 3)) < MIN_SPECTROGRAPH_FIBERS:
         return None
 
     def _fit(sel):

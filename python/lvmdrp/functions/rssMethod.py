@@ -1478,6 +1478,36 @@ def shift_wave_skylines(in_frame: str, out_frame: str, dwave: float = 8.0, skyli
         label=f"skylineshift_{channel}")
 
 
+def mask_uncalibrated_cameras(in_frame: str) -> List[str]:
+    """Masks the fibers of the cameras that lack a bias, pixel flat, pixel mask or gain, in place
+
+    Those cameras are reduced without the missing calibration, so that every step finds the frames it
+    expects; their spectra are not good enough to be kept
+    (:func:`lvmdrp.qa.quality.record_missing_calibrations`).
+
+    Parameters
+    ----------
+    in_frame : str
+        path of the lvmFrame of a channel, written again only if a camera has to be masked
+
+    Returns
+    -------
+    list of str
+        the cameras masked
+    """
+    channel = fits.getheader(in_frame)["CCD"][0]
+    slitmap = Table.read(in_frame, hdu="SLITMAP")
+    fibers = quality.uncalibrated_fibers(slitmap, channel)
+    if not fibers.any():
+        return []
+    cameras = [f"{channel}{i}" for i in numpy.unique(slitmap["spectrographid"][fibers])]
+    log.error(f"masking {', '.join(cameras)} in {os.path.basename(in_frame)}: a calibration is missing")
+    frame = lvmFrame.from_file(in_frame)
+    frame._mask[fibers] = True
+    frame.writeFitsData(in_frame)
+    return cameras
+
+
 # TODO:
 # * merge arc_wave and arc_lsfs into lvmArc product, change variable name to in_arc
 # @skip_on_missing_input_path(["in_rss", "in_waves", "in_lsfs"])

@@ -32,6 +32,7 @@ from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame
                                           extract_spectra)
 
 from lvmdrp.functions.rssMethod import (determine_wavelength_solution, create_pixel_table, apply_fiberflat,
+                                        mask_uncalibrated_cameras,
                                         resample_wavelength, shift_wave_skylines, join_spec_channels, stack_spectrographs)
 from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames, record_no_correction
@@ -1355,6 +1356,19 @@ def reduce_1d(mjd, calibrations, expnums=None, cameras=CAMERAS, replace_with_nan
                 create_pixel_table(in_rss=xframe_path, out_rss=wframe_path, in_waves=mwave_paths, in_lsfs=mlsf_paths)
 
 
+def _check_calibrations(calibs: dict, skip_2d: bool = False, skip_1d: bool = False, skip_wavecal: bool = False):
+    """ Stops the reduction if a kind of calibration needed is missing for all cameras or channels.
+
+    ``calibs`` are the paths of :func:`lvmdrp.utils.paths.get_calib_paths`; the steps skipped need none.
+    """
+    needed = [] if skip_2d else ["bias", "pixflat", "pixmask"]
+    needed += [] if skip_1d else ["centroids", "sigmas"]
+    needed += [] if skip_wavecal else ["wave", "lsf", "fiberflat_twilight"]
+    missing = [kind for kind in needed if not any(os.path.isfile(file) for file in calibs.get(kind, {}).values())]
+    if missing:
+        raise stopped.ReductionStopped(f"no calibration files for any camera: {', '.join(missing)}")
+
+
 def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal_method: str = 'MOD',
                       skip_waveres: bool = False, skip_fluxcal: bool = False,
                       fluxcal_reference: Optional[str] = None) -> Optional[lvmCFrame]:
@@ -1571,6 +1585,11 @@ def science_reduction(expnum: int,
     for r in pformat(calibs).split("\n"):
         log.info(r)
 
+    # a wrong setup rather than a problem of one camera (a camera that lacks a file is masked)
+    _check_calibrations(calibs, skip_2d=skip_2d, skip_1d=skip_1d, skip_wavecal=skip_wavecal)
+    if fibermap is None and not skip_2d:
+        raise stopped.ReductionStopped('no fiber table: lvmcore has no metrology/lvm_fiducial_fibermap.yaml')
+
     # make sure only one exposure number is being reduced
     # sci_metadata.query("expnum == @sci_expnum", inplace=True)
     sci_metadata.sort_values("camera", inplace=True)
@@ -1619,6 +1638,7 @@ def science_reduction(expnum: int,
         mwave_groups = group_calib_paths(calibs["wave"])
         mlsf_groups = group_calib_paths(calibs["lsf"])
 
+        masked = []
         for channel in "brz":
             xsci_paths = sorted(path.expand('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
                                             kind='x', camera=f'{channel}[123]', imagetype=sci_imagetyp, expnum=expnum))
@@ -1649,6 +1669,11 @@ def science_reduction(expnum: int,
             # correct thermal shift in wavelength direction
             with Timer(name='Thermal Shifts '+frame_path, logger=log.info):
                 shift_wave_skylines(in_frame=frame_path, out_frame=frame_path)
+
+            # cameras without all their calibrations
+            masked += mask_uncalibrated_cameras(frame_path)
+        if len(masked) == len(CAMERAS):
+            raise stopped.ReductionStopped('no camera has its bias, pixel flat, pixel mask and gain')
 
     # the correction of the lvmFrames for the large-scale flat-field error (#268)
     frame_paths = {channel: path.full('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,

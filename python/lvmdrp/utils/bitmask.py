@@ -188,11 +188,12 @@ class ChannelQuality(BaseBitmask):
     SKYFAIL = 1 << 10  # No sky subtracted from the science fibers.
     SCIUNRELIABLE = 1 << 11  # The SCI flux calibration was used, and is unreliable (SCIFLG).
     CALIBPROBLEM = 1 << 12  # The calibrations used have a known problem (not set yet).
+    CALIBMISSING = 1 << 13  # A camera without bias, pixel flat, pixel mask or gain, which is masked.
 
     @classproperty
     def COUNTS(cls):
         """the flags that say something against the counts themselves"""
-        return cls.SHIFTNONE | cls.SHIFTSUBST | cls.SATURATED
+        return cls.SHIFTNONE | cls.SHIFTSUBST | cls.SATURATED | cls.CALIBMISSING
 
 
 class FiberQuality(BaseBitmask):
@@ -206,6 +207,9 @@ class FiberQuality(BaseBitmask):
     NOSKYB = 1 << 6  # Good fiber without sky subtraction, in b.
     NOSKYR = 1 << 7  # The same in r.
     NOSKYZ = 1 << 8  # The same in z.
+    CALIBMISSINGB = 1 << 9  # Masked, no bias, pixel flat, pixel mask or gain, in b.
+    CALIBMISSINGR = 1 << 10  # The same in r.
+    CALIBMISSINGZ = 1 << 11  # The same in z.
 
 
 # the flags of the exposure, in the card DRPQUAL

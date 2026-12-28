@@ -5,14 +5,18 @@
 import numpy as np
 import pytest
 from astropy.io import fits
+from astropy.table import Table
 
 from lvmdrp.core import fluxcal
-from lvmdrp.core.rss import RSS
-from lvmdrp.functions import imageMethod
+from lvmdrp import main
+from lvmdrp.core.rss import RSS, lvmFrame
+from lvmdrp.functions import fluxCalMethod, imageMethod
 from lvmdrp.functions.fluxCalMethod import apply_fluxcal
+from lvmdrp.functions.rssMethod import mask_uncalibrated_cameras
 from lvmdrp.main import read_fibermap
 from lvmdrp.qa import quality
 from lvmdrp.utils.bitmask import ChannelQuality, ExposureQuality, FiberQuality
+from lvmdrp.utils.stopped import ReductionStopped
 
 from test_fluxcal_fallback import BAD, GOOD, _h_file
 
@@ -28,8 +32,9 @@ def test_flag_values_do_not_change():
             (ExposureQuality, 'CHANNELB CHANNELR CHANNELZ RAWBAD HDRDEFAULT SCIPOSITION SKYEPOSITION SKYWPOSITION '
                               'NOPOSITION FLUXCALMIXED SKYINPUT SKYFALLBACK SENSBR SENSRZ'),
             (ChannelQuality, 'FLUXCALNONE FLUXCALFALLBACK FLUXCALNOREF PWVDEFAULT FLATNONE FLATMODEL SHIFTNONE '
-                             'SHIFTSUBST WAVENONE SATURATED SKYFAIL SCIUNRELIABLE CALIBPROBLEM'),
-            (FiberQuality, 'SHIFTSUBSTB SHIFTSUBSTR SHIFTSUBSTZ WAVENONEB WAVENONER WAVENONEZ NOSKYB NOSKYR NOSKYZ')):
+                             'SHIFTSUBST WAVENONE SATURATED SKYFAIL SCIUNRELIABLE CALIBPROBLEM CALIBMISSING'),
+            (FiberQuality, 'SHIFTSUBSTB SHIFTSUBSTR SHIFTSUBSTZ WAVENONEB WAVENONER WAVENONEZ NOSKYB NOSKYR NOSKYZ '
+                           'CALIBMISSINGB CALIBMISSINGR CALIBMISSINGZ')):
         assert {f.name: f.value for f in kind} == {name: 2**i for i, name in enumerate(names.split())}
 
 
@@ -216,6 +221,106 @@ def test_positions(changes, flags):
     assert _names(header) == flags
 
 
+@pytest.mark.parametrize('lost, missing', [
+    ('', ''), ('bias', 'bias'), ('flat', 'pixel flat'), ('mask', 'pixel mask'), ('gain', 'gain'),
+    ('mask gain bias flat', 'gain, pixel mask, bias, pixel flat')])
+@pytest.mark.parametrize('imagetyp', ['object', 'flat'])
+def test_missing_calibrations(tmp_path, monkeypatch, imagetyp, lost, missing):
+    """ a science frame that lacks a calibration is flagged, with its fibers; other frames are not """
+    monkeypatch.setattr(imageMethod, 'save_fig', lambda *a, **k: None)
+    for name in ('plot_detrend', 'plot_error', 'plot_strips'):
+        monkeypatch.setattr(imageMethod, name, lambda *a, **k: None)
+    header = fits.Header({'EXPOSURE': 1, 'CCD': 'r2', 'IMAGETYP': imagetyp, 'EXPTIME': 900.0, 'OBSERVAT': 'LCO',
+                          'MJD': 60000, 'SMJD': 60000, 'OBSTIME': '2023-02-25T03:00:00.000'})
+    for i in range(1, 5):
+        header[f'RDNOISE{i}'] = 3.0
+        if 'gain' not in lost:
+            header[f'GAIN{i}'] = 2.7
+    raw = np.full((4080, 4120), 1000, dtype='uint16') + (np.arange(4120) % 3).astype('uint16')
+    # raw frames are in a directory named after the MJD
+    (tmp_path / '60000').mkdir()
+    name = tmp_path / '60000' / 'sdR-s-r2-00000001.fits'
+    fits.PrimaryHDU(raw, header=header).writeto(name)
+    files = {}
+    for kind, value in (('bias', 0.), ('flat', 1.), ('mask', 0.)):
+        files[kind] = str(tmp_path / f'{kind}.fits')
+        if kind not in lost:
+            data = np.full((4080, 4086), value, dtype='float32')
+            fits.HDUList([fits.PrimaryHDU(data), fits.ImageHDU(np.zeros(data.shape, 'uint8'), name='BADPIX')]).writeto(files[kind])
+    pre, out = str(tmp_path / 'p.fits'), str(tmp_path / 'd.fits')
+    imageMethod.preproc_raw_frame(in_image=str(name), out_image=pre, in_mask=files['mask'], overscan_model='const')
+    slitmap = read_fibermap(as_hdu=True)
+    imageMethod.detrend_frame(in_image=pre, out_image=out, in_bias=files['bias'], in_pixelflat=files['flat'],
+                              in_slitmap=slitmap, reject_cr=False)
+    with fits.open(out) as hdul:
+        header, table = hdul[0].header, Table(hdul['SLITMAP'].data)
+    flagged = quality.uncalibrated_fibers(table, 'r')
+    if imagetyp == 'object' and lost:
+        assert _names(header, 'r') == {'CALIBMISSING'} and header['R2 CALIB MISSING'] == missing
+        assert (flagged == (table['spectrographid'] == 2)).all()
+    else:
+        assert _names(header, 'r') == set() and 'R2 CALIB MISSING' not in header and not flagged.any()
+    assert ('CALIBMISSING' in _names(header, 'r', checks=True)) == (imagetyp == 'object')
+    assert not quality.uncalibrated_fibers(table, 'b').any() and 'drpqual' not in slitmap.columns.names
+
+
+@pytest.mark.parametrize('imagetyp', ['object', 'flat'])
+def test_header_fixes_not_applied(tmp_path, monkeypatch, imagetyp):
+    """ stops a science exposure only """
+    def fix(*args, **kwargs):
+        raise ValueError('bad fix')
+    monkeypatch.setattr(imageMethod, 'apply_hdrfix', fix)
+    header = fits.Header({'CCD': 'r1', 'IMAGETYP': imagetyp, 'MJD': 60000, 'OBSTIME': '2023-02-25T03:00:00.000'})
+    (tmp_path / '60000').mkdir()
+    name = tmp_path / '60000' / 'sdR-s-r1-00000001.fits'
+    fits.PrimaryHDU(np.zeros((10, 10), 'uint16'), header=header).writeto(name)
+    # without EXPTIME a frame that is not refused fails in the next step
+    with pytest.raises(ReductionStopped if imagetyp == 'object' else KeyError, match='bad fix' if imagetyp == 'object' else 'EXPTIME'):
+        imageMethod.preproc_raw_frame(in_image=str(name), out_image=str(tmp_path / 'p.fits'))
+
+
+def test_mask_uncalibrated_cameras(tmp_path):
+    """ the fibers of the camera are masked, the others stay, and a frame without a flag is not written """
+    nfib, npix = 1944, 20
+    slitmap = read_fibermap(as_table=True)
+    trace = Table({'FUNC': ['poly'] * nfib, 'XMIN': np.zeros(nfib, int), 'XMAX': np.full(nfib, npix - 1), 'COEFF': np.ones((nfib, 2))})
+
+    def write(name, slitmap):
+        frame = lvmFrame(data=np.ones((nfib, npix), 'float32'), error=np.ones((nfib, npix), 'float32'),
+                         mask=np.zeros((nfib, npix), bool), cent_trace=trace, width_trace=trace, wave_trace=trace, lsf_trace=trace,
+                         header=fits.Header({'CCD': 'z', 'BUNIT': 'electron'}), slitmap=slitmap, superflat=np.ones((nfib, npix), 'float32'))
+        frame.writeFitsData(str(tmp_path / name))
+        return tmp_path / name
+
+    good = write('good.fits', slitmap)
+    before = good.read_bytes()
+    assert mask_uncalibrated_cameras(str(good)) == [] and good.read_bytes() == before
+    rows = np.asarray(slitmap['spectrographid']) == 3
+    quality.flag_fibers(slitmap, 'CALIBMISSING', rows, 'z')
+    quality.flag_fibers(slitmap, 'CALIBMISSING', ~rows, 'b')
+    bad = write('bad.fits', slitmap)
+    assert mask_uncalibrated_cameras(str(bad)) == ['z3']
+    with fits.open(bad) as hdul:
+        assert ((hdul['MASK'].data != 0).all(axis=1) == rows).all() and ((hdul['MASK'].data != 0).any(axis=1) == rows).all()
+        assert (np.isnan(hdul['FLUX'].data).all(axis=1) == rows).all() and (hdul['FLUX'].data[~rows] == 1).all()
+
+
+def test_calibrations_missing_for_all_cameras(tmp_path):
+    """ a wrong setup stops the exposure, one camera without a file does not """
+    kinds = ('bias', 'pixflat', 'pixmask', 'centroids', 'sigmas', 'wave', 'lsf', 'fiberflat_twilight')
+    calibs = {kind: {c: str(tmp_path / f'{kind}-{c}.fits') for c in ('b1', 'b2')} for kind in kinds}
+    with pytest.raises(ReductionStopped, match='any camera: bias, pixflat, pixmask, centroids'):
+        main._check_calibrations(calibs)
+    main._check_calibrations({}, skip_2d=True, skip_1d=True, skip_wavecal=True)
+    for kind in kinds:
+        (tmp_path / f'{kind}-b2.fits').touch()
+    main._check_calibrations(calibs)
+    (tmp_path / 'wave-b2.fits').unlink()
+    main._check_calibrations(calibs, skip_wavecal=True)
+    with pytest.raises(ReductionStopped, match='any camera: wave$'):
+        main._check_calibrations(calibs, skip_2d=True)
+
+
 @pytest.mark.parametrize('nrows, value, flagged', [(50, 65535, True), (50, 65534, False), (10, 65535, False)])
 def test_saturated(tmp_path, monkeypatch, nrows, value, flagged):
     """ pixels at the largest raw value set the flag above 1% of the CCD, and are not masked """
@@ -237,3 +342,26 @@ def test_saturated(tmp_path, monkeypatch, nrows, value, flagged):
         # this raw frame has no TRIMSEC and BIASSEC
         assert _names(hdul[0].header) == {'HDRDEFAULT'} | ({'CHANNELR'} if flagged else set())
         assert np.isfinite(hdul[0].data[100:100 + nrows, 10:2000]).all()
+
+
+@pytest.mark.parametrize('lost', [0, 1, 2])
+def test_standard_star_without_data(tmp_path, monkeypatch, lost):
+    """ a star on a masked camera is left out in all channels, and the others keep their own spectra """
+    monkeypatch.setattr(fluxcal, 'gaia_ids_without_xp_continuous', lambda ids: [])
+    files = [_h_file(tmp_path / f'lvm-hobject-{c}-00000001.fits', GOOD, GOOD, channel=c) for c in 'brz']
+    fibers = RSS.from_file(files[0])._header['STD*FIB'].values()
+    stars = [(i + 1, fiber, 100 + i, 1.0, 1.0, 10.0 * i) for i, fiber in enumerate(list(fibers)[:3])]
+    monkeypatch.setattr(fluxcal, 'retrieve_header_stars', lambda rss: list(stars))
+    for ic, file in enumerate(files):
+        with fits.open(file, mode='update') as hdul:
+            rows = [int(np.flatnonzero(hdul['SLITMAP'].data['orig_ifulabel'] == s[1])[0]) for s in stars]
+            for i, row in enumerate(rows):
+                hdul[0].data[row] = 1000.0 * (i + 1) if (i, ic) != (1, lost) else np.nan
+    monkeypatch.setattr(RSS, 'eval_master_sky', lambda self: RSS(data=np.zeros_like(self._data)))
+    _, nns, gaia_ids, names, spectra, _, normalized, errors, lsf, original, zenith, left = fluxCalMethod.prepare_spec(files)
+    assert (nns, gaia_ids, zenith) == ([1, 3], [100, 102], [0.0, 20.0])
+    assert names == [stars[0][1], stars[2][1]] and left == [stars[0], stars[2]]
+    for kind in (spectra, normalized, errors, lsf, original):
+        assert [len(channel) for channel in kind] == [2, 2, 2]
+    for channel in original:
+        assert np.median(channel[1]) / np.median(channel[0]) == pytest.approx(3.0, rel=1e-3)

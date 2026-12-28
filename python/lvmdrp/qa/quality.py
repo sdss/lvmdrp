@@ -128,7 +128,7 @@ def flag_fibers(slitmap, name, fibers, channel):
     slitmap : astropy.table.Table
         the slitmap, changed in place
     name : str
-        'SHIFTSUBST', 'WAVENONE' or 'NOSKY'
+        'SHIFTSUBST', 'WAVENONE', 'NOSKY' or 'CALIBMISSING'
     fibers : array_like
         boolean mask or indices of the rows
     channel : str
@@ -144,6 +144,39 @@ def fiber_flags(slitmap):
     if 'drpqual' in slitmap.colnames:
         return np.array(slitmap['drpqual'], dtype='int32')
     return np.zeros(len(slitmap), dtype='int32')
+
+
+def record_missing_calibrations(header, missing, slitmap=None):
+    """Records what a science frame of one camera lacks to be calibrated
+
+    Added to what an earlier step recorded: the pixel mask and the gain are used before the bias and the
+    pixel flat. The camera is reduced without them, and masked in the lvmFrame. Frames that are not science
+    exposures are left alone: the calibrations are made from frames that don't have all of them yet.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        header of the camera frame; the names go into ``<camera> CALIB MISSING``
+    missing : list of str
+        what is missing, e.g. ``['bias']``
+    slitmap : astropy.table.Table, optional
+        slitmap of the frame, in which the fibers of the camera are flagged
+    """
+    if str(header.get('IMAGETYP')).lower() != 'object':
+        return
+    camera = header['CCD']
+    card = f'{camera.upper()} CALIB MISSING'
+    missing = [name for name in header.get(card, '').split(', ') if name] + list(missing)
+    if missing:
+        header[f'HIERARCH {card}'] = (', '.join(missing), 'camera masked')
+        if slitmap is not None:
+            flag_fibers(slitmap, 'CALIBMISSING', np.asarray(slitmap['spectrographid']) == int(camera[1]), camera[0])
+    record(header, 'CALIBMISSING', bool(missing), camera[0])
+
+
+def uncalibrated_fibers(slitmap, channel):
+    """Boolean mask of the fibers whose camera lacks a calibration, see :func:`record_missing_calibrations`"""
+    return (fiber_flags(slitmap) & int(FiberQuality[f'CALIBMISSING{channel.upper()}'])) != 0
 
 
 def record_block_shifts(header, slitmap, substituted, channel, spectrograph):

@@ -44,6 +44,7 @@ from lvmdrp.core.rss import RSS
 from lvmdrp.core.spectrum1d import _spec_from_lines, _cross_match
 from lvmdrp.core.tracemask import TraceMask
 from lvmdrp.utils.hdrfix import apply_hdrfix
+from lvmdrp.utils.stopped import ReductionStopped
 from lvmdrp.utils.convert import dateobs_to_sjd, correct_sjd
 from lvmdrp.utils.timer import Timer
 
@@ -1548,12 +1549,17 @@ def preproc_raw_frame(
         org_img._header = apply_hdrfix(sjd, hdr=org_img._header) or org_img._header
     except ValueError as e:
         log.error(f"cannot apply header fix: {e}")
+        # a science exposure may then have a wrong target or be marked as bad without our knowing
+        if str(assume_imagetyp or org_img._header.get("IMAGETYP")).lower() == "object":
+            raise ReductionStopped(f"cannot apply the header fixes: {e}") from e
 
     org_header = org_img.getHeader()
     camera = org_header["CCD"]
 
     # whether a value is missing in the header and a default is used
     header_default = False
+    # what a science frame can't do without
+    missing = []
 
     # assume imagetyp or not
     if assume_imagetyp:
@@ -1605,7 +1611,8 @@ def preproc_raw_frame(
         log.info(f"using given GAIN = {assume_gain} (e-/ADU)")
         gain = numpy.asarray(assume_gain)
     elif not org_header[f"{gain_prefix}?"]:
-        log.warning(f"assuming GAIN = {gain.tolist()} (e-/ADU)")
+        log.error(f"no GAIN in the header, assuming {gain.tolist()} (e-/ADU)")
+        missing.append('gain')
         org_img.add_header_comment(f"assuming default GAINs = {gain.tolist()}")
         header_default = True
     else:
@@ -1744,6 +1751,8 @@ def preproc_raw_frame(
         log.info(f"loading master pixel mask from {os.path.basename(in_mask)}")
         master_mask = loadImage(in_mask)._mask.astype(bool)
     else:
+        if not in_mask:
+            missing.append('pixel mask')
         master_mask = numpy.zeros_like(proc_img._data, dtype=bool)
 
     # create pixel mask on the original image
@@ -1771,6 +1780,7 @@ def preproc_raw_frame(
                    nsaturated / proc_img._mask.size > quality.MAX_SATURATED_FRACTION, camera[0])
     quality.record(proc_img._header, "RAWBAD", proc_img._header.get("QAQUAL", "GOOD") != "GOOD")
     quality.record(proc_img._header, "HDRDEFAULT", header_default)
+    quality.record_missing_calibrations(proc_img._header, missing)
 
     # set drp tag version
     proc_img.setHdrValue("DRPVER", DRPVER, comment='data reduction pipeline software tag')
@@ -2088,6 +2098,10 @@ def detrend_frame(
     else:
         log.warning("no slitmap information to be added")
         detrended_img.add_header_comment("no slitmap information to be added")
+
+    # a science frame that lacks a calibration is masked in the lvmFrame
+    missing = [name for name, file in (("bias", in_bias), ("pixel flat", in_pixelflat)) if not file or not os.path.isfile(file)]
+    quality.record_missing_calibrations(detrended_img._header, missing, detrended_img._slitmap)
 
     # add calibrations used to header
     detrended_img.add_header_comment(f"{in_bias}, bias used for {camera}")

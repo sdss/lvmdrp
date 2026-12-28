@@ -232,6 +232,9 @@ Channel:
    * - ``CALIBPROBLEM``
      - 4096
      - The calibrations used have a known problem (not set yet)
+   * - ``CALIBMISSING``
+     - 8192
+     - A camera has no bias, pixel flat, pixel mask or gain; its fibers are masked
 
 Fiber:
 
@@ -268,6 +271,15 @@ Fiber:
      - The same in r
    * - ``NOSKYZ``
      - 256
+     - The same in z
+   * - ``CALIBMISSINGB``
+     - 512
+     - Masked, the camera has no bias, pixel flat, pixel mask or gain, in b
+   * - ``CALIBMISSINGR``
+     - 1024
+     - The same in r
+   * - ``CALIBMISSINGZ``
+     - 2048
      - The same in z
 
 To get the names of the flags::

@@ -872,8 +872,9 @@ def prepare_spec(in_rss, width=3):
             error_tmp = rss_tmp._error[fibidx[0], :]
             lsf_tmp = rss_tmp._lsf[fibidx[0], :]
             # check_bad_fluxes[f'fiber_{b}'].append(fiber)
-            if np.nanmean(spec_tmp) < 100:
-                log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
+            # without any data if its camera is masked
+            if not np.isfinite(spec_tmp).any() or np.nanmean(spec_tmp) < 100:
+                log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e- or is masked, skipping")
                 # check_bad_fluxes[f'good_flux_{b}'].append(False)
                 if b > 0:
                     for ind_b in range(b):
@@ -887,6 +888,7 @@ def prepare_spec(in_rss, width=3):
                         del std_errors_all_bands[ind_b][idx]
                         del lsf_all_bands[ind_b][idx]
                         del std_spectra_all_bands[ind_b][idx]
+                        del std_spectra_orig_all_bands[ind_b][idx]
                         del gaia_ids_all_bands[ind_b][idx]
                         del nns_all_bands[ind_b][idx]
                 # #rss.add_header_comment(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
@@ -959,6 +961,9 @@ def prepare_spec(in_rss, width=3):
         fibers_all_bands.append(fibers)
         gaia_ids_all_bands.append(gaia_ids)
         nns_all_bands.append(nns)
+
+    # the stars left, in the order of the spectra
+    stds = [s for s in stds if s[1] in fibers]
 
     return (
         w,
@@ -2136,9 +2141,10 @@ def standard_sensitivity(stds, rss, GAIA_CACHE_DIR, ext, res, plot=False, width=
         # subtract sky spectrum and divide by exptime
         spec = rss._data[fibidx[0], :]
         # lsf = rss._lsf[fibidx[0], :]
-        if np.nanmean(spec) < 100:
-            log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
-            rss.add_header_comment(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
+        # without any data if its camera is masked
+        if not np.isfinite(spec).any() or np.nanmean(spec) < 100:
+            log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e- or is masked, skipping")
+            rss.add_header_comment(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e- or is masked, skipping")
             continue
 
         spec = (rss._data[fibidx[0],:] - master_sky._data[fibidx[0],:])/exptime  #TODO: check exptime?
