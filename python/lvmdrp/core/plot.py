@@ -718,23 +718,6 @@ def plot_gradient_fit(slitmap, z, gradient_model, factors_model, telescope=None,
     return axs
 
 
-def plot_radial_gradient_fit(slitmap, z, gradient_model, telescope=None, marker_size=15, labels=True, axs=None):
-
-    gradient_model_ = gradient_model.copy()
-    gradient_model_ /= gradient_model_.mean()
-
-    if axs is None:
-        _, axs = plt.subplots(1, 3, figsize=(15, 4), sharex=True, sharey=True, layout="constrained")
-    if labels:
-        titles = ["Gradient model", "Original image", "Corrected image"]
-        [axs[i].set_title(titles[i], loc="left", fontsize="large") for i, ax in enumerate(axs)]
-    ifus = [gradient_model_, z, z/gradient_model_]
-    for i in range(len(ifus)):
-        ifu_view(slitmap, z=ifus[i], telescope=telescope, ax=axs[i], marker_size=marker_size)
-
-    return axs
-
-
 def plot_flatfield_validation(fframe, cwaves, dwave=8, coadd_method="average", labels=True, axs=None):
 
     if axs is None:
