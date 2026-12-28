@@ -1,7 +1,7 @@
 .. _gaia-data:
 
-Gaia Data for Flux Calibration
-==============================
+Gaia Data for Flux Calibration and Sky Subtraction
+==================================================
 
 Flux calibration uses Gaia DR3 stars as references:
 
@@ -24,6 +24,32 @@ spectra. Only if every route fails is the exposure stopped. The cache is ``$SAS_
 or ``$LVM_GAIA_CACHE_DIR`` if it is set, whichever calibration directory is used;
 ``envcheck`` shows where it is.
 
+.. _gaia-data-sky:
+
+Gaia Data for Sky Subtraction
+-----------------------------
+
+The ``skyml-block`` sky method uses the G magnitudes of all the Gaia DR3 stars in each fiber,
+of any brightness, to find the fibers without starlight. The sky step asks for them, after
+flux calibration, and keeps them in the same cache, one file for each exposure
+(``lvmGAIA-sources-<expnum>.fits``). The file is valid only for the same fiber positions. These
+routes are asked in turn, each three times, until one answers; the stars are the same from each:
+
+1. MAST;
+2. the ESA archive, as an asynchronous job;
+3. Gaia@AIP, as an asynchronous job;
+4. the Gaia DR3 bulk files at ESA, which depend on no query service. This takes a minute or
+   more for each exposure, and reads up to about 1 GB; only the stars in the fibers are kept.
+
+If every route fails, the exposure falls back to the sky method ``farlines_nearcont`` (see
+:doc:`SkyMethods`); reduce it again later to get the default sky.
+
+``drp gaia-cache --fetch`` retrieves them in advance (below). The exact fiber positions are not
+known before the reduction, so it keeps all the stars of the three fields, a little larger than
+the IFUs, in ``lvmGAIA-field-<expnum>.fits``, and the sky step takes from them those in the
+fibers without asking any service. Before a large reduction this is recommended: the services
+refuse queries when many exposures ask at the same time.
+
 Retrieving the Gaia Data in Advance
 -----------------------------------
 
@@ -43,8 +69,9 @@ standard stars), then check what is missing:
 
 This changes nothing. It writes two tables in the current directory,
 ``gaia_cache_exposures.csv`` (one row per good science exposure: its standard stars and
-field stars, how many of their spectra are missing, and whether its field-star lists are
-there) and ``gaia_cache_nights.csv`` (one row per night). To retrieve what is missing:
+field stars, how many of their spectra are missing, and whether its field-star lists and
+the stars for the sky subtraction are there) and ``gaia_cache_nights.csv`` (one row per
+night). To retrieve what is missing:
 
 .. code-block:: bash
 
@@ -52,8 +79,8 @@ there) and ``gaia_cache_nights.csv`` (one row per night). To retrieve what is mi
 
 This copies the missing files from the cache at Utah, as ``drp get-calibs`` copies the
 calibrations (only the files these nights need), then asks Gaia@AIP for the spectra
-still missing, reads those AIP does not give from the Gaia DR3 bulk files at ESA, and
-checks again. Nights are given as with the other ``drp`` commands:
+still missing, reads those AIP does not give from the Gaia DR3 bulk files at ESA, asks
+for the stars for the sky subtraction (:ref:`gaia-data-sky`), and checks again. Nights are given as with the other ``drp`` commands:
 ``--mjd 60255``, ``--mjd-list 60255,60256`` or ``--mjd-range 60255-60260`` (the nights
 in the range that have raw data). Other options:
 
@@ -67,11 +94,12 @@ a list fixes which stars an exposure is calibrated with, and is made by ``drp ru
 by ``drp cache-sci-xp``.
 
 Each ``--fetch`` ends with a summary, in the log and in ``gaia_cache_fetch_summary.csv``:
-one row for Utah and one for Gaia, with how many files or spectra were asked for and
+one row for Utah and two for Gaia (spectra, and stars for the sky), with how many files or spectra were asked for and
 obtained and a status (``ok``, ``partly``, ``none``, ``failed`` with the error,
 ``skipped`` or ``nothing to ask``), and a last row with what is still missing. Stars
 that could not be fetched from Gaia are listed, with the reason, in
-``gaia_cache_fetch_failed.csv``. A star that Gaia has no XP spectrum for is left out of
+``gaia_cache_fetch_failed.csv``, and exposures without stars for the sky in
+``gaia_cache_fetch_sky_failed.csv``. A star that Gaia has no XP spectrum for is left out of
 the calibration; it is not an error.
 
 At Utah the cache is the one other machines copy from, so ``--fetch`` asks Gaia

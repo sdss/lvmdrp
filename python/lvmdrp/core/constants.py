@@ -117,6 +117,22 @@ def get_gaia_cache_dir():
     return os.path.join(os.getenv("SAS_BASE_DIR", ""), "sdsswork", "lvm", "sandbox", "calib", "gaia_cache")
 
 
+def get_skyml_cache_dir():
+    """Returns the cache of the lvmskyml sky subtraction, for what it downloads or computes itself.
+
+    It holds the ionosphere maps, the solar activity and the wind model, no Gaia data. It is
+    $LVMSKY_CACHE_DIR when that is set, and otherwise $SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache,
+    beside the calibration directories.
+
+    Returns:
+        The path of the cache directory.
+    """
+    cache_dir = os.getenv("LVMSKY_CACHE_DIR")
+    if cache_dir:
+        return os.path.abspath(os.path.expanduser(cache_dir))
+    return os.path.join(os.getenv("SAS_BASE_DIR", ""), "sdsswork", "lvm", "sandbox", "skyml_cache")
+
+
 def configured_calib_dir(config=None):
     """Returns the calibration directory named by ``calib_dir`` in lvmdrp.yaml, or None.
 

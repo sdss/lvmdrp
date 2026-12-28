@@ -161,6 +161,9 @@ def check_environment() -> list:
         cache = None
     if cache:
         report('  Gaia XP cache', f'{cache}  ({cache_source}; {_writable(cache)})')
+    sky_cache = constants.get_skyml_cache_dir()
+    sky_source = 'LVMSKY_CACHE_DIR' if os.getenv('LVMSKY_CACHE_DIR') else 'default'
+    report('  sky-model cache', f'{sky_cache}  ({sky_source}; {_writable(sky_cache)})')
     core = os.getenv('LVMCORE_DIR')
     if core:
         excludes = os.path.join(core, 'etc', 'exclude-exposures.yaml')

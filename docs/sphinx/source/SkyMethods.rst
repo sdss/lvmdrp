@@ -17,17 +17,15 @@ each method.
    * - Method
      - What it subtracts
    * - ``skyml-block`` (default)
-     - lvmsky's machine-learning sky: a sky for every fiber, predicted from the
+     - lvmskyml's machine-learning sky: a sky for every fiber, predicted from the
        sky telescopes and the observing conditions; the shape of the sky lines
        (the line-spread function, LSF) in the R and Z channels is fitted on the
        sky fibers of each spectrograph and applied to its science fibers
-   * - ``skyml``
-     - The same sky model, with the R and Z LSF fitted on each science fiber
    * - ``farlines_nearcont``
      - One sky spectrum for all science and sky fibers: the continuum of the sky
        telescope nearer to the science field, plus the sky lines of the other one,
        scaled to the lines seen in the science fibers. Also used for any exposure
-       the lvmsky methods cannot handle
+       ``skyml-block`` cannot handle
    * - ``nearest``
      - The same, with both the continuum and the lines from the nearer sky
        telescope
@@ -42,35 +40,37 @@ lines scaled to match those in the science spectrum. The same sky is taken off
 the SkyE and SkyW fibers; the standard-star fibers are left as they are. Both
 methods are fast, and need nothing beyond the CFrame.
 
-The lvmsky methods
-------------------
+The lvmskyml method
+-------------------
 
-``skyml`` and ``skyml-block`` run the sky subtraction of
-`lvmsky <https://github.com/sdss/lvmsky>`_. For each exposure, lvmsky:
+``skyml-block`` runs the sky subtraction of
+`lvmskyml <https://github.com/sdss/lvmskyml>`_. For each exposure, lvmskyml:
 
 1. selects the fibers of each telescope that are free of Gaia stars, and forms the
    median spectra of the science, SkyE and SkyW fibers;
 2. decomposes each median into the physical parts of the sky (airglow lines,
    moonlight, zodiacal light and the continuum);
 3. predicts, with a trained model, the sky at the science field from the two sky
-   telescopes and the observing conditions (Moon, Sun, pointing, solar activity);
+   telescopes and the observing conditions (Moon, Sun, pointing, solar activity, and
+   the state of the ionosphere and thermosphere);
 4. renders that sky for every fiber with the fiber's LSF, and subtracts it.
 
-The two methods differ only in step 4, in where the R and Z LSF is measured:
+The R and Z LSF is one smooth surface per spectrograph and channel, fitted on the
+sky fibers and applied to the science fibers of that spectrograph. The science
+spectra never enter the fit. The B channel keeps each fiber's survey LSF. The sky
+fibers of each telescope get that telescope's own sky.
 
-- ``skyml`` fits it on each science fiber, against the full sky model. A fit that
-  fails its checks is replaced by the survey LSF of that fiber.
-- ``skyml-block`` fits one smooth LSF surface per spectrograph and channel on the
-  sky fibers, and applies it to the science fibers of that spectrograph. The
-  science spectra never enter the fit. It is several times faster than ``skyml``.
+**Airmass.** lvmskyml is given a copy of the CFrame with every fiber at the science
+airmass, as the spectra its model was trained on. Before it uses the SkyE and SkyW
+fibers it takes them to the extinction of their own airmass, and its sky for them is
+in those units (``SKYEXT = OWN`` in its product). The DRP takes that sky back, and
+checks from the product that lvmskyml did use that convention; if not, the exposure
+falls back to ``farlines_nearcont``.
 
-In both, the B channel keeps each fiber's survey LSF. The sky fibers of each
-telescope get that telescope's own sky.
-
-lvmsky makes no sky for the standard-star fibers. The DRP gives each good one
+lvmskyml makes no sky for the standard-star fibers. The DRP gives each good one
 (``fibstatus`` 0) the median of the science fibers' sky, the model sky of the
 science field; the CFrame has already put every fiber in flux per second of its
-own exposure, so no scaling is needed. lvmsky also takes no sky off fibers flagged
+own exposure, so no scaling is needed. lvmskyml also takes no sky off fibers flagged
 in the ``SLITMAP`` (``fibstatus`` other than 0): their ``SKY`` is 0, or NaN for a
 fiber without data.
 
@@ -89,18 +89,18 @@ As a setting, in the ``reduction_steps.science_reduction`` section of
 .. code-block:: yaml
 
    science_reduction:
-     skymethod: skyml-block         # skyml-block (default), skyml, farlines_nearcont, nearest
+     skymethod: skyml-block         # skyml-block (default), farlines_nearcont, nearest
      sky_model_version: <version>   # the sky-data directory sky_models/<version>
      sky_data_dir: null             # or an explicit sky-data directory (overrides the version)
-     sky_jobs: 4                    # processes for lvmsky's fits
+     sky_jobs: 4                    # processes for lvmskyml's fits
 
 ``--sky-method`` overrides ``skymethod``. The other three settings are used only
-by the lvmsky methods; ``sky_model_version`` names the model the release uses.
+by ``skyml-block``; ``sky_model_version`` names the model the release uses.
 
-What the lvmsky methods need
-----------------------------
+What the lvmskyml method needs
+------------------------------
 
-**A sky-data directory.** The trained model and lvmsky's data files are a
+**A sky-data directory.** The trained model and lvmskyml's data files are a
 calibration product, kept in the calibration directory of the reduction as
 ``sky_models/<version>/``:
 
@@ -108,7 +108,9 @@ calibration product, kept in the calibration directory of the reduction as
 
    sky_models/<version>/
        model.pt          the trained model
-       data/             lvmsky's data files (solar spectrum, airglow and
+       oi6300_*.pkl      the models of the [O I] 6300 line
+       context/          the state of the upper atmosphere for the training exposures
+       data/             lvmskyml's data files (solar spectrum, airglow and
                          moon/zodiacal tables, survey LSF, sensitivity curves)
        MANIFEST.yaml     what the version holds, with the model's SHA-256
        SHA256SUMS        the SHA-256 of every file, for downloads
@@ -123,30 +125,53 @@ master calibrations: first its ``SHA256SUMS``, then the files listed there, whic
 it then checks against the list. A version without ``SHA256SUMS`` at Utah is not
 downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 
-**PyTorch and clarabel,** which are installed with lvmdrp.
+**The lvmskyml code** is part of lvmdrp: an unmodified copy of the package, in
+``python/lvmdrp/external/lvmskyml``. Its ``SOURCE`` file names the commit. Changes are made
+in lvmskyml and brought over with ``python -m lvmdrp.external.sync_lvmskyml``. It includes
+the steps that make a new model, described in its ``README.md``.
 
-**Network access,** for two kinds of outside data:
+**Network access,** for outside data, each kept in a cache once obtained:
 
-- Gaia DR3 stars in each fiber, queried from MAST for every exposure
-  (``LVMSKY_GAIA_SERVICE`` chooses another service). lvmsky keeps the stars it
-  found beside its product, in ``.skyml-gaia/``.
-- The solar-activity table (F10.7 and Kp, from GFZ Potsdam), downloaded once and
-  refreshed weekly into ``~/.cache/lvmsky/solar_activity``
-  (``LVMSKY_SOLAR_ACTIVITY_DIR`` chooses another directory).
+- Gaia DR3 stars in each fiber. The DRP retrieves them before it starts lvmskyml, and
+  keeps them in its Gaia cache (``LVM_GAIA_CACHE_DIR``). It asks several services in turn
+  until one answers; see :ref:`gaia-data-sky`.
+- For an exposure that is not among the training exposures: solar activity (GFZ
+  Potsdam), maps of the ionosphere and GNSS data. They are kept in
+  ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``, or ``$LVMSKY_CACHE_DIR`` if it is
+  set. ``python -m lvmskyml prepare-context`` obtains them for many exposures beforehand
+  (with the two variables set as below).
 
-**Time and memory.** With 4 processes, ``skyml-block`` takes one to two minutes
-per exposure and ``skyml`` several minutes; ``skyml`` needs about 6 GB of memory.
+**A wind model,** for the same exposures. It is compiled once for each
+``skyml_cache``, and needs ``gfortran``; ``meson`` and ``ninja``, which it also
+needs, are installed with lvmdrp. The command downloads the source code from GitHub:
 
-**CFrames on the DRP's wavelength grid** (0.5 Å, 3600–9800 Å), the grid lvmsky's
+.. code-block:: console
+
+   export PYTHONPATH=$(python -c "from lvmdrp.core.skygaia import LVMSKYML_DIR; print(LVMSKYML_DIR / 'src')")
+   export LVMSKY_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_skyml_cache_dir; print(get_skyml_cache_dir())")
+   python -m lvmskyml.context.thermosphere build-hwm
+
+``drp run`` tells lvmskyml itself where the cache is. For lvmskyml's own commands
+``LVMSKY_CACHE_DIR`` has to be set, as here: their default is another directory, where the
+DRP does not look.
+
+**Time and memory.** With 8 processes, ``skyml-block`` takes about one minute per
+exposure, and about 6 GB of memory.
+
+**CFrames on the DRP's wavelength grid** (0.5 Å, 3600–9800 Å), the grid lvmskyml's
 data files are made for.
 
 Falling back, and what the header records
 -----------------------------------------
 
-If an lvmsky method cannot run for an exposure (no sky-data directory, a model
-that differs from its manifest, PyTorch missing, or an error in lvmsky), the
-exposure is sky-subtracted with ``farlines_nearcont`` instead, and the reduction
-goes on. The SFrame's primary header says what happened:
+If ``skyml-block`` cannot run for an exposure (no sky-data directory, a model
+that differs from its manifest, lvmskyml missing, or an error in lvmskyml), the
+exposure is sky-subtracted with ``farlines_nearcont`` instead, with an error in the log,
+and the reduction goes on. To find the exposures that fell back in a reduction, compare
+``SKYMREQ`` with ``SKYMETH``, or look for ``SKYFALLB``. Some causes go away, such as a
+Gaia service that did not answer: reduce the exposure again to get the default sky.
+
+The SFrame's primary header says how the sky was made:
 
 .. list-table::
    :header-rows: 1
@@ -161,52 +186,84 @@ goes on. The SFrame's primary header says what happened:
    * - ``SKYFALLB``
      - Why the requested method fell back (only when it did)
    * - ``SKYMVER``
-     - The sky-data version used (lvmsky methods)
+     - The sky-data version used (lvmskyml method)
    * - ``SKYMSHA``
-     - The SHA-256 of the model used (lvmsky methods)
+     - The SHA-256 of the model used (lvmskyml method)
    * - ``LVMSKYCO``
-     - The lvmsky commit of the code that ran (lvmsky methods)
+     - The lvmskyml commit of the code that ran (lvmskyml method)
    * - ``SKYMLFIL``
-     - The name of lvmsky's own product (lvmsky methods)
+     - The name of lvmskyml's own product (lvmskyml method)
    * - ``SKYCHI2S``, ``SKYCHI2E``, ``SKYCHI2W``
-     - The reduced chi-squared of lvmsky's fit to the median sky of the science,
-       SkyE and SkyW fibers (lvmsky methods)
+     - The reduced chi-squared of lvmskyml's fit to the median sky of the science,
+       SkyE and SkyW fibers (lvmskyml method)
    * - ``SKYNOSKY``
      - The number of fibers with no sky taken off, all of them flagged in the
-       ``SLITMAP`` (lvmsky methods)
+       ``SLITMAP`` (lvmskyml method)
+   * - ``SKYMLREL``
+     - lvmskyml's quality flags, a sum of the values below; 0 if there is nothing to
+       report, -1 if they could not be determined (lvmskyml method)
+   * - ``GAIAFB``
+     - Whether too few fibers were free of stars for the median of any telescope, so
+       that the least contaminated ones were used (lvmskyml method)
+   * - ``BUBBLE``
+     - Whether a plasma bubble was near one of the lines of sight: 1 yes, 0 no, -1 not
+       known (lvmskyml method)
+   * - ``OI63SRC``
+     - Where the strength of [O I] 6300 is from: ``oi-model`` (the model that uses the
+       whole night), ``oi-model-nofield`` (the model for any exposure) or ``skyml``
+       (the network) (lvmskyml method)
+   * - ``CTXSUBS``
+     - What lvmskyml used in place of missing outside data, for example
+       ``ionosphere=UQRG-2d`` for a map two days old, or ``none`` (lvmskyml method; only
+       with a version of lvmskyml that has substitutes)
 
-To find the exposures that fell back in a reduction, compare ``SKYMREQ`` with
-``SKYMETH``.
+``SKYMLREL`` is a sum of:
 
-lvmsky's own product
---------------------
+.. list-table::
+   :header-rows: 1
+   :widths: 15 15 70
 
-The lvmsky methods keep lvmsky's own output file, with everything lvmsky computed
+   * - Value
+     - Kind
+     - Meaning
+   * - 4
+     - error
+     - The predicted diffuse continuum is zero
+   * - 32
+     - error
+     - The sky telescope nearest to the science field could not be used
+   * - 16777216
+     - warning
+     - Only one sky telescope could be used
+   * - 33554432
+     - warning
+     - Too few star-free fibers for a median (``GAIAFB``)
+   * - 67108864
+     - warning
+     - A plasma bubble near a line of sight (``BUBBLE``)
+   * - 134217728
+     - warning
+     - Outside data were missing and a substitute was used (``CTXSUBS``)
+
+lvmskyml's own product
+----------------------
+
+The DRP keeps lvmskyml's own output file, with everything lvmskyml computed
 for the exposure (the medians and their decomposition, the model's prediction, the
 LSF fits and their checks, the fibers it selected, and a record of its inputs,
 code and settings in the ``SKYML_META`` extension). It is written with the
-ancillary files of the exposure:
-
-- ``lvmSFrame-skyml-<expnum>.fits`` for ``skyml``
-- ``lvmSFrame-skyml-block-<expnum>.fits`` for ``skyml-block``
+ancillary files of the exposure, as ``lvmSFrame-skyml-block-<expnum>.fits``.
 
 The SFrame takes its ``SKY`` from it, and its error and mask combine those of the
-CFrame and of lvmsky. The DRP then removes from the product the extensions that
+CFrame and of lvmskyml. The DRP then removes from the product the extensions that
 repeat the CFrame or the SFrame (``FLUX``, ``IVAR``, ``MASK``, ``WAVE``, ``LSF``,
 ``SKY``, the ``FLUXCAL`` tables and ``SLITMAP``), which leaves about 14 MB per
 exposure.
 
-The lvmsky code in lvmdrp
--------------------------
+The version of lvmskyml
+-----------------------
 
-lvmdrp carries a copy of the parts of lvmsky it runs, in
-``python/lvmdrp/external/lvmsky/``. The copy is never edited in lvmdrp: a change
-is made in lvmsky, and the copy is brought over again with
-
-.. code-block:: console
-
-   python -m lvmdrp.external.sync_lvmsky /path/to/lvmsky -r <tag, branch or commit>
-
-which takes the files from that lvmsky commit and records it in
-``python/lvmdrp/external/lvmsky/SOURCE``. lvmsky runs as a separate process, so
-that its parallel fits can each use a single numerical thread.
+lvmskyml is a dependency of lvmdrp, fixed to one commit in ``setup.cfg``. A new
+version of it is taken up by changing that commit, and by testing it with the
+sky-model version in ``lvmdrp.yaml``. lvmskyml runs as a separate process, so that its
+parallel fits can each use a single numerical thread.
