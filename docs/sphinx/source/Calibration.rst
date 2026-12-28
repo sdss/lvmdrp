@@ -393,6 +393,18 @@ name is kept as ``<name>.old.fits``. The reductions use the table named by
 ``fluxcal_reference`` in the ``science_reduction`` section of ``lvmdrp.yaml``; with no
 name, or if the table is missing, ``SCI`` scales the fixed mean curves of lvmcore.
 
+The field stars give a level that differs from that of ``MOD`` by a few percent and changes
+slowly with time. It is measured in the exposures that have both, reduced with a reference
+table, and added to the table::
+
+    drp fluxcal sci-level --table <name> --drpver <version> --jobs 8
+
+For each channel and night this is the median of 100 ln(``SCI``/``MOD``) over the exposures
+within ``--half-window`` nights (30 by default; more where there are fewer than 3 exposures),
+not across the breaks of the table. Only exposures calibrated with ``MOD`` whose ``SCI`` is
+measured reliably are used. The reductions take the level out of ``SCI``; with a table without
+it, ``SCI`` is not corrected and the log says so.
+
 With a reference, every exposure's flux calibrations are also checked against it before
 any is applied (:func:`~lvmdrp.functions.fluxCalMethod.reference_check`). For each channel
 and method (``MOD``, ``STD``, ``SCI``), with the telluric transmission of the exposure
@@ -402,13 +414,30 @@ where the method's curve includes it:
   telluric absorption (b 4000–5500 Å, r 6000–6800 Å, z 8400–8900 Å), is recorded only:
   clouds change it, and the curve of the exposure is then the right one;
 - the shape, the level of the upper half of the band minus that of the lower half, and
-  the colour, the level minus the median level of the three channels, must be within 10.
+  the color, the level minus the median level of the three channels, must be within 10.
 
 A method that fails in a channel is replaced there by the first of ``MOD``, ``SCI`` and
 ``STD`` that passes (``NONE`` if none does), and the frame's header says so. The values
 are in the header: ``FR<M>L<C>``, ``FR<M>S<C>`` and ``FR<M>C<C>`` for method ``<M>`` in
 channel ``<C>``, ``FRFAIL<C>`` the methods that fail, ``FRREFN<C>`` the night of the
 reference.
+
+.. _sci-fluxcal-quality:
+
+Quality of the SCI Calibration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``SCI`` is applied when the standard stars can't be used, whatever its quality. The header of
+the frames and the summary file say how far to trust it, for each channel ``<C>``:
+
+- ``SCINST<C>``: the number of field stars used;
+- ``SCIERR<C>``: the error in percent expected from the scatter between the stars, their number
+  and their weights (-999.9 with fewer than 3 stars);
+- ``SCIFLG<C>``: ``ok`` or ``unreliable``. A channel is measured reliably with at least 3 stars
+  and an expected error of at most 7.5 %. With a reference table the three channels share one
+  factor, and all three are ``ok`` if at least two of them are measured reliably.
+
+They are recorded in every exposure, also when ``SCI`` is not the method applied.
 
 Running the Calibration Pipeline
 ---------------------------------

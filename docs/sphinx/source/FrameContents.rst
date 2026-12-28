@@ -54,7 +54,8 @@ The CFrame
        their ``mean`` and ``rms``. With a flux-calibration reference, each star's curve
        is its factor times the reference of the night, and ``mean`` is the reference
        times the factor of the exposure (header ``SCIK``; ``SCIREFN`` the night of the
-       reference, ``SCIK<C>`` the factor of channel ``<C>`` and ``SCI<n><C>K`` that of
+       reference, ``SCIK<C>`` the factor of channel ``<C>``, ``SCILEV<C>`` the level of ``SCI``
+       against ``MOD`` taken out of it, and ``SCI<n><C>K`` that of
        star ``n``), free of telluric absorption as ``FLUXCAL_MOD``.
    * - ``FLUXCAL_MOD``
      - The sensitivity from the standard stars compared with model spectra

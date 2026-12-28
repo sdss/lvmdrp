@@ -255,41 +255,6 @@ def _normalize_peaks(data, ref, min_peak_dist):
     return data_, ref_, dat_peaks, dat_peak_pars, ref_peaks, ref_peak_pars
 
 
-def _choose_cc_peak(cc, shifts, min_shift, max_shift):
-    mask = (shifts >= min_shift) & (max_shift >= shifts)
-
-    ccp, _ = signal.find_peaks(cc[mask])
-
-    # import matplotlib.pyplot as plt
-    # plt.figure(figsize=(15,5))
-    # plt.plot(shifts[mask], cc[mask], "-o")
-    # plt.vlines(shifts[mask][ccp], 0, 1)
-
-    sum_cc = []
-    for p in ccp:
-        sum_cc.append(max((cc[mask][p-1], cc[mask][p+1])) + cc[mask][p])
-        # plt.vlines(shifts[mask][p-2], 0, 1, ls="--", color="k")
-        # plt.vlines(shifts[mask][p+3], 0, 1, ls="--", color="k")
-        # mask = (shifts >= p-7) & (shifts <= p+7)
-        # guess = [numpy.trapezoid(cc[mask], shifts[mask]), p, 1.0, 0.0]
-        # bound_lower = [0.0, p+min_shift, 2, -numpy.inf]
-        # bound_upper = [numpy.inf, p+max_shift, 5, numpy.inf]
-        # best_gauss = fit_profile.Gaussian_const(guess)
-        # best_gauss.fit(
-        #     shifts[mask],
-        #     cc[mask],
-        #     sigma=1.0,
-        #     p0=guess,
-        #     bounds=(bound_lower, bound_upper)
-        # )
-        # area, best_shift_sp, sigma, bg = best_gauss.getPar()
-        # sum_cc.append(area)
-
-
-    # print(ccp, sum_cc)
-    return ccp[numpy.argmax(sum_cc)]
-
-
 def _align_fiber_blocks(ref_spec, obs_spec, median_box=21, clip_factor=0.7, axs=None):
     """Cross-correlate median-filtered versions of fiber profile data and model to get coarse alignment"""
     # sigma-clip spectra to half median to remove fiber features
@@ -593,48 +558,6 @@ def _fiber_cc_match(
     return max_correlation, best_shift_sp, best_stretch_factor, obs_spec_, ref_spec_, best_shifts, best_cross_corr, best_gauss
 
 
-
-def _apply_shift_and_stretch(
-    spectrum: numpy.ndarray, shift: int, stretch_factor: float
-) -> numpy.ndarray:
-    """Apply a shift and stretch to a spectrum.
-
-    This function applies a shift and stretch to a spectrum.
-
-    Parameters
-    ----------
-    spectrum : ndarray
-        The spectrum.
-    shift : int
-        The shift to apply.
-    stretch_factor : float
-        The stretch factor to apply.
-
-    Returns
-    -------
-    shifted_stretched_spectrum : ndarray
-        The shifted and stretched spectrum.
-    """
-    # Stretch the spectrum
-    stretched_spectrum = zoom(spectrum, stretch_factor, mode="constant", prefilter=True)
-
-    # Shift the stretched spectrum
-    shifted_stretched_spectrum = _shift_spectrum(stretched_spectrum, shift)
-
-    # If the shifted and stretched spectrum is shorter than the original spectrum, pad it with zeros
-    if len(shifted_stretched_spectrum) < len(spectrum):
-        shifted_stretched_spectrum = numpy.pad(
-            shifted_stretched_spectrum,
-            (0, len(spectrum) - len(shifted_stretched_spectrum)),
-        )
-
-    # If the shifted and stretched spectrum is longer than the original spectrum, crop it
-    elif len(shifted_stretched_spectrum) > len(spectrum):
-        shifted_stretched_spectrum = shifted_stretched_spectrum[: len(spectrum)]
-
-    return shifted_stretched_spectrum
-
-
 def convolution_matrix(kernel, normalize=True):
     """Helper function to construct a kernel matrix for a convolution
 
@@ -721,16 +644,6 @@ class FiberProfileCache(object):
 
         return profiles
 
-    def _pixel_integrate(self, pixels, cumsum):
-        bins = self.x[:,0]
-        # bin_starts = numpy.searchsorted(xx, bins[:-1], side='left')
-        bin_starts = ((bins - pixels[0]) * self.oversampling_factor).astype(int)
-        # numpy.clip(bin_starts, min_value = 0)
-        bin_starts[0] = 0 if bin_starts[0] < 0 else bin_starts[0]
-        bin_ends   = bin_starts + self.oversampling_factor
-        # numpy.clip(bin_ends, max_value = len(cumsum)-1)
-        bin_ends[-1] = len(cumsum)-1 if bin_ends[-1] >= len(cumsum) else bin_ends[-1]
-        return cumsum[bin_ends] - cumsum[bin_starts]
 
 class Spectrum1D(Header):
 
@@ -2154,29 +2067,6 @@ class Spectrum1D(Header):
             hdu = pyfits.HDUList(hdus)  # create an HDUList object
         hdu.writeto(filename, overwrite=True)  # write FITS file to disc
 
-    def writeTxtData(self, filename):
-        out = open(filename, "w")
-        for i in range(self._dim):
-            if self._error is None and self._mask is None:
-                out.write("%i %f %f\n" % (i + 1, self._wave[i], self._data[i]))
-            elif self._error is not None and self._mask is None:
-                out.write(
-                    "%i %f %f %f\n"
-                    % (i + 1, self._wave[i], self._data[i], self._error[i])
-                )
-            elif self._error is not None and self._mask is not None:
-                out.write(
-                    "%i %f %f %f %d\n"
-                    % (
-                        i + 1,
-                        self._wave[i],
-                        self._data[i],
-                        self._error[i],
-                        int(self._mask[i]),
-                    )
-                )
-
-        out.close()
 
     def loadTxtData(self, filename):
         infile = open(filename, "r")
@@ -2582,39 +2472,6 @@ class Spectrum1D(Header):
         )
         return spec_out
 
-    def resampleSpec_flux_conserving(
-        self,
-        ref_wave,
-        method="spline",
-        err_sim=500,
-        replace_error=1e10,
-        extrapolate=None,
-    ):
-        old_dlambda = numpy.interp(ref_wave, self._wave[:-1], numpy.diff(self._wave))
-
-        # plt.plot(self._wave, self._data, lw=1, color="k")
-        # plt.plot(self._wave, )
-
-        new_dlambda = numpy.diff(ref_wave, append=ref_wave[-1])
-        new_spec = self.resampleSpec(
-            ref_wave,
-            method=method,
-            err_sim=err_sim,
-            replace_error=replace_error,
-            extrapolate=extrapolate,
-        )
-        # print(self._data)
-        # print(new_spec._data)
-        new_spec._data *= old_dlambda / new_dlambda
-        if self._error is not None:
-            new_spec._error *= old_dlambda / new_dlambda
-
-        # print(old_dlambda, new_dlambda, old_dlambda / new_dlambda)
-        # print(new_spec._data)
-        # plt.plot(ref_wave, new_spec._data, lw=1, color="r")
-        # plt.show()
-
-        return new_spec
 
     def apply_pixelmask(self, mask=None, inplace=False):
         if mask is None:
@@ -3257,178 +3114,6 @@ class Spectrum1D(Header):
         # return results
         return fwhm, mask
 
-    def measureOffsetPeaks(
-        self, pos, mask, nblocks, init_fwhm=2.0, init_offset=0.0, plot=-1
-    ):
-        """ """
-        # create empty fwhm and mask arrays
-        fibers = len(pos)
-        if mask is None:
-            good = numpy.ones(fibers, dtype="bool") & (pos <= (self._data.shape[0] - 1))
-        else:
-            good = numpy.logical_not(mask) & (pos <= (self._data.shape[0] - 1))
-
-        # setup the blocks of peaks to be modelled simulatenously
-        blocks = numpy.array_split(numpy.arange(0, fibers), nblocks)
-
-        offsets = numpy.zeros(len(blocks), dtype=numpy.float32)
-        med_pos = numpy.zeros_like(offsets)
-
-        # iterate over the blocks
-        for i in range(len(blocks)):
-            pos_block = pos[blocks[i]]  # cut out the corresponding peak positions
-            pos_mask = good[blocks[i]]
-            if numpy.sum(pos_mask) > 0:
-                median_dist = bn.median(
-                    pos_block[pos_mask][1:] - pos_block[pos_mask][:-1]
-                )  # compute median distance between peaks
-                flux = (
-                    self._data[numpy.round(pos_block[pos_mask]).astype("int16")]
-                    * numpy.sqrt(2)
-                    * init_fwhm
-                    / 2.354
-                )  # initial guess for the flux
-
-                # compute lower and upper bounds of the positions for each block
-                lo = int(pos_block[pos_mask][0] - median_dist)
-                if lo <= 0:
-                    lo = 0
-                hi = int(pos_block[pos_mask][-1] + median_dist)
-                if hi >= self._wave[-1]:
-                    hi = self._wave[-1]
-
-                # modell each block of peaks with Gaussians with and without associate errors
-                par = numpy.insert(
-                    flux.astype(numpy.float32), 0, init_fwhm / 2.354
-                )  # set initial paramters
-                par = numpy.append(par, init_offset)  # set initial paramters
-                gaussians_offset = fit_profile.Gaussians_offset(
-                    par, pos_block[pos_mask]
-                )  # define profile with initial paramters
-                if self._error is not None:
-                    gaussians_offset.fit(
-                        self._wave[lo:hi],
-                        self._data[lo:hi],
-                        sigma=self._error[lo:hi],
-                        maxfev=4000,
-                        xtol=1e-8,
-                        ftol=1e-8,
-                    )  # fit with errors
-                else:
-                    gaussians_offset.fit(
-                        self._wave[lo:hi],
-                        self._data[lo:hi],
-                        maxfev=4000,
-                        xtol=1e-8,
-                        ftol=1e-8,
-                    )  # fit without errors
-                fit_par = gaussians_offset.getPar()
-                if plot == i:
-                    gaussians_offset.plot(self._wave[lo:hi], self._data[lo:hi])
-
-                offsets[i] = fit_par[-1]  # get offset position
-                med_pos[i] = bn.mean(self._wave[lo:hi])
-            else:
-                offsets[i] = 0.0
-                med_pos[i] = 0.0
-
-        return offsets, med_pos
-
-    def measureOffsetPeaks2(
-        self, pos, mask, fwhm, nblocks, min_offset, max_offset, step_offset, plot=0
-    ):
-        fibers = len(pos)
-        if mask is None:
-            good = numpy.ones(fibers, dtype="bool") & (pos <= (self._data.shape[0] - 1))
-        else:
-            good = numpy.logical_not(mask) & (pos <= (self._data.shape[0] - 1))
-
-        # setup the blocks of peaks to be modelled simulatenously
-        blocks = numpy.array_split(numpy.arange(0, fibers), nblocks)
-
-        offsets = numpy.zeros(len(blocks), dtype=numpy.float32)
-        med_pos = numpy.zeros_like(offsets)
-
-        # iterate over the blocks
-        for i in range(len(blocks)):
-            pos_block = pos[blocks[i]]  # cut out the corresponding peak positions
-            pos_mask = good[blocks[i]]
-            pos_fwhm = fwhm[blocks[i]]
-            if numpy.sum(pos_mask) > 0:
-                median_dist = bn.median(
-                    pos_block[pos_mask][1:] - pos_block[pos_mask][:-1]
-                )  # compute median distance between peaks
-
-                # compute lower and upper bounds of the positions for each block
-                lo = int(pos_block[pos_mask][0] - median_dist)
-                if lo <= 0:
-                    lo = 0
-                hi = int(pos_block[pos_mask][-1] + median_dist)
-                if hi >= self._wave[-1]:
-                    hi = self._wave[-1]
-                Gaussian_vec = numpy.zeros(
-                    (numpy.sum(pos_mask), hi - lo), dtype=numpy.float32
-                )
-                x = numpy.arange(hi - lo) + lo
-                offset = numpy.arange(min_offset, max_offset, step_offset)
-                chisq = numpy.zeros(len(offset))
-                max_flux = numpy.zeros(len(offset))
-                for o in range(len(offset)):
-                    for g in range(numpy.sum(pos_mask)):
-                        Gaussian_vec[g, :] = numpy.exp(
-                            -0.5
-                            * (
-                                (x - (pos_block[pos_mask][g] + offset[o]))
-                                / (pos_fwhm[pos_mask][g] / 2.354)
-                            )
-                            ** 2
-                        ) / (
-                            numpy.sqrt(2.0 * numpy.pi)
-                            * abs((pos_fwhm[pos_mask][g] / 2.354))
-                        )
-                    result = numpy.linalg.lstsq(Gaussian_vec.T, self._data[lo:hi])
-                    chisq[o] = result[1][0]
-                    max_flux[o] = numpy.sum(result[0])
-                find_max = numpy.argsort(max_flux)[-1]
-                offsets[i] = offset[find_max]  # get offset position
-                med_pos[i] = bn.mean(self._wave[lo:hi])
-            else:
-                offsets[i] = 0.0
-                med_pos[i] = 0.0
-        return offsets, med_pos
-
-    def _guess_gaussians_integral(self, centroids, fwhms, nsigma=6, return_pixels_selection=False):
-        fact = numpy.sqrt(2 * numpy.pi)
-        integrals = numpy.zeros(len(centroids), dtype=numpy.float32)
-        sigmas = fwhms / 2.354
-
-        select = numpy.zeros(self._dim, dtype="bool")
-        for i in range(len(centroids)):
-            select_ = numpy.logical_and(
-                self._wave > centroids[i] - nsigma * sigmas[i],
-                self._wave < centroids[i] + nsigma * sigmas[i],
-            )
-            integrals[i] = numpy.interp(centroids[i], self._wave, self._data) * fact * sigmas[i]
-            select = numpy.logical_or(select, select_)
-        if return_pixels_selection:
-            return integrals, select
-        return integrals
-
-    def _parse_gaussians_params(self, counts=None, centroids=None, sigmas=None, fwhms=None, to_sigmas=False, to_fwhms=False):
-        if fwhms is not None and sigmas is not None:
-            raise ValueError(f"Invalid values for `fwhms` or `sigmas`: {sigmas = }, {fwhms = }. Only one or none has to be given")
-
-        params = []
-        if counts is not None:
-            params.append(counts)
-        if centroids is not None:
-            params.append(centroids)
-        if sigmas is not None:
-            params.append(sigmas * (2.354 if to_fwhms else 1.0))
-        if fwhms is not None:
-            params.append(fwhms / (2.354 if to_sigmas else 1.0))
-
-        return numpy.concatenate(params)
 
     def _parse_gaussians_boundaries(self, ngaussians, counts=None, centroids=None, fwhms=None, counts_range=None, centroids_range=None, fwhms_range=None, to_sigmas=False):
 
@@ -3470,89 +3155,6 @@ class Spectrum1D(Header):
 
         return [numpy.concatenate(bounds_lower), numpy.concatenate(bounds_upper)]
 
-    def fitMultiGauss(self, pixels_selection, counts_guess, centroids_guess, fwhms_guess, counts_range=[0.0,numpy.inf], centroids_range=[-5,+5], fwhms_range=[1.0,3.5],
-                      ftol=1e-3, xtol=1e-3, solver="trf", loss="linear"):
-        error = numpy.ones(self._dim, dtype=numpy.float32) if self._error is None else self._error
-
-        guess = self._parse_gaussians_params(counts=counts_guess, centroids=centroids_guess, fwhms=fwhms_guess, to_sigmas=True)
-        bounds = self._parse_gaussians_boundaries(
-            ngaussians=counts_guess.size, centroids=centroids_guess,
-            counts_range=counts_range, centroids_range=centroids_range, fwhms_range=fwhms_range, to_sigmas=True)
-
-        gauss_multi = fit_profile.Gaussians(guess)
-        gauss_multi.fit(
-            self._wave[pixels_selection], self._data[pixels_selection], sigma=error[pixels_selection],
-            bounds=bounds, ftol=ftol, xtol=xtol, solver=solver, loss=loss)
-
-        counts, centroids, sigmas = numpy.split(gauss_multi.getPar(), 3)
-        params = self._parse_gaussians_params(counts, centroids, sigmas=sigmas, to_fwhms=True)
-
-        return gauss_multi, params
-
-    def fitMultiGauss_fixed_counts(self, pixels_selection, counts, centroids, fwhms_guess, fwhms_range=[1.0,3.5], ftol=1e-3, xtol=1e-3, solver="trf", loss="linear"):
-        error = numpy.ones(self._dim, dtype=numpy.float32) if self._error is None else self._error
-
-        guess = self._parse_gaussians_params(fwhms=fwhms_guess, to_sigmas=True)
-        fixed = self._parse_gaussians_params(counts=counts, centroids=centroids)
-        bounds = self._parse_gaussians_boundaries(ngaussians=counts.size, fwhms_range=fwhms_range, to_sigmas=True)
-
-        gauss_multi = fit_profile.Gaussians_width(guess, args=fixed)
-        gauss_multi.fit(
-            self._wave[pixels_selection], self._data[pixels_selection], sigma=error[pixels_selection],
-            bounds=bounds, ftol=ftol, xtol=xtol, solver=solver, loss=loss)
-
-        sigmas = gauss_multi.getPar()
-        params = self._parse_gaussians_params(counts, centroids, sigmas, to_fwhms=True)
-        return gauss_multi, params
-
-    def fitMultiGauss_centroids(self, pixels_selection, counts, centroids_guess, fwhms, centroids_range=[-5,+5], ftol=1e-3, xtol=1e-3, solver="trf", loss="linear"):
-        error = numpy.ones(self._dim, dtype=numpy.float32) if self._error is None else self._error
-
-        guess = self._parse_gaussians_params(centroids=centroids_guess)
-        fixed = self._parse_gaussians_params(counts=counts, fwhms=fwhms, to_sigmas=True)
-        bounds = self._parse_gaussians_boundaries(ngaussians=counts.size, centroids=centroids_guess, centroids_range=centroids_range, to_sigmas=True)
-
-        gauss_multi = fit_profile.Gaussians_centroids(guess, args=fixed)
-        gauss_multi.fit(
-            self._wave[pixels_selection], self._data[pixels_selection], sigma=error[pixels_selection],
-            bounds=bounds, ftol=ftol, xtol=xtol, solver=solver, loss=loss)
-
-        centroids = gauss_multi.getPar()
-        params = self._parse_gaussians_params(counts, centroids, fwhms, to_fwhms=False)
-        return gauss_multi, params
-
-    def fitMultiGauss_fixed_width(self, pixels_selection, counts_guess, centroids, fwhms, counts_range=[0.0,numpy.inf], ftol=1e-3, xtol=1e-3, solver="trf", loss="linear"):
-        error = numpy.ones(self._dim, dtype=numpy.float32) if self._error is None else self._error
-
-        guess = self._parse_gaussians_params(counts=counts_guess)
-        fixed = self._parse_gaussians_params(centroids=centroids, fwhms=fwhms, to_sigmas=True)
-        bounds = self._parse_gaussians_boundaries(ngaussians=counts_guess.size, counts_range=counts_range)
-
-        gauss_multi = fit_profile.Gaussians_counts(guess, args=fixed)
-        gauss_multi.fit(
-            self._wave[pixels_selection], self._data[pixels_selection], sigma=error[pixels_selection],
-            bounds=bounds, ftol=ftol, xtol=xtol, solver=solver, loss=loss)
-
-        counts = gauss_multi.getPar()
-        params = self._parse_gaussians_params(counts, centroids, fwhms, to_fwhms=False)
-        return gauss_multi, params
-
-    def fitMultiGauss_alphas(self, pixels_selection, counts, centroids, fwhms, alphas, alphas_range=[-1.0,+1.0], ftol=1e-3, xtol=1e-3, solver="trf", loss="linear"):
-        error = numpy.ones(self._dim, dtype=numpy.float32) if self._error is None else self._error
-
-        guess = alphas
-        _ = numpy.ones_like(alphas)
-        fixed = self._parse_gaussians_params(counts=counts, centroids=centroids, fwhms=fwhms, to_sigmas=True)
-        bounds = [_ * alphas_range[0], _ * alphas_range[1]]
-
-        gauss_multi = fit_profile.SkewedGaussians(guess, args=fixed)
-        gauss_multi.fit(
-            self._wave[pixels_selection], self._data[pixels_selection], sigma=error[pixels_selection],
-            bounds=bounds, ftol=ftol, xtol=xtol, solver=solver, loss=loss)
-
-        alphas = gauss_multi.getPar()
-        params = numpy.concatenate([counts, centroids, fwhms, alphas])
-        return gauss_multi, params
 
     def fit_gaussians(self, pars_guess, pars_fixed, bounds, fitting_params, profile="mexhat", npixels=4, oversampling_factor=10, axs=None):
         profile_class = fit_profile.PROFILES.get(profile)
@@ -3581,56 +3183,6 @@ class Spectrum1D(Header):
 
         return model, params, errors
 
-    def fitMultiVoigt(self, centres, init_fwhm_G, init_fwhm_L):
-        select = numpy.zeros(self._dim, dtype = "bool")
-        flux_in = numpy.zeros(len(centres), dtype = numpy.float32)
-        sig_in_G = numpy.ones_like(flux_in) * init_fwhm_G / 2.354
-        sig_in_L = numpy.ones_like(flux_in) * init_fwhm_L / 2.354
-        cent = numpy.zeros(len(centres), dtype = numpy.float32)
-        if self._error is not None:
-            error = self._error
-        else:
-            error = numpy.ones_like(self._dim, dtype = numpy.float32)
-        for i in range(len(centres)):
-            init_fwhm = max(init_fwhm_G, init_fwhm_L)
-            select_line = numpy.logical_and(
-                self._wave > centres[i] - 2 * init_fwhm,
-                self._wave < centres[i] + 2 * init_fwhm,
-            )
-            flux_in[i] = numpy.sum(self._data[select_line])
-            select = numpy.logical_or(select, select_line)
-            cent[i] = centres[i]
-        par = numpy.concatenate([flux_in, cent, sig_in_G, sig_in_L])
-        voigt_multi = fit_profile.Voigts_x(par)
-        voigt_multi.fit(self._wave[select], self._data[select], sigma=error[select], maxfev = 1000000)
-        return voigt_multi, voigt_multi.getPar()
-
-    def fitParFile(
-        self, par, err_sim=0, ftol=1e-8, xtol=1e-8, method="leastsq", parallel="auto"
-    ):
-        static_par = deepcopy(par)
-
-        if self._error is not None:
-            sigma = self._error
-        else:
-            sigma = 1.0
-        par.fit(
-            self._wave,
-            self._data,
-            sigma=sigma,
-            err_sim=err_sim,
-            maxfev=1000,
-            method=method,
-            ftol=ftol,
-            xtol=xtol,
-            parallel=parallel,
-        )
-        par.restoreResult()
-        if err_sim > 0 and self._error is not None:
-            par_err = deepcopy(static_par)
-            par_err._par = par._par_err
-            par_err.restoreResult()
-            par._parameters_err = par_err._parameters
 
     def fitSepGauss(
         self,
@@ -3811,40 +3363,6 @@ class Spectrum1D(Header):
 
         return flux, error, mask
 
-    def collapseSpec(self, method="mean", start=None, end=None, transmission_func=None):
-        if start is not None:
-            select_start = self._wave >= start
-        else:
-            select_start = numpy.ones(self._dim, dtype="bool")
-        if end is not None:
-            select_end = self._wave <= end
-        else:
-            select_end = numpy.ones(self._dim, dtype="bool")
-        select = numpy.logical_and(select_start, select_end)
-        if self._mask is not None:
-            select = numpy.logical_and(select, numpy.logical_not(self._mask))
-
-        if method != "mean" and method != "median" and method != "sum":
-            raise ValueError("method must be either 'mean', 'median' or 'sum'")
-        elif method == "mean":
-            flux = bn.mean(self._data[select])
-            if self._error is not None:
-                error = numpy.sqrt(
-                    numpy.sum(self._error[select] ** 2) / numpy.sum(select) ** 2
-                )
-            else:
-                error = None
-            if self._sky is not None:
-                sky = bn.mean(self._sky[select])
-            else:
-                sky = None
-            if self._sky_error is not None:
-                sky_error = numpy.sqrt(
-                    numpy.sum(self._sky_error[select] ** 2) / numpy.sum(select) ** 2
-                )
-            else:
-                sky_error = None
-        return flux, error, sky, sky_error
 
     def fit_lines(self, cwaves, dwave=8, fiber_radius=0.01, oversampling_factor=100, axs=None):
 

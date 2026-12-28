@@ -10,7 +10,8 @@ from astropy.table import Table
 
 from lvmdrp.core import extinction, fluxcal, fluxref
 from lvmdrp.core.rss import RSS
-from lvmdrp.functions.fluxCalMethod import apply_fluxcal, reference_check, sci_common_factor
+from lvmdrp.functions.fluxCalMethod import (_sci_star_weights, apply_fluxcal, reference_check, sci_common_factor,
+                                            sci_quality)
 from lvmdrp.main import read_fibermap
 
 WAVE_B = 3600 + 0.5 * np.arange(4401)
@@ -28,9 +29,9 @@ def telluric(monkeypatch):
     monkeypatch.setattr(fluxcal, 'TelluricCalculator', _Telluric)
 
 
-def _header_file(path, cam, factors, ratios=None, refn=60500):
+def _header_file(path, cam, factors, ratios=None, refn=60500, nstars=10, error=3.0):
     """ a file with only the header cards of sci_common_factor """
-    cards = {'CCD': cam.lower()}
+    cards = {'CCD': cam.lower(), 'SMJD': 60500, f'SCINST{cam}': nstars, f'SCIERR{cam}': error}
     if refn is not None:
         cards['SCIREFN'] = refn
     for i, k in enumerate(factors, start=1):
@@ -52,15 +53,70 @@ def test_sci_common_factor_is_the_median_of_the_channels(tmp_path):
         assert h[f'SCIK{cam}'] == pytest.approx(own, rel=1e-4)
 
 
+def test_sci_common_factor_leaves_out_unreliable_channels(tmp_path):
+    # z has too large an expected error: the median of b and r; two good channels are enough
+    paths = [_header_file(tmp_path / 'b.fits', 'B', [1.02] * 3), _header_file(tmp_path / 'r.fits', 'R', [1.00] * 3),
+             _header_file(tmp_path / 'z.fits', 'Z', [0.50] * 3, error=9.0)]
+    assert sci_common_factor(paths) == pytest.approx(1.01)
+    assert [fits.getheader(p)[f'SCIFLG{c}'] for p, c in zip(paths, 'BRZ')] == ['ok'] * 3
+    # only r is good: its factor, and the exposure is flagged in all channels
+    paths = [_header_file(tmp_path / 'b2.fits', 'B', [1.40] * 2, nstars=2, error=-999.9),
+             _header_file(tmp_path / 'r2.fits', 'R', [1.00] * 3),
+             _header_file(tmp_path / 'z2.fits', 'Z', [0.50] * 3, error=9.0)]
+    assert sci_common_factor(paths) == pytest.approx(1.0)
+    assert [fits.getheader(p)[f'SCIFLG{c}'] for p, c in zip(paths, 'BRZ')] == ['unreliable'] * 3
+    # none is good: still a factor, the median of all
+    paths = [_header_file(tmp_path / f'{c}3.fits', c, [k] * 2, nstars=2, error=-999.9)
+             for c, k in zip('BRZ', (1.4, 1.1, 0.9))]
+    assert sci_common_factor(paths) == pytest.approx(1.1)
+
+
+def test_sci_common_factor_takes_out_the_level_against_mod(tmp_path):
+    levels = {'b': [10.0], 'r': [0.0], 'z': [-10.0]}
+    ref = fluxref.FluxReference([60500], {}, {}, breaks=(), levels=levels)
+    paths = [_header_file(tmp_path / f'{c}.fits', c, [1.05 * np.exp(levels[c.lower()][0] / 100)] * 3) for c in 'BRZ']
+    assert sci_common_factor(paths, ref) == pytest.approx(1.05, rel=1e-4)
+    h = fits.getheader(paths[0])
+    # the channel's own factor is kept as measured, the level next to it
+    assert h['SCIKB'] == pytest.approx(1.05 * np.exp(0.1), rel=1e-4) and h['SCILEVB'] == 10.0
+    # a reference without levels
+    ref = fluxref.FluxReference([60500], {}, {}, breaks=())
+    assert sci_common_factor([_header_file(tmp_path / f'{c}n.fits', c, [1.05] * 3) for c in 'BRZ'], ref) == pytest.approx(1.05)
+    assert 'SCILEVB' not in fits.getheader(tmp_path / 'Bn.fits')
+
+
+def test_star_weights():
+    h = {'SCI1BRT': 0.4, 'SCI2BRT': 1.0, 'SCI3BRT': 9.0, 'SCI4BRT': 1.0, 'SCI4DIS': 9.0}
+    cols = [f'SCI{i}SEN' for i in range(1, 6)]
+    # below the limit: 0; capped at 4; half the weight at 9 arcsec; no measurement: 0
+    assert np.allclose(_sci_star_weights(h, cols, 'b'), [0, 1, 16, 0.5, 0])
+    # no star reaches the limit: those above 0.2
+    h = {'SCI1BRT': 0.4, 'SCI2BRT': 0.1}
+    assert np.allclose(_sci_star_weights(h, cols[:2], 'b'), [0.16, 0])
+
+
+def test_sci_quality():
+    # equal stars: the smallest scatter allowed (8 %) over the square root of their number
+    assert sci_quality([1.0] * 16, [1.0] * 16, [2.0] * 16) == (16, pytest.approx(2.0))
+    # one star with nearly all the weight counts as one
+    assert sci_quality([1.0] * 5, [16, 1e-3, 1e-3, 1e-3, 1e-3], [2.0] * 5)[1] == pytest.approx(8.0, rel=1e-2)
+    # stars that disagree: +-20 %
+    n, error = sci_quality([0.8, 1.0, 1.25, 1.0, 0.8, 1.25, 1.0], [1.0] * 7, [2.0] * 7)
+    assert n == 7 and error == pytest.approx(1.4826 * 100 * np.log(1.25) / np.sqrt(7), rel=0.02)
+    # faint, not measured or negative stars don't count; too few give no error
+    n, error = sci_quality([1.0, 1.0, np.nan, -1.0, 1.0], [1.0] * 5, [2.0, 2.0, 2.0, 2.0, 0.3])
+    assert n == 2 and np.isnan(error)
+
+
 def test_sci_common_factor_without_a_reference(tmp_path):
     paths = [_header_file(tmp_path / f'{c}.fits', c.upper(), [1.0], refn=None) for c in 'brz']
     assert sci_common_factor(paths) is None
     assert 'SCIK' not in fits.getheader(paths[0])
 
 
-def _h_file(path, cards, std_upper=6e-14):
+def _h_file(path, cards, std_upper=6e-14, n_negative=0):
     """ a minimal resampled b frame with the SCI table, its stars' curves all 9e-14; STD 6e-14, from 4750 A
-    `std_upper` """
+    `std_upper`; MOD 6e-14, the first `n_negative` stars -6e-14 """
     slitmap = read_fibermap(as_table=True)
     nfib, nwave = len(slitmap), WAVE_B.size
     header = fits.Header({'EXPOSURE': 1, 'CCD': 'b', 'SCIAM': 1.2, 'SKYEAM': 1.2, 'SKYWAM': 1.2, 'EXPTIME': 900.0,
@@ -75,8 +131,8 @@ def _h_file(path, cards, std_upper=6e-14):
     header.update(cards)
     unit = u.Unit('erg / (ct cm2)')
     std = Table({f'STD{i}SEN': np.where(WAVE_B < 4750, 6e-14, std_upper) for i in range(1, 16)})
-    sci = Table({f'SCI{i}SEN': np.full(nwave, 9e-14 if i <= 3 else np.nan) for i in range(1, 16)})
-    mod = Table({f'STD{i}SEN': np.full(nwave, 6e-14) for i in range(1, 16)})
+    sci = Table({f'SCI{i}SEN': np.full(nwave, 9e-14 if i <= 3 else np.nan) for i in range(1, 41)})
+    mod = Table({f'STD{i}SEN': np.full(nwave, -6e-14 if i <= n_negative else 6e-14) for i in range(1, 16)})
     for t in (std, sci, mod):
         for c in t.colnames:
             t[c].unit = unit
@@ -132,3 +188,17 @@ def test_reference_check_without_a_reference(tmp_path):
     assert 'FRFAILB' not in fits.getheader(h)
     fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='STD')
     assert fframe._header['FLUXCAL'] == 'STD'
+
+
+@pytest.mark.parametrize('n_negative, used', [(0, 'MOD'), (3, 'MOD'), (15, 'SCI')])
+@pytest.mark.parametrize('checked', [False, True])
+def test_mod_stars_with_a_negative_sensitivity_are_not_used(tmp_path, reference, n_negative, used, checked):
+    h, _ = _h_file(tmp_path / 'h.fits', {}, n_negative=n_negative)
+    if checked:
+        reference_check([h], reference)
+    fframe = apply_fluxcal(in_rss=h, out_fframe=str(tmp_path / 'f.fits'), method='MOD', reference=reference)
+    assert fframe._header['FLUXCAL'] == used
+    if used == 'MOD':
+        assert np.allclose(fframe._fluxcal_mod['mean'].value, 6e-14, rtol=1e-6, atol=0)
+    stars = [c for c in fframe._fluxcal_mod.colnames if c not in ('mean', 'rms')]
+    assert np.isnan(fframe._fluxcal_mod[stars].to_pandas().values).all(axis=0).sum() == n_negative

@@ -54,13 +54,21 @@ def test_cache_std_xp_summary_all_nights(two_nights, monkeypatch):
 def test_cache_sci_xp_summary_all_nights(two_nights, monkeypatch):
     messages = two_nights
 
-    def fetch(expnum, ra, dec, **kwargs):
+    asked = []
+
+    def choose(expnum, ra, dec, slitmap, **kwargs):
         if expnum == 2:
             raise RuntimeError('service down')
-    monkeypatch.setattr(main.fluxcal, 'get_xp_spectra_from_tile', fetch)
+        # the central fiber is at the position of the field
+        center = slitmap[slitmap['fiberid'] == 975]
+        assert center['ra'][0] == pytest.approx(10.0, abs=1e-4) and center['dec'][0] == pytest.approx(-20.0, abs=1e-4)
+        return None, pd.DataFrame({'source_id': [expnum * 10]})
+    monkeypatch.setattr(main, 'choose_field_stars', choose)
+    monkeypatch.setattr(main.fluxcal, 'get_xp_spectra_from_ids', lambda ids, **k: asked.append(ids))
     main.cache_sci_xp_spectra([60001, 60002], min_acquired=999)
     assert 'cached Gaia XP spectra for 2 exposures on 2 nights (0 skipped), with 1 fails' in messages[-1]
     assert 'failed_expnums = [2]' in messages[-1]
+    assert asked == [[10], [30]]
 
     messages.clear()
     main.cache_sci_xp_spectra([60001, 60002], min_acquired=1, dry_run=True)
