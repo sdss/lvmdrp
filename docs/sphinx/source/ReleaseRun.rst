@@ -49,6 +49,9 @@ release can be checked afterwards:
      - ``sky_model_version`` in ``lvmdrp.yaml``, found in ``sky_models/`` of the calibration
        set
      - ``SKYMVER``, ``SKYMSHA`` (SFrame)
+   * - flux-calibration reference (see :doc:`Calibration`)
+     - ``fluxcal_reference`` in ``lvmdrp.yaml``, found in ``fluxcal/`` of the calibration set
+     - ``FLUXREF``
    * - Gaia cache
      - shared by every version (see :ref:`gaia-data`)
      -
@@ -146,13 +149,18 @@ Checks Before the Run
 ---------------------
 
 - ``envcheck``: the label, the calibration set and the output directory are the release's
-  (see :doc:`Installation`).
+  (see :doc:`Installation`), and the calibration set has every epoch of lvmcore and the files
+  that all exposures use. Without the flux-calibration reference ``drp run`` stops at the
+  start; ``envcheck`` then ends with an error.
 - ``drp calibrations check-calib-set --checksum``: the release set agrees with its manifest.
   Run it again now and then during the run, and after it.
 - ``drp calibrations qa-calib-masters``: the tables and checks of the masters in the set (see
   :doc:`Calibration`).
 - ``drp gaia-cache --check -r <first>-<last>``: the Gaia cache holds what flux calibration
   needs for every night of the run; ``--fetch`` fills what is missing (see :ref:`gaia-data`).
+- ``drp cache-sci-xp -r <first>-<last>``: makes the lists of the field stars for the ``SCI``
+  calibration and gets their spectra. What is still missing in the run is asked of the Gaia
+  archives by each exposure, which is slower and fails if they don't answer.
 - ``drp get-calibs --check``, on another computer that reduces part of the release: its copy
   of the set agrees with Utah's.
 - A small test run, written to a label of its own (``$LVMDRP_VERSION``), not to
