@@ -1,5 +1,6 @@
 line-length = 99
-extend-exclude = ["lvmcore", "docs", "examples", "tests"]
+# external/lvmskyml is an unmodified copy, checked in its own repository
+extend-exclude = ["lvmcore", "docs", "examples", "tests", "python/lvmdrp/external/lvmskyml"]
 
 [lint]
 ignore = [

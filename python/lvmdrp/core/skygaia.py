@@ -21,6 +21,7 @@ from that file and then needs no service.
 
 import os
 import pathlib
+import sys
 import urllib.request
 import warnings
 import zlib
@@ -38,6 +39,8 @@ from lvmdrp.core import fluxcal
 from lvmdrp.core.constants import get_gaia_cache_dir
 
 COLUMNS = ("source_id", "ra", "dec", "phot_g_mean_mag", "phot_g_mean_flux_over_error")
+# the copy of lvmskyml (see external/sync_lvmskyml.py); its package is in src/
+LVMSKYML_DIR = pathlib.Path(__file__).resolve().parents[1] / "external" / "lvmskyml"
 # radius of a fiber, that of lvmskyml (lvmskyml.medians.gaia.APERTURE_ARCSEC)
 APERTURE_ARCSEC = 35.3 / 2
 # the circles asked for are wider than needed: MAST leaves out stars near the edge of a circle
@@ -359,12 +362,21 @@ def read_field(expnum, cache_dir=None, stars=True):
     return None, None
 
 
+def lvmskyml_gaia():
+    """The module of the copy of lvmskyml that names, writes and checks its Gaia files."""
+    src = str(LVMSKYML_DIR / "src")
+    if src not in sys.path:
+        sys.path.insert(0, src)  # lvmskyml imports itself by name; nothing else is in this directory
+    from lvmskyml.medians import gaia
+    return gaia
+
+
 def cache_fiber_stars(in_cframe):
     """Put the Gaia stars in the fibers of a CFrame into the Gaia cache, where lvmskyml reads them.
 
     Nothing is asked when they are there already for these fiber positions, or when the stars
     of the field were kept in advance (:func:`write_field`). lvmskyml's own
-    functions name, write and check the file, so that it is in the form the installed version reads.
+    functions name, write and check the file, so that it is in the form that version reads.
 
     Returns
     -------
@@ -376,7 +388,7 @@ def cache_fiber_stars(in_cframe):
     lvmdrp.core.fluxcal.GaiaUnavailable
         If no route answered.
     """
-    from lvmskyml.medians import gaia as skyml_gaia
+    skyml_gaia = lvmskyml_gaia()
 
     in_cframe = pathlib.Path(in_cframe)
     if skyml_gaia.cached_sources(in_cframe) is not None:

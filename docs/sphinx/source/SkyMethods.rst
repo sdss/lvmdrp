@@ -125,8 +125,9 @@ master calibrations: first its ``SHA256SUMS``, then the files listed there, whic
 it then checks against the list. A version without ``SHA256SUMS`` at Utah is not
 downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 
-**The lvmskyml package,** which is installed with lvmdrp, at the commit named in
-``setup.cfg``.
+**The lvmskyml code** is part of lvmdrp: an unmodified copy of the parts it needs, in
+``python/lvmdrp/external/lvmskyml``. Its ``SOURCE`` file names the commit. Changes are made
+in lvmskyml and brought over with ``python -m lvmdrp.external.sync_lvmskyml``.
 
 **Network access,** for outside data, each kept in a cache once obtained:
 
@@ -136,7 +137,8 @@ downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 - For an exposure that is not among the training exposures: solar activity (GFZ
   Potsdam), maps of the ionosphere and GNSS data. They are kept in
   ``LVMSKY_CACHE_DIR``, by default ``skyml_cache`` beside the default Gaia cache.
-  ``lvmskyml prepare-context`` obtains them for many exposures beforehand.
+  ``python -m lvmskyml prepare-context`` obtains them for many exposures beforehand
+  (with ``PYTHONPATH`` set as below).
 
 **A wind model,** for the same exposures. It is compiled once for each cache
 (``LVMSKY_CACHE_DIR``), and needs ``gfortran``; ``meson`` and ``ninja``, which it also
@@ -144,6 +146,7 @@ needs, are installed with lvmdrp. The command downloads the source code from Git
 
 .. code-block:: console
 
+   export PYTHONPATH=$(python -c "from lvmdrp.core.skygaia import LVMSKYML_DIR; print(LVMSKYML_DIR / 'src')")
    python -m lvmskyml.context.thermosphere build-hwm
 
 **Time and memory.** With 8 processes, ``skyml-block`` takes about one minute per

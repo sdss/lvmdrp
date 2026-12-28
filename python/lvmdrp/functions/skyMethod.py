@@ -1472,13 +1472,14 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         for 'skyml-block': number of processes for lvmskyml's fits, by default 4
 
     'skyml-block' writes lvmskyml's own product (``lvmSFrame-skyml-block-<expnum>.fits``)
-    beside the ancillary sky table and takes the sky of every fiber from it.  If lvmskyml
-    cannot run (not installed, no model or data, a model whose checksum differs from the one
-    in its directory's ``MANIFEST.yaml``, an error in lvmskyml), the error
-    is logged and the exposure falls back to "farlines_nearcont".  The SFrame header records
-    the method requested (SKYMREQ), the method used (SKYMETH) and the reason for a fallback
-    (SKYFALLB, only when there was one), and for 'skyml-block' the lvmskyml commit (LVMSKYCO), the sky-data directory (SKYMVER) and the
-    model's checksum (SKYMSHA), and lvmskyml's quality cards (``xsky.QUALITY_CARDS``).
+    beside the ancillary sky table and takes the sky of every fiber from it. If lvmskyml
+    cannot run (no model or data, a model whose checksum differs from the one in its
+    directory's ``MANIFEST.yaml``, an error in lvmskyml), the error is logged and the
+    exposure falls back to "farlines_nearcont". The SFrame header records the method
+    requested (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB,
+    only when there was one), and for 'skyml-block' the lvmskyml commit (LVMSKYCO), the
+    sky-data directory (SKYMVER) and the model's checksum (SKYMSHA), and lvmskyml's quality
+    cards (``xsky.QUALITY_CARDS``).
     """
     if skymethod not in SKY_METHODS:
         raise ValueError(f"unknown sky method {skymethod!r}; choose from {SKY_METHODS}")
@@ -1528,7 +1529,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
             xsky.to_science_airmass(skyml, data, cframe._header, cframe._slitmap, cframe._wave)
             quality = xsky.read_fit_quality(product)
             cards = {
-                'LVMSKYCO': (xsky.lvmskyml_source()['commit'][:8], 'lvmskyml commit used'),
+                'LVMSKYCO': (xsky.lvmskyml_source().get('commit', '')[:8], 'lvmskyml commit used'),
                 'SKYMVER': (sky_dir.name, 'sky-data directory used'),
                 'SKYMSHA': (model_sha, 'SHA-256 of the sky model (model.pt)'),
                 'SKYMLFIL': (os.path.basename(product), 'lvmskyml product (ancillary)'),

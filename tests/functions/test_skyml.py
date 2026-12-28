@@ -244,9 +244,7 @@ def _sky_model(tmp_path):
 
 def test_run_skyml_runs_the_command_line(tmp_path, monkeypatch):
     _sky_model(tmp_path)
-    monkeypatch.setattr(xsky.importlib.util, 'find_spec', lambda name: object())
     monkeypatch.setattr(xsky.skygaia, 'cache_fiber_stars', lambda path: 'cache')
-    monkeypatch.setattr(xsky, 'lvmskyml_source', lambda: {'version': '0.1.0', 'commit': ''})
     out = tmp_path / 'anc' / xsky.PRODUCT_NAME.format(expnum=40650)
     calls = []
 
@@ -258,6 +256,7 @@ def test_run_skyml_runs_the_command_line(tmp_path, monkeypatch):
     monkeypatch.setattr(xsky.subprocess, 'run', fake_run)
     assert xsky.run_skyml('in.fits', out, tmp_path, jobs=3) == out
     command, env, cwd = calls[0]
+    assert env['PYTHONPATH'].split(xsky.os.pathsep)[0].endswith('lvmdrp/external/lvmskyml/src')
     assert command[1:6] == ['-m', 'lvmskyml', '--sky-model', str(tmp_path), 'single']
     assert command[command.index('--nproc') + 1] == '3'
     assert command[command.index('--output') + 1] == str(out)
@@ -272,24 +271,16 @@ def test_run_skyml_runs_the_command_line(tmp_path, monkeypatch):
         xsky.run_skyml('in.fits', out, tmp_path)
 
 
-def test_run_skyml_without_lvmskyml(tmp_path, monkeypatch):
-    _sky_model(tmp_path)
-    monkeypatch.setattr(xsky.importlib.util, 'find_spec', lambda name: None)
-    with pytest.raises(xsky.XSkyError, match='lvmskyml is not installed'):
-        xsky.run_skyml('in.fits', tmp_path / 'out.fits', tmp_path)
-
-
-@pytest.mark.parametrize('record, commit', [
-    ('{"url": "https://github.com/sdss/lvmskyml", "vcs_info": {"vcs": "git", "commit_id": "abc123"}}', 'abc123')])
-def test_lvmskyml_source_from_pip(monkeypatch, record, commit):
-    class Installed:
-        version = '0.1.0'
-
-        def read_text(self, name):
-            return record
-
-    monkeypatch.setattr(xsky.importlib.metadata, 'distribution', lambda name: Installed())
-    assert xsky.lvmskyml_source() == {'version': '0.1.0', 'commit': commit}
+def test_the_copy_of_lvmskyml():
+    """ the copy says where it is from, and has the files the sky step needs, data files included """
+    from lvmdrp.core.skygaia import LVMSKYML_DIR
+    from lvmdrp.external.sync_lvmskyml import EXCLUDE
+    source = xsky.lvmskyml_source()
+    assert source['repository'].endswith('sdss/lvmskyml') and len(source['commit']) == 40
+    for name in ('LICENSE', 'src/lvmskyml/cli.py', 'src/lvmskyml/medians/data/GAIA3_G.vot',
+                 'src/lvmskyml/medians/data/lco_extinction.txt'):
+        assert (LVMSKYML_DIR / name).is_file()
+    assert not [name for name in EXCLUDE if (LVMSKYML_DIR / name).exists()]
 
 
 HEADER = {'SCIAM': 1.5, 'SKYEAM': 1.0, 'SKYWAM': 2.0}

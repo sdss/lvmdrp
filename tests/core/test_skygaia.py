@@ -133,7 +133,7 @@ def test_bulk_file_cut_short(tmp_path):
 
 
 def test_lvmskyml_reads_the_file(monkeypatch, tmp_path, slitmap):
-    skyml_gaia = pytest.importorskip('lvmskyml.medians.gaia')
+    skyml_gaia = skygaia.lvmskyml_gaia()
     monkeypatch.setenv('LVM_GAIA_CACHE_DIR', str(tmp_path / 'cache'))
     calls = []
     monkeypatch.setattr(skygaia, 'fetch_stars', lambda slit, expnum: (
@@ -150,7 +150,6 @@ def test_no_route_fails_the_sky_step(monkeypatch, tmp_path):
     (tmp_path / 'data').mkdir()
     (tmp_path / 'data' / 'bundle_manifest.json').write_text('{}')
     (tmp_path / 'model.pt').write_text('')
-    monkeypatch.setattr(xsky.importlib.util, 'find_spec', lambda name: object())
 
     def unavailable(path):
         raise fluxcal.GaiaUnavailable('no Gaia route answered', service='MAST, AIP')
@@ -162,7 +161,7 @@ def test_no_route_fails_the_sky_step(monkeypatch, tmp_path):
 
 def test_field_kept_in_advance(monkeypatch, tmp_path):
     """ the sky step takes the stars in the fibers from the field file, and asks no service """
-    skyml_gaia = pytest.importorskip('lvmskyml.medians.gaia')
+    skyml_gaia = skygaia.lvmskyml_gaia()
     monkeypatch.setenv('LVM_GAIA_CACHE_DIR', str(tmp_path / 'cache'))
     slit = Table({'fiberid': [1, 2], 'telescope': ['Sci', 'SkyE'], 'ra': [10.0, 40.0], 'dec': [-60.0, 10.0]})
     frame = tmp_path / 'lvmCFrame-00000077.fits'
@@ -176,7 +175,7 @@ def test_field_kept_in_advance(monkeypatch, tmp_path):
 
 
 def test_field_that_does_not_cover_the_fibers(monkeypatch, tmp_path, slitmap):
-    pytest.importorskip('lvmskyml.medians.gaia')
+    skygaia.lvmskyml_gaia()
     monkeypatch.setenv('LVM_GAIA_CACHE_DIR', str(tmp_path))
     frame = tmp_path / 'lvmCFrame-00000077.fits'
     fits.HDUList([fits.PrimaryHDU(header=fits.Header({'EXPOSURE': 77})),

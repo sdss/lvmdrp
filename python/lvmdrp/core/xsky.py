@@ -2,8 +2,8 @@
 #
 """Run lvmskyml's machine-learning sky subtraction (SkyML) for lvmdrp.
 
-lvmskyml (https://github.com/sdss/lvmskyml) is an installed dependency, fixed to one
-commit in ``setup.cfg``; this module is the only part of lvmdrp that uses it.  It runs
+lvmdrp carries an unmodified copy of the parts of lvmskyml (https://github.com/sdss/lvmskyml)
+it needs, in ``external/lvmskyml`` (see ``external/sync_lvmskyml.py``).  This module runs
 lvmskyml's own sky subtraction on an lvmCFrame and reads back what
 ``functions/skyMethod.py`` needs to write the SFrame.
 
@@ -19,9 +19,6 @@ before numpy is imported, and numpy is already loaded in the DRP.
 """
 
 import hashlib
-import importlib.metadata
-import importlib.util
-import json
 import os
 import pathlib
 import re
@@ -50,21 +47,15 @@ class XSkyError(Exception):
 
 
 def lvmskyml_source():
-    """Return the version and commit of the installed lvmskyml, as a dict.
-
-    The commit is empty when it cannot be known.  It comes from pip's record of an
-    installation from git, or from the git checkout of a development installation.
-    """
-    try:
-        dist = importlib.metadata.distribution("lvmskyml")
-    except importlib.metadata.PackageNotFoundError:
-        return {"version": "", "commit": ""}
-    direct_url = json.loads(dist.read_text("direct_url.json") or "{}")
-    commit = direct_url.get("vcs_info", {}).get("commit_id", "")
-    if not commit:
-        from lvmskyml.provenance import git_revision
-        commit = (git_revision() or {}).get("commit", "")
-    return {"version": dist.version, "commit": commit}
+    """Return where the copy of lvmskyml is from, from its SOURCE file, as a dict."""
+    info = {}
+    source = skygaia.LVMSKYML_DIR / "SOURCE"
+    if source.exists():
+        for line in source.read_text().splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip() in ("repository", "ref", "commit", "commit date"):
+                info[key.strip()] = value.strip()
+    return info
 
 
 def sky_data_dir(version=None, path=None):
@@ -149,8 +140,6 @@ def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
         raise XSkyError(f"no lvmskyml data bundle in {data_dir / 'data'}")
     if not (data_dir / "model.pt").is_file():
         raise XSkyError(f"no sky model {data_dir / 'model.pt'}")
-    if importlib.util.find_spec("lvmskyml") is None:
-        raise XSkyError("lvmskyml is not installed")
     if not gaia_dir:
         try:
             skygaia.cache_fiber_stars(in_cframe)
@@ -167,10 +156,10 @@ def run_skyml(in_cframe, out_product, data_dir, jobs=4, gaia_dir=None):
     if gaia_dir:
         command += ["--gaia-dir", str(gaia_dir)]
     env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(skygaia.LVMSKYML_DIR / "src"), env.get("PYTHONPATH")) if p)
     env.setdefault("MPLBACKEND", "Agg")
     env["NO_COLOR"] = "1"  # plain text in lvmskyml's messages and tracebacks
-    source = lvmskyml_source()
-    log.info(f"running lvmskyml {source['version']} ({source['commit'][:8] or 'unknown commit'}) "
+    log.info(f"running lvmskyml {lvmskyml_source().get('commit', '')[:8] or '(unknown commit)'} "
              f"with {data_dir} on {jobs} processes")
     result = subprocess.run(command, env=env, cwd=out_product.parent,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
