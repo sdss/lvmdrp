@@ -429,6 +429,25 @@ are in the header: ``FR<M>L<C>``, ``FR<M>S<C>`` and ``FR<M>C<C>`` for method ``<
 channel ``<C>``, ``FRFAIL<C>`` the methods that fail, ``FRREFN<C>`` the night of the
 reference.
 
+.. _mod-fluxcal-quality:
+
+Quality of the MOD Calibration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The header of the frames says how well the standard stars measure ``MOD``:
+
+- ``MODNST<C>``: the number of standard stars used in channel ``<C>``;
+- ``MODERR<C>``: the error of the calibration in percent expected from its stars, the scatter
+  between them over the square root of their number (-999.9 with fewer than 3 stars). It is not
+  included in the errors of the spectra;
+- ``S<n>_CHI2``: chi-square per pixel of the best-fitting stellar model of standard star ``<n>``, over
+  all three channels. The errors include 5 % of the model, so it tells a poor fit from a good one,
+  but is not a reduced chi-square in the strict sense.
+
+``MOD`` is applied with at least 8 stars. The expected error and the chi-square do not change
+which method is applied. The error shows whether the stars agree, not whether they saw the same
+conditions as the science fibers during the whole exposure.
+
 .. _sci-fluxcal-quality:
 
 Quality of the SCI Calibration

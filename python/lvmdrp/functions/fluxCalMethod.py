@@ -83,6 +83,8 @@ SCI_DIST_SCALE = 9.0
 # The scatter between stars (%) is not taken to be smaller than this in the expected error: with few
 # stars it can be small by chance.
 SCI_MIN_SCATTER = 8.0
+# MOD: with fewer standard stars their scatter says too little to give an expected error
+MOD_ERROR_MIN_STARS = 3
 
 # Exposures that lost light before they ended (lost_light). The spectrum of a standard with a mean below
 # this is that of a fiber without light, as in prepare_spec.
@@ -463,6 +465,32 @@ def _positive_stars(curves):
     return curves, bad
 
 
+def mod_quality(curves):
+    """How well the standard stars of one channel measure its MOD calibration.
+
+    Parameters
+    ----------
+    curves : numpy.ndarray
+        One sensitivity curve per column; a column of NaN is a star that was not used
+
+    Returns
+    -------
+    int
+        the number of stars used
+    float
+        the expected error of their mean in %: the scatter of the stars' levels (biweight, of the
+        medians over the channel) over the square root of their number; NaN with fewer than
+        MOD_ERROR_MIN_STARS stars
+    """
+    curves = np.asarray(curves, dtype=float)
+    used = np.isfinite(curves).any(axis=0)
+    nstars = int(used.sum())
+    if nstars < MOD_ERROR_MIN_STARS:
+        return nstars, np.nan
+    levels = np.nanmedian(curves[:, used], axis=0)
+    return nstars, float(100 * biweight_scale(levels) / abs(biweight_location(levels)) / np.sqrt(nstars))
+
+
 def weighted_biweight_location(data, weights, c=6.0):
     """Biweight location combining astropy's outlier-robustness with an external
     per-point prior weight (e.g. from SCI_RATIO_WEIGHT_CAP-capped star/sky ratios).
@@ -589,8 +617,10 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     # calculate the biweight mean sensitivity
 
     # update the fluxcal extension
-    fframe._fluxcal_std["mean"] = biweight_location(fframe._fluxcal_std.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
-    fframe._fluxcal_std["rms"] = biweight_scale(fframe._fluxcal_std.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
+    cols = [c for c in fframe._fluxcal_std.colnames if c not in ("mean", "rms")]
+    curves = fframe._fluxcal_std[cols].to_pandas().values
+    fframe._fluxcal_std["mean"] = biweight_location(curves, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
+    fframe._fluxcal_std["rms"] = biweight_scale(curves, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
 
     # a star with a negative sensitivity is not a good standard
     cols = [c for c in fframe._fluxcal_mod.colnames if c not in ("mean", "rms")]
@@ -601,8 +631,13 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         log.warning(f"{negative.sum()} standard stars with a negative MOD sensitivity in {channel}, not used")
         fframe.add_header_comment(f"{negative.sum()} standard stars with a negative MOD sensitivity in {channel}, not used")
 
-    fframe._fluxcal_mod["mean"] = biweight_location(fframe._fluxcal_mod.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
-    fframe._fluxcal_mod["rms"] = biweight_scale(fframe._fluxcal_mod.to_pandas().values, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
+    fframe._fluxcal_mod["mean"] = biweight_location(curves, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
+    fframe._fluxcal_mod["rms"] = biweight_scale(curves, axis=1, ignore_nan=True) * u.Unit("erg / (ct cm2)")
+
+    nstars, error = mod_quality(curves)
+    fframe.setHdrValue(f"MODNST{channel.upper()}", nstars, f"standard stars used by MOD in {channel}")
+    fframe.setHdrValue(f"MODERR{channel.upper()}", round(error, 2) if np.isfinite(error) else -999.9,
+                       f"[%] error of MOD in {channel} expected from its stars")
 
     # SCI: weight each star by its net/sky flux ratio (SCI{i}{cam}RT headers, set in
     # science_sensitivity) rather than combining unweighted -- see SCI_RATIO_FLOOR/
@@ -1497,6 +1532,8 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
     (w, nns, gaia_ids, fibers, std_spectra_all_bands, normalized_spectra_unconv_all_bands,
      normalized_spectra_all_bands, std_errors_all_bands, lsf_all_bands,
      std_spectra_orig_all_bands, zenith_angles, std_info) = prepare_spec(in_rss, width=width)
+    # only the stars that were kept, so that std_info[i] is the star of nns[i]
+    std_info = [star for star in std_info if star[0] in nns]
 
     # download or load from cache Gaia stellar parameters
     stellar_params = fluxcal.get_stellar_params(source_ids=gaia_ids)
@@ -1553,6 +1590,7 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
     best_fit_models = []
     gaia_flux_interpolated = []
     pwv_values, pwv_errors = [], []
+    chi2_values = []
     stack_stellar_model, stack_telluric_trans = [], []
 
     # Loop over standard stars, stitch normalized spectra in brz together
@@ -1620,6 +1658,9 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
         npix_masked = len(chi2_wave_bestfit_0) - len(chi2_wave_bestfit)
         log.info(f'Masked {npix_masked} pixels')
         log.info(f'After additional masking {chi2_bestfit:.2f}')
+        # per pixel fitted (chi2_bestfit is divided by the number of all pixels)
+        npix_fitted = np.isfinite(chi2_wave_bestfit).sum()
+        chi2_values.append(np.nansum(chi2_wave_bestfit) / npix_fitted if npix_fitted else np.nan)
 
         log.info(f"GAIA id:{gaia_ids[i]}. Best model is: {best_id}, {model_names[best_id]}")
         best_fit_models.append(model_names[best_id])
@@ -1870,6 +1911,10 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
             pwv_err_val = -999.9 if np.isnan(pwv_errors[i]) else pwv_errors[i]
             rss.setHdrValue(f"S{s_idx}_PWV", pwv_val, f"PWV value for GAIA {s_gaia_id} {s_fiber}")
             rss.setHdrValue(f"S{s_idx}_PWVE", pwv_err_val, "PWV error")
+
+            chi2 = chi2_values[i]
+            rss.setHdrValue(f"S{nn}_CHI2", round(float(chi2), 3) if np.isfinite(chi2) else -999.9,
+                            f"chi2 per pixel of the model fit of STD{nn}")
 
         # Add PWV averaged values into header
         pwv_mean = np.nanmean(np.asarray(pwv_values))
