@@ -33,7 +33,8 @@ def test_flag_values_do_not_change():
                               'NOPOSITION FLUXCALMIXED SKYINPUT SKYFALLBACK SENSBR SENSRZ '
                               'LIGHTLOST LIGHTSUSPECT'),
             (ChannelQuality, 'FLUXCALNONE FLUXCALFALLBACK FLUXCALNOREF PWVDEFAULT FLATNONE FLATMODEL SHIFTNONE '
-                             'SHIFTSUBST WAVENONE SATURATED SKYFAIL SCIUNRELIABLE CALIBPROBLEM CALIBMISSING'),
+                             'SHIFTSUBST WAVENONE SATURATED SKYFAIL SCIUNRELIABLE CALIBPROBLEM CALIBMISSING '
+                             'MODUNCERTAIN'),
             (FiberQuality, 'SHIFTSUBSTB SHIFTSUBSTR SHIFTSUBSTZ WAVENONEB WAVENONER WAVENONEZ NOSKYB NOSKYR NOSKYZ '
                            'CALIBMISSINGB CALIBMISSINGR CALIBMISSINGZ')):
         assert {f.name: f.value for f in kind} == {name: 2**i for i, name in enumerate(names.split())}

@@ -846,6 +846,8 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     if method == "MOD" or (method == "SCI" and sci_scaled):
         pwv = fframe._header.get("PWV_MED", -999.9)
         quality.record(fframe._header, "PWVDEFAULT", not (np.isfinite(pwv) and pwv > 0), channel)
+    if method == "MOD" and np.isfinite(error):
+        quality.record(fframe._header, "MODUNCERTAIN", round(error, 2) >= quality.MIN_UNCERTAIN_MOD_ERROR, channel)
     if method == "SCI" and f"SCIFLG{channel.upper()}" in fframe._header:
         quality.record(fframe._header, "SCIUNRELIABLE",
                        fframe._header[f"SCIFLG{channel.upper()}"] == "unreliable", channel)

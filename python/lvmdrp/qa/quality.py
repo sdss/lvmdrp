@@ -26,6 +26,7 @@ CHANNELS = 'brz'
 MAX_SATURATED_FRACTION = 0.01  # of the pixels of a camera
 MAX_SUBSTITUTED_BLOCKS = 3     # fiber blocks of a camera with a substitute shift
 MAX_SENSITIVITY_RATIO = 5.0    # of two channels, against the reference curves, 100 ln (about %)
+MIN_UNCERTAIN_MOD_ERROR = 3.0  # % expected error of MOD (MODERR) from which it counts as uncertain
 
 
 def _cards(channel=None):

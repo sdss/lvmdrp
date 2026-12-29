@@ -191,6 +191,7 @@ class ChannelQuality(BaseBitmask):
     SCIUNRELIABLE = 1 << 11  # The SCI flux calibration was used, and is unreliable (SCIFLG).
     CALIBPROBLEM = 1 << 12  # The calibrations used have an ERROR in the list of problems of their epoch.
     CALIBMISSING = 1 << 13  # A camera without bias, pixel flat, pixel mask or gain, which is masked.
+    MODUNCERTAIN = 1 << 14  # The MOD flux calibration was used, and its expected error (MODERR) is large.
 
     @classproperty
     def COUNTS(cls):

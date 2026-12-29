@@ -242,6 +242,9 @@ Channel:
    * - ``CALIBMISSING``
      - 8192
      - A camera has no bias, pixel flat, pixel mask or gain; its fibers are masked
+   * - ``MODUNCERTAIN``
+     - 16384
+     - The MOD flux calibration was used, and the error expected from the scatter of its standard stars (``mod_err_b``, ``mod_err_r``, ``mod_err_z``) is 3% or more
 
 Fiber:
 
