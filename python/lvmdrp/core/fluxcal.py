@@ -9,10 +9,11 @@
 import io
 import os
 import re
+import socket
 import time
 import numpy as np
 import pathlib
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from scipy import signal
 from scipy.integrate import simpson
 from scipy import interpolate
@@ -51,6 +52,9 @@ _gaia_down = {}
 # Gaia DR3 at AIP, asked with asynchronous jobs, and the seconds to wait for a job to finish
 AIP_TAP = "https://gaia.aip.de/tap"
 GAIA_JOB_TIMEOUT = 120
+# the same at ESA, whose jobs can wait longer in the queue
+ESA_TAP = "https://gea.esac.esa.int/tap-server/tap"
+ESA_JOB_TIMEOUT = 600
 # the Gaia DR3 XP bulk files at ESA; their names, listed in the checksum file there, give the
 # HEALPix pixels each holds; the list is read once per process
 # (DR3 is frozen, but ESA may move its files when it reorganises the archive for DR4: then only
@@ -150,6 +154,41 @@ def query_gaia_routes(what, routes):
                           service=", ".join(service for service, _ in routes))
 
 
+def gaia_session():
+    """A session in which no request waits forever for an answer."""
+    import requests
+
+    class Session(requests.Session):
+        def request(self, *args, **kwargs):
+            if kwargs.get("timeout") is None:
+                kwargs["timeout"] = GAIA_JOB_TIMEOUT
+            return super().request(*args, **kwargs)
+    return Session()
+
+
+@contextmanager
+def _socket_timeout(seconds):
+    """No new connection waits longer than this for an answer, unless it sets its own limit."""
+    before = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(seconds)
+    try:
+        yield
+    finally:
+        socket.setdefaulttimeout(before)
+
+
+def esa_query(query):
+    """Run an ADQL query at the ESA Gaia archive and wait for the answer.
+
+    astroquery sets no time limit: without one here, a lost connection would stop the reduction
+    forever.
+    """
+    with _socket_timeout(GAIA_JOB_TIMEOUT):
+        # imported here: importing astroquery.gaia asks for the archive's status messages and prints them
+        from astroquery.gaia import Gaia
+        return Gaia.launch_job(query).get_results()
+
+
 def aip_job(query, timeout=None):
     """Run an ADQL query at AIP as an asynchronous job (see :func:`tap_job`)."""
     return tap_job(AIP_TAP, query, timeout=timeout)
@@ -176,7 +215,7 @@ def tap_job(url, query, timeout=None, maxrec=None):
     astropy.table.Table
         The result of the query.
     """
-    job = vo.dal.TAPService(url).submit_job(query, maxrec=maxrec)
+    job = vo.dal.TAPService(url, session=gaia_session()).submit_job(query, maxrec=maxrec)
     try:
         job.run()
         job.wait(timeout=GAIA_JOB_TIMEOUT if timeout is None else timeout)
@@ -647,11 +686,9 @@ class GaiaXPSpectra(object):
         if not ignore_cache and cache_path.exists():
             stars = Table.read(cache_path, format="ascii.ecsv")
         else:
-            # imported here: importing astroquery.gaia prints the archive's status messages
-            from astroquery.gaia import Gaia
             stars = query_gaia_routes(f"the field star list of {label}", [
-                ("ESA", lambda: Gaia.launch_job(FIELD_QUERY).get_results()),
-                ("ESA async", lambda: Gaia.launch_job_async(FIELD_QUERY).get_results()),
+                ("ESA", lambda: esa_query(FIELD_QUERY)),
+                ("ESA async", lambda: _one_dimensional(tap_job(ESA_TAP, FIELD_QUERY, timeout=ESA_JOB_TIMEOUT))),
                 ("AIP", lambda: _one_dimensional(aip_job(FIELD_QUERY)))])
             stars.write(cache_path, format="ascii.ecsv", serialize_method="data_mask", overwrite=True)
 
@@ -805,10 +842,9 @@ def get_stellar_params(source_ids):
         log.warning(e.args[0])
         # If entry not found in local table, then call external Gaia service
         try:
-            from astroquery.gaia import Gaia
             PARAMS_QUERY = ("SELECT source_id, teff_gspspec, logg_gspspec, mh_gspspec "
                             f"FROM gaiadr3.astrophysical_parameters WHERE source_id IN ({SOURCE_IDS})")
-            results = query_gaia("ESA", "stellar parameters", lambda: Gaia.launch_job(PARAMS_QUERY).get_results())
+            results = query_gaia("ESA", "stellar parameters", lambda: esa_query(PARAMS_QUERY))
             stellar_params = results.to_pandas().set_index("source_id")
             stellar_params = stellar_params.loc[source_ids]
             stellar_params.attrs["source"] = "ESA"
