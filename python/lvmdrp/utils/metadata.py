@@ -1820,6 +1820,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     min_itemsize.update({colname: 12 for colname, (_, dt) in corrections.items() if dt == 'str'})
     min_itemsize['stopped'] = MAX_REASON
     min_itemsize.update({f'sci_flag_{channel}': 10 for channel in 'brz'})
+    min_itemsize['light_flag'] = 10
 
     if stopped is not None:
         # nothing came from a header: keep the type that each column has for the other exposures
