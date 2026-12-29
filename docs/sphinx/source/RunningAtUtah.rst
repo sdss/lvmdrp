@@ -30,8 +30,8 @@ from a directory the compute nodes can see (your home or work area, not ``/tmp``
 one with ``--log-dir``. It takes the ``-a``, ``-w`` and ``--mem`` options described below.
 
 Runs at Utah share one Gaia cache, ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``.
-Before reducing new nights, check that it holds what their flux calibration needs, and
-fetch what is missing (see :doc:`GaiaData`)::
+Before reducing new nights, check that it holds what their flux calibration and sky
+subtraction need, and fetch what is missing (see :doc:`GaiaData`)::
 
     drp gaia-cache --check --mjd-range <first>-<last>
     drp gaia-cache --fetch --mjd-range <first>-<last>
@@ -39,6 +39,13 @@ fetch what is missing (see :doc:`GaiaData`)::
 At Utah ``--fetch`` asks Gaia directly: the cache there is the one other machines copy
 from. The field-star lists of new exposures are made by ``drp cache-sci-xp`` or by
 ``drp run``.
+
+The sky subtraction also needs ionosphere and GNSS data. Runs at Utah share them in
+``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``; they can be obtained beforehand too, see
+:ref:`Obtaining the outside data beforehand <sky-outside-data>`.
+
+All of this is optional: ``drp run`` obtains what is missing. Before a large run it is
+recommended, because the outside services refuse queries when many exposures ask at once.
 
 Slurm or One Machine
 --------------------

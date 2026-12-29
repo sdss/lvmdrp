@@ -37,6 +37,7 @@ from lvmdrp.core.spectrum1d import Spectrum1D
 import lvmdrp.core.fluxcal as fluxcal
 from lvmdrp.core import extinction
 from lvmdrp.core import fluxref
+from lvmdrp.core.astrometry import valid_position
 from lvmdrp.core.sky import get_sky_mask_uves, get_z_continuum_mask
 from lvmdrp import log
 
@@ -2407,6 +2408,9 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, width=3, plot=False, 
     Gaia flux in the band over its observed flux calibrated with the reference and the telluric
     transmission of the exposure, and its curve is that factor times the reference. Without one,
     or if the reference has no curve for the night, the fixed mean curves of lvmcore are scaled.
+
+    Without a position of the science telescope (``SCIRA``, ``SCIDEC`` missing or 0, 0) the stars in
+    the field are not known, and no star is measured.
     '''
 
     prop_cycle = plt.rcParams['axes.prop_cycle']
@@ -2426,6 +2430,11 @@ def science_sensitivity(rss, res_sci, ext, GAIA_CACHE_DIR, width=3, plot=False, 
     exptime = header['EXPTIME']
     channel = header['CCD']
     secz = header["SCIAM"]
+
+    if not valid_position(header.get("SCIRA"), header.get("SCIDEC")):
+        log.warning(f"the science telescope has no position for {expnum = }, skipping science field calibration")
+        rss.add_header_comment("no position of the science telescope: no SCI flux calibration")
+        return rss, res_sci
 
     m = get_sky_mask_uves(obswave, width=width)
     m2 = None

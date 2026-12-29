@@ -1,4 +1,4 @@
-"""Check the Gaia cache against what the flux calibration of each night needs.
+"""Check the Gaia cache against what the flux calibration and sky subtraction of each night need.
 
 The flux calibration reads Gaia XP spectra from the Gaia cache
 (:func:`lvmdrp.core.constants.get_gaia_cache_dir`) and, when one is missing, asks the Gaia
@@ -15,6 +15,11 @@ What an exposure needs is taken from the same rules the run uses:
   the list of those chosen, ``<expnum>_sci_stars.ecsv``, and the XP spectrum of every star
   chosen. A list with no stars is a valid answer (a field with no star that can be used), not
   a missing one.
+
+* sky subtraction (lvmskyml): all the Gaia stars in the fields of the three telescopes,
+  ``lvmGAIA-field-<expnum>.fits`` (:mod:`lvmdrp.core.skygaia`), or the stars in the fibers that an
+  earlier reduction left, ``lvmGAIA-sources-<expnum>.fits``. The latter are valid only for the
+  same fiber positions, which cannot be checked before the exposure is reduced.
 
 An XP spectrum counts as cached when both ``gaia_spec_<id>.csv`` and
 ``gaia_spec_<id>_sampling.csv`` are present.
@@ -39,7 +44,9 @@ in order (default ``utah,gaia``):
 * ``gaia``: the stars whose XP spectra are still missing, over all the nights checked, are
   asked for from Gaia@AIP in batches (with retries); those of the batches AIP did not answer
   for are then read from the Gaia DR3 bulk files at ESA; what could not be fetched is listed
-  in ``gaia_cache_fetch_failed.csv``.
+  in ``gaia_cache_fetch_failed.csv``. The stars for the sky subtraction are asked of MAST, the
+  ESA archive, Gaia@AIP and the bulk files in turn, one exposure at a time; a field already
+  fetched for another exposure of the night is not asked for again.
 
 It then checks again, and ends with a summary, in the log and in ``gaia_cache_fetch_summary.csv``:
 one row per source (how many files or spectra were asked for and obtained; ``ok``, ``partly``,
@@ -63,12 +70,14 @@ import platform
 import shutil
 import tempfile
 import time
+import warnings
 
 import pandas as pd
 from astropy.table import Table
 
-from lvmdrp import log
-from lvmdrp.core import fluxcal
+from lvmdrp import log, path
+from lvmdrp.core import fluxcal, skygaia
+from lvmdrp.core.astrometry import load_guider_header, telescope_center
 from lvmdrp.core.constants import get_gaia_cache_dir, get_masters_dir
 from lvmdrp.utils.convert import correct_sjd, dateobs_to_sjd
 from lvmdrp.utils.hdrfix import apply_hdrfix
@@ -185,7 +194,56 @@ def field_list_ids(list_path):
     return [int(sid) for sid in table[column]]
 
 
-def check_exposure(expnum, header, files, cache_dir, no_xp):
+def sky_circles(mjd, expnum, header):
+    """The circles whose Gaia stars the sky subtraction of an exposure needs, one for each telescope.
+
+    The positions are those the run uses (:func:`lvmdrp.core.astrometry.telescope_center`): from
+    the guider coadds when they are here and solved, else from the raw header.
+
+    Parameters
+    ----------
+    mjd : int
+        the night
+    expnum : int
+        exposure number
+    header : astropy.io.fits.Header
+        primary header of one of its raw frames
+
+    Returns
+    -------
+    list[tuple[float, float, float]]
+        right ascension, declination and radius in degrees; a telescope without a position is left out
+    """
+    circles = []
+    for telescope in skygaia.FIBER_REACH:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # no guider coadd here, or not solved; its WCS has no image
+            guider = load_guider_header(path.full("lvm_agcam_coadd", mjd=mjd, specframe=expnum, tel=telescope.lower()))
+            ra, dec, _, _ = telescope_center(telescope, guider, header)
+        if (ra, dec) != (0.0, 0.0):
+            circles.append(skygaia.field_circle(telescope, ra, dec))
+    return circles
+
+
+def check_sky_stars(mjd, expnum, header, files, cache_dir):
+    """Whether the cache has the Gaia stars for the sky subtraction of an exposure.
+
+    Returns
+    -------
+    tuple[bool, str]
+        whether they are there, and the circles to fetch: ``ra,dec,radius`` of each, separated by spaces
+    """
+    if f"lvmGAIA-sources-{expnum:08d}.fits" in files:
+        return True, ""
+    circles = sky_circles(mjd, expnum, header)
+    if skygaia.field_file(expnum, cache_dir).name in files:
+        kept, _ = skygaia.read_field(expnum, cache_dir, stars=False)
+        if kept is not None and all(skygaia.field_covered(c, kept) for c in circles):
+            return True, ""
+    return False, " ".join(",".join(f"{v:.7f}" for v in c) for c in circles)
+
+
+def check_exposure(expnum, header, files, cache_dir, no_xp, mjd):
     """Compare what one exposure needs with the cache.
 
     Parameters
@@ -200,6 +258,8 @@ def check_exposure(expnum, header, files, cache_dir, no_xp):
         the Gaia cache directory
     no_xp : set[int]
         standard stars with no XP spectrum
+    mjd : int
+        the night
 
     Returns
     -------
@@ -222,7 +282,8 @@ def check_exposure(expnum, header, files, cache_dir, no_xp):
             note = f"field list unreadable: {e}"
         field_missing = [sid for sid in field_ids if not spectrum_cached(sid, files)]
 
-    complete = not std_missing and field_list and not field_missing
+    sky_stars, sky_missing = check_sky_stars(mjd, expnum, header, files, cache_dir)
+    complete = not std_missing and field_list and not field_missing and sky_stars
     return {
         "expnum": expnum,
         "n_std": len(std_needed),
@@ -231,9 +292,11 @@ def check_exposure(expnum, header, files, cache_dir, no_xp):
         "field_list": field_list,
         "n_field": len(field_ids),
         "n_field_missing": len(field_missing),
+        "sky_stars": sky_stars,
         "complete": complete,
         "std_missing": " ".join(map(str, std_missing)),
         "field_missing": " ".join(map(str, field_missing)),
+        "sky_missing": sky_missing,
         "note": note,
     }
 
@@ -318,7 +381,7 @@ def check_night(mjd, files, cache_dir, no_xp):
         only a note (its type is not known)
     """
     exposures, unreadable = night_exposures(mjd)
-    rows = [{"mjd": mjd, **check_exposure(expnum, header, files, cache_dir, no_xp)}
+    rows = [{"mjd": mjd, **check_exposure(expnum, header, files, cache_dir, no_xp, mjd)}
             for expnum, header in exposures]
     rows += [{"mjd": mjd, "expnum": expnum, "complete": False, "note": "no readable raw frame"}
              for expnum in unreadable]
@@ -347,7 +410,7 @@ def summarize_nights(exposures, mjds):
         n = len(night)
         if n == 0:
             rows.append({"mjd": mjd, "n_exposures": 0, "n_complete": 0, "n_std_missing": 0,
-                         "n_field_lists_missing": 0, "n_field_missing": 0, "n_unreadable": 0,
+                         "n_field_lists_missing": 0, "n_field_missing": 0, "n_sky_missing": 0, "n_unreadable": 0,
                          "status": "no science"})
             continue
         n_complete = int(night["complete"].sum())
@@ -360,6 +423,7 @@ def summarize_nights(exposures, mjds):
             "n_std_missing": int(night["n_std_missing"].fillna(0).sum()),
             "n_field_lists_missing": int((~night["field_list"].fillna(False).astype(bool)).sum()) - n_unreadable,
             "n_field_missing": int(night["n_field_missing"].fillna(0).sum()),
+            "n_sky_missing": int((~night["sky_stars"].fillna(False).astype(bool)).sum()) - n_unreadable,
             "n_unreadable": n_unreadable,
             "status": "complete" if n_complete == n else "incomplete",
         })
@@ -545,11 +609,90 @@ def fetch_missing(ids, cache_dir=None, batch_size=200, retries=3, wait=30, faile
     return fetched, failed
 
 
+def sky_missing(exposures):
+    """The exposures without Gaia stars for the sky subtraction, and the circles to fetch.
+
+    Parameters
+    ----------
+    exposures : pandas.DataFrame
+        the exposure table from :func:`check_gaia_cache`
+
+    Returns
+    -------
+    list[tuple[int, int, list[tuple[float, float, float]]]]
+        night, exposure number and circles (none if the exposure has no position)
+    """
+    if exposures is None or "sky_stars" not in exposures:
+        return []
+    rows = exposures[exposures["sky_stars"].eq(False)]
+    return [(int(row["mjd"]), int(row["expnum"]),
+             [tuple(map(float, c.split(","))) for c in str(row["sky_missing"] or "").split()])
+            for _, row in rows.iterrows()]
+
+
+def fetch_sky_stars(missing, cache_dir=None, failed_csv=None):
+    """Fetch the Gaia stars for the sky subtraction, one exposure at a time, and cache them.
+
+    A field that covers one already fetched for the same night (the sky fields, and the exposures of
+    one tile) is not asked for again. Each route is tried as in the run
+    (:func:`lvmdrp.core.skygaia.fetch_circles`).
+
+    Parameters
+    ----------
+    missing : list[tuple[int, int, list]]
+        the exposures, from :func:`sky_missing`
+    cache_dir : str or pathlib.Path, optional
+        the Gaia cache; by default :func:`default_cache_dir`
+    failed_csv : str, optional
+        if given and there are any, write the exposures without stars there, with the reason
+
+    Returns
+    -------
+    tuple[list[int], pandas.DataFrame]
+        the exposures done, and those not (``expnum``, ``reason``)
+    """
+    cache_dir = pathlib.Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    log.info(f"fetching the Gaia stars for the sky subtraction of {len(missing)} exposures")
+    done, failed, known, night, asked, started = [], [], {}, None, 0, time.time()
+    for i, (mjd, expnum, circles) in enumerate(missing, start=1):
+        if mjd != night:
+            night, known = mjd, {}  # {circle: (its stars, route)}, of one night only, to limit the memory
+        if not circles:
+            failed.append({"expnum": expnum, "reason": "no telescope position"})
+            continue
+        try:
+            new = [c for c in circles if skygaia.field_covered(c, known) is None]
+            if new:
+                stars, route = skygaia.fetch_circles(new, f"the stars in the field of {expnum}")
+                asked += len(new)
+                known.update({c: (skygaia.in_circle(stars, c), route) for c in new})
+            used = list(dict.fromkeys(skygaia.field_covered(c, known) for c in circles))
+            stars = skygaia._merge([known[c][0] for c in used])
+            route = ", ".join(sorted({known[c][1] for c in used}))
+            skygaia.write_field(expnum, used, stars, route, cache_dir)
+        except Exception as e:
+            log.warning(f"no Gaia stars for the sky subtraction of {expnum}: {e}")
+            service = "service: " if isinstance(e, fluxcal.GaiaUnavailable) else ""
+            failed.append({"expnum": expnum, "reason": service + " ".join(str(e).split())})
+            continue
+        done.append(expnum)
+        log.info(f"{expnum}: {len(stars)} stars from {route} ({i} of {len(missing)}, "
+                 f"{(time.time() - started) / 60:.1f} min)")
+    failed = pd.DataFrame(failed, columns=["expnum", "reason"])
+    log.info(f"Gaia stars for the sky subtraction: {len(done)} exposures done, {len(failed)} not; {asked} fields asked for")
+    if failed_csv and len(failed):
+        failed.to_csv(failed_csv, index=False)
+        log.info(f"wrote {failed_csv}")
+    return done, failed
+
+
 UTAH_CACHE = "sdsswork/lvm/sandbox/calib/gaia_cache"
 
 
 def missing_files(exposures):
-    """Cache files missing for the exposures: field lists and XP spectra (two files a star).
+    """Cache files missing for the exposures: field lists, XP spectra (two files a star) and sky stars.
+
+    The stars for the sky subtraction can be in either of two files, so both are named.
 
     Parameters
     ----------
@@ -568,7 +711,14 @@ def missing_files(exposures):
                   for name in (fluxcal.field_stars_name, fluxcal.field_star_list_name)]
     for sid in missing_ids(exposures):
         names += [f"gaia_spec_{sid}.csv", f"gaia_spec_{sid}_sampling.csv"]
+    for _, expnum, _ in sky_missing(exposures):
+        names += [f"lvmGAIA-field-{expnum:08d}.fits", f"lvmGAIA-sources-{expnum:08d}.fits"]
     return names
+
+
+def _needs(names):
+    """What a set of files is for: the two files with sky stars of an exposure count as one."""
+    return {name.replace("lvmGAIA-sources-", "lvmGAIA-field-") for name in names}
 
 
 def transfer_error(access):
@@ -720,11 +870,11 @@ def _status(asked, got, error):
 
 
 def still_missing(exposures):
-    """The XP spectra and field lists the exposures still lack: (spectra, field lists)."""
+    """What the exposures still lack: (spectra, field lists, exposures without stars for the sky)."""
     lists = 0
     if exposures is not None and "field_list" in exposures:
         lists = int((exposures["field_list"].eq(False) & exposures["note"].fillna("").eq("")).sum())
-    return (len(missing_ids(exposures)) if exposures is not None else 0), lists
+    return (len(missing_ids(exposures)) if exposures is not None else 0), lists, len(sky_missing(exposures))
 
 
 def report_fetch(rows, mjds, summary_csv=None):
@@ -768,8 +918,9 @@ def check_or_fetch(mjds, fetch=False, fetch_from=("utah", "gaia"), cache_dir=Non
     fetch : bool, optional
         fetch what is missing, then check again; by default only check
     fetch_from : sequence of str, optional
-        where to fetch from, in this order: "utah" (field lists and spectra from Utah's cache)
-        and "gaia" (spectra from Gaia@AIP, else the bulk files at ESA); at Utah "utah" is left out
+        where to fetch from, in this order: "utah" (field lists, spectra and stars for the sky from
+        Utah's cache) and "gaia" (spectra from Gaia@AIP, else the bulk files at ESA; stars for the
+        sky from MAST, ESA, Gaia@AIP, else the bulk files); at Utah "utah" is left out
     cache_dir : str, optional
         the Gaia cache, by default :func:`default_cache_dir`
     table_prefix : str, optional
@@ -806,8 +957,8 @@ def check_or_fetch(mjds, fetch=False, fetch_from=("utah", "gaia"), cache_dir=Non
             if not names:
                 break
             copied, _, error = fetch_from_utah(names, cache_dir=cache_dir)
-            asked |= set(names)
-            got += len(copied)
+            asked |= _needs(names)
+            got += len(_needs(copied))
             if not copied:
                 break
             exposures, _ = check_gaia_cache(mjds, cache_dir=cache_dir)
@@ -825,15 +976,22 @@ def check_or_fetch(mjds, fetch=False, fetch_from=("utah", "gaia"), cache_dir=Non
         no_xp = int(failed["reason"].eq("no XP spectrum in Gaia").sum()) if len(failed) else 0
         detail = error or (f"{no_xp} have no XP spectrum in Gaia" if no_xp else "")
         rows.append({"source": "gaia", "asked": len(ids), "got": len(fetched), "status": status, "detail": detail})
+
+        no_stars = sky_missing(exposures)
+        done, failed = fetch_sky_stars(no_stars, cache_dir=cache_dir, failed_csv=f"{table_prefix}_fetch_sky_failed.csv") \
+            if no_stars else ([], pd.DataFrame(columns=["expnum", "reason"]))
+        error = failed["reason"].iloc[0].removeprefix("service: ") if len(failed) else None
+        rows.append({"source": "gaia, sky stars", "asked": len(no_stars), "got": len(done),
+                     "status": _status(len(no_stars), len(done), error), "detail": error or ""})
     else:
         rows.append({"source": "gaia", "asked": "", "got": "", "status": "skipped", "detail": "not asked"})
 
     result = check_gaia_cache(mjds, cache_dir=cache_dir, exposures_csv=f"{table_prefix}_exposures.csv",
                               nights_csv=f"{table_prefix}_nights.csv")
-    spectra, lists = still_missing(result[0])
+    spectra, lists, sky = still_missing(result[0])
     rows.append({"source": "still missing", "asked": "", "got": "",
-                 "status": "complete" if not (spectra or lists) else "incomplete",
-                 "detail": f"{spectra} spectra, {lists} field lists"})
+                 "status": "complete" if not (spectra or lists or sky) else "incomplete",
+                 "detail": f"{spectra} spectra, {lists} field lists, sky stars of {sky} exposures"})
     report_fetch(rows, mjds, summary_csv=f"{table_prefix}_fetch_summary.csv")
     return result
 

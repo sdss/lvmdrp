@@ -396,6 +396,10 @@ checked. If the table named there is missing or cannot be read, ``drp run`` stop
 start: get it with ``drp get-calibs``, or leave the name empty. The header keyword
 ``FLUXREF`` of the frames records the table used, or ``none``.
 
+An exposure whose science telescope has no position (``SCIRA`` and ``SCIDEC`` are 0) gets no
+``SCI`` calibration, because the stars in its field are not known. It is calibrated with the
+standard stars if it has them; otherwise ``FLUXCAL`` is ``NONE``.
+
 The field stars give a level that differs from that of ``MOD`` by a few percent and changes
 slowly with time. It is measured in the exposures that have both, reduced with a reference
 table, and added to the table::
@@ -869,8 +873,9 @@ There are three ways to choose it. The first that applies is used:
 
 3. ``$LVM_MASTER_DIR``, if neither of the above is given.
 
-The Gaia cache (the XP spectra and field-star lists used by flux calibration) is
-not part of the calibration directory: every run reads
+The Gaia cache (the XP spectra and field-star lists used by flux calibration, and the
+stars in the fibers used by the sky subtraction) is not part of the calibration
+directory: every run reads
 ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``, or ``$LVM_GAIA_CACHE_DIR``
 if it is set, whichever calibration directory it uses. How to fill it is described in
 :ref:`gaia-data`.

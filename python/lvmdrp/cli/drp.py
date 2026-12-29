@@ -2077,8 +2077,8 @@ def cache_sci_xp(mjd, mjd_list, mjd_range, min_acquired, ignore_cache, dry_run):
 @click.option('-r', '--mjd-range', type=str, help="a range of MJDs, as 'MJD1-MJD2' (nights with raw data only)")
 @click.option('--check', is_flag=True, default=False, help='report what is missing; change nothing')
 @click.option('--fetch', is_flag=True, default=False,
-              help="fetch what is missing, from Utah's cache first, then from Gaia@AIP, else the Gaia DR3 "
-                   "bulk files at ESA; then check again")
+              help="fetch what is missing, from Utah's cache first, then from the Gaia services, else the "
+                   "Gaia DR3 bulk files at ESA; then check again")
 @click.option('--skip-utah', is_flag=True, default=False,
               help="with --fetch, ask Gaia only, without copying from Utah's cache (for testing; at Utah the "
                    'cache is Utah\'s and this is automatic)')
@@ -2087,12 +2087,13 @@ def cache_sci_xp(mjd, mjd_list, mjd_range, min_acquired, ignore_cache, dry_run):
 @click.option('--table-prefix', type=str, default='gaia_cache', show_default=True,
               help='prefix of the CSV tables written in the current directory')
 def gaia_cache(mjd, mjd_list, mjd_range, check, fetch, skip_utah, gaia_cache_dir, table_prefix):
-    """Check the Gaia cache against what the flux calibration of each night needs, or fetch what is missing.
+    """Check the Gaia cache against what each night needs, or fetch what is missing.
 
     For each good science exposure of the nights given, --check lists the XP spectra of its standard
-    stars and its field-star list (with the spectra of the stars on it) that the cache lacks, and writes
+    stars, its field-star list (with the spectra of the stars on it) and the stars in its three fields, for
+    the sky subtraction, that the cache lacks, and writes
     one table per exposure and one per night. --fetch then copies the missing files from Utah's cache and
-    asks Gaia for the spectra still missing, and checks again. Field-star lists are never made here: they
+    asks Gaia for the spectra and the stars still missing, and checks again. Field-star lists are never made here: they
     come from Utah's cache, drp cache-sci-xp or the run.
     """
     from lvmdrp.utils import gaiacache
