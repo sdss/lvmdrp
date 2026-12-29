@@ -368,6 +368,21 @@ def _parse_xp_array(text):
     return np.fromstring(text[1:-1], sep=',')
 
 
+# the field-star lists of an exposure go down to this G magnitude: 2.5 mag fainter than the stars used,
+# to find the other stars with at least 10 % of their flux
+FIELD_STARS_LIM_MAG = 16.5
+
+
+def field_stars_name(expnum, lim_mag=FIELD_STARS_LIM_MAG):
+    """Name in the Gaia cache of the list of all stars in the field of an exposure."""
+    return f"{expnum}_field_G{lim_mag:.1f}.ecsv"
+
+
+def field_star_list_name(expnum):
+    """Name in the Gaia cache of the list of the field stars chosen for the SCI flux calibration."""
+    return f"{expnum}_sci_stars.ecsv"
+
+
 class GaiaXPSpectra(object):
     """Manage Gaia XP spectrophotometry retrieval, caching, and loading.
 
@@ -588,62 +603,75 @@ class GaiaXPSpectra(object):
             return self._convert_to_csg(wave_xp, spectrum_xp)
         return wave_xp, spectrum_xp
 
-    def fetch_sources(self, label, ra, dec, lim_mag=14.0, n_ids=15, ignore_cache=False):
-        """Fetch nearby Gaia sources with XP spectra and cache the query results.
+    def fetch_field_stars(self, label, ra, dec, lim_mag, ignore_cache=False):
+        """Fetch every Gaia star in the science IFU brighter than a limit, and cache the list.
 
-        The stars are asked of ESA, then of ESA as an asynchronous job, then of AIP.
+        No star is left out for want of an XP spectrum: the list is meant for matching stars to
+        fibers before choosing them, and for finding other stars in a star's fiber. Only positions,
+        magnitudes and the XP flag are asked. The stars are asked of ESA, then of ESA as an asynchronous job, then of AIP.
 
         Parameters
         ----------
         label : str
-            Cache label used to write the source ID file.
+            Cache label used to write the star list.
         ra : float
             Tile center right ascension in degrees.
         dec : float
             Tile center declination in degrees.
-        lim_mag : float, optional
-            Maximum Gaia G magnitude for selected sources.
-        n_ids : int, optional
-            Number of sources to retrieve.
+        lim_mag : float
+            Faintest Gaia G magnitude asked.
         ignore_cache : bool, optional
-            If True, ignore cached source lists and refetch from Gaia.
+            If True, ignore a cached list and ask Gaia again.
 
         Returns
         -------
-        astropy.table.Table
-            Gaia source table for the selected nearby objects.
+        pandas.DataFrame
+            source_id, ra, dec, phot_g_mean_mag, bp_rp and has_xp_continuous (bool) of the stars.
         """
-
         IFU_INNER_RADIUS = np.sqrt(3.0)/2 * (30.2/2) / 60.0
-        TILE_GAIA_QUERY = f"""
-            SELECT TOP {n_ids} * FROM gaiadr3.gaia_source_lite WHERE
-            DISTANCE({ra}, {dec}, ra, dec) < {IFU_INNER_RADIUS}
-            AND phot_g_mean_mag < {lim_mag} AND has_xp_continuous = 'True' ORDER BY phot_g_mean_mag ASC"""
+        FIELD_QUERY = f"""
+            SELECT source_id, ra, dec, phot_g_mean_mag, bp_rp, has_xp_continuous
+            FROM gaiadr3.gaia_source_lite WHERE
+            DISTANCE({ra}, {dec}, ra, dec) < {IFU_INNER_RADIUS} AND phot_g_mean_mag < {lim_mag}"""
 
-        cache_path = self.cache_dir / f"{label}_ids.ecsv"
+        cache_path = self.cache_dir / field_stars_name(label, lim_mag)
         if not ignore_cache and cache_path.exists():
-            gaia_table = Table.read(cache_path, format="ascii.ecsv")
+            stars = Table.read(cache_path, format="ascii.ecsv")
         else:
             # imported here: importing astroquery.gaia prints the archive's status messages
             from astroquery.gaia import Gaia
-            gaia_table = query_gaia_routes(f"the field stars of {label}", [
-                ("ESA", lambda: Gaia.launch_job(TILE_GAIA_QUERY).get_results()),
-                ("ESA async", lambda: Gaia.launch_job_async(TILE_GAIA_QUERY).get_results()),
-                ("AIP", lambda: _one_dimensional(aip_job(TILE_GAIA_QUERY)))])
-            gaia_table.write(cache_path, format="ascii.ecsv", serialize_method="data_mask", overwrite=True)
+            stars = query_gaia_routes(f"the field star list of {label}", [
+                ("ESA", lambda: Gaia.launch_job(FIELD_QUERY).get_results()),
+                ("ESA async", lambda: Gaia.launch_job_async(FIELD_QUERY).get_results()),
+                ("AIP", lambda: _one_dimensional(aip_job(FIELD_QUERY)))])
+            stars.write(cache_path, format="ascii.ecsv", serialize_method="data_mask", overwrite=True)
 
-        # clean up columns
-        cols = gaia_table.colnames
-        new_cols = [col.lower() for col in cols]
-        gaia_table.rename_columns(cols, new_cols)
+        stars.rename_columns(stars.colnames, [c.lower() for c in stars.colnames])
+        stars = stars.to_pandas()
+        # the flag comes back as a boolean or as the text 'True'/'False', depending on the service
+        stars["has_xp_continuous"] = stars["has_xp_continuous"].astype(str).str.lower() == "true"
+        return stars
 
-        # parse into a pandas dataframe and clean up masked columns if present
-        gaia_table = gaia_table.to_pandas()
-        for col in gaia_table.columns:
-            if gaia_table[col].dtype == 'object':
-                gaia_table[col] = gaia_table[col].apply(lambda x: np.array(x.data) if isinstance(x, np.ma.MaskedArray) else x)
+    def cache_field_star_list(self, label, stars):
+        """Keep the list of the field stars chosen for an exposure; written only if it changed.
 
-        return gaia_table
+        Parameters
+        ----------
+        label : str
+            Cache label used to write the list.
+        stars : pandas.DataFrame
+            source_id, phot_g_mean_mag, fiberid and fiber_dist of the stars.
+        """
+        cache_path = self.cache_dir / field_star_list_name(label)
+        table = Table({"source_id": stars["source_id"].to_numpy(dtype=np.int64),
+                       "phot_g_mean_mag": stars["phot_g_mean_mag"].to_numpy(dtype=float),
+                       "fiberid": stars["fiberid"].to_numpy(dtype=np.int64),
+                       "fiber_dist": stars["fiber_dist"].to_numpy(dtype=float)})
+        if cache_path.exists():
+            old = Table.read(cache_path, format="ascii.ecsv")
+            if old.colnames == table.colnames and np.array_equal(old["source_id"], table["source_id"]):
+                return
+        table.write(cache_path, format="ascii.ecsv", overwrite=True)
 
     def fetch_xp_spectra(self, source_ids, ignore_cache=False):
         """Fetch and cache XP spectra for requested Gaia source IDs.
@@ -676,60 +704,6 @@ class GaiaXPSpectra(object):
             self.cache_xp_spectra(coeffs)
 
         return new_ids
-
-
-def get_xp_spectra_from_tile(expnum, ra, dec, lim_mag=14.0, n_spectra=15, return_table=False, cache_only=False, convert_to_cgs=True, cache_dir="./gaia_cache", ignore_cache=False):
-    """Retrieve Gaia XP spectra for a tile centered at RA/Dec.
-
-    Parameters
-    ----------
-    expnum : str
-        Exposure number or tile label used for cache naming.
-    ra : float
-        Right ascension of the tile center in degrees.
-    dec : float
-        Declination of the tile center in degrees.
-    lim_mag : float, optional
-        Maximum Gaia G magnitude for returned sources.
-    n_spectra : int, optional
-        Number of Gaia sources to retrieve.
-    return_table : bool, optional
-        If True, also return the Gaia source table.
-    cache_only : bool, optional
-        If True, only download and cache spectra without loading them.
-    convert_to_cgs : bool, optional
-        If True, convert loaded spectra to CGS units.
-    cache_dir : str, optional
-        Directory used for Gaia cache files.
-    ignore_cache : bool, optional
-        If True, ignore existing cache and refetch all data.
-
-    Returns
-    -------
-    tuple
-        If return_table is False, returns (wave_xp, spectra_xp).
-        If return_table is True, returns (wave_xp, spectra_xp, gaia_table).
-    """
-    gaia = GaiaXPSpectra(cache_dir=cache_dir)
-
-    log.info(f"fetching {n_spectra} Gaia sources for {expnum = } with G < {lim_mag} mag")
-    gaia_table = gaia.fetch_sources(expnum, ra, dec, lim_mag=lim_mag, n_ids=n_spectra, ignore_cache=ignore_cache)
-
-    # download new XP spectra
-    source_ids = gaia_table["source_id"].values
-    new_ids = gaia.fetch_xp_spectra(source_ids, ignore_cache=ignore_cache)
-    # return if only requested caching
-    if cache_only:
-        log.info(f"cached {len(new_ids)} for {expnum = }, returning after running with {cache_only = }")
-        return
-
-    # load XP spectra, only the old ones
-    log.info(f"loading {len(source_ids)} Gaia XP spectra with {convert_to_cgs = }")
-    wave_xp, spectra_xp = gaia.load_xp_spectra(source_ids, convert_to_cgs=convert_to_cgs)
-
-    if return_table:
-        return wave_xp, spectra_xp, gaia_table
-    return wave_xp, spectra_xp
 
 
 def get_xp_spectra_from_ids(source_ids, cache_only=False, convert_to_cgs=True, cache_dir="./gaia_cache", ignore_cache=False):

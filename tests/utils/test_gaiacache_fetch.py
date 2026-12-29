@@ -24,7 +24,7 @@ def _exposures():
 def test_missing_files():
     names = gaiacache.missing_files(_exposures())
     # field lists first; an unreadable list is not asked for again; each star once, two files each
-    assert names == ['2_ids.ecsv',
+    assert names == ['2_field_G16.5.ecsv', '2_sci_stars.ecsv',
                      'gaia_spec_11.csv', 'gaia_spec_11_sampling.csv',
                      'gaia_spec_12.csv', 'gaia_spec_12_sampling.csv',
                      'gaia_spec_13.csv', 'gaia_spec_13_sampling.csv']
@@ -89,7 +89,7 @@ def test_fetch_from_utah_through_a_link(monkeypatch, tmp_path):
 def test_fetch_order(monkeypatch, tmp_path, sources, expected):
     monkeypatch.chdir(tmp_path)
     calls = []
-    copies = iter([['2_ids.ecsv'], []])
+    copies = iter([['2_sci_stars.ecsv'], []])
 
     def check(mjds, cache_dir=None, exposures_csv=None, nights_csv=None):
         calls.append('check')
@@ -159,7 +159,7 @@ def test_summary_all_failed(monkeypatch, tmp_path):
                    gaia=lambda ids, **k: ([], pd.DataFrame({'source_id': ids, 'reason': ['service: HTTP 503'] * 3})),
                    after=[_exposures(), _exposures()])
     assert table.loc['utah', 'status'] == 'failed' and table.loc['utah', 'detail'] == 'no netrc'
-    assert table.loc['utah', 'asked'] == '7' and table.loc['utah', 'got'] == '0'
+    assert table.loc['utah', 'asked'] == '8' and table.loc['utah', 'got'] == '0'
     assert table.loc['gaia', 'status'] == 'failed' and table.loc['gaia', 'detail'] == 'HTTP 503'
     assert table.loc['still missing', 'status'] == 'incomplete'
     assert table.loc['still missing', 'detail'] == '3 spectra, 1 field lists'
@@ -169,7 +169,7 @@ def test_summary_all_failed(monkeypatch, tmp_path):
 def test_summary_complete(monkeypatch, tmp_path):
     done = _exposures().assign(field_list=True, std_missing='', field_missing='')
     table = _fetch(monkeypatch, tmp_path,
-                   utah=lambda names, cache_dir=None: (['2_ids.ecsv'], names[1:], None),
+                   utah=lambda names, cache_dir=None: (['2_sci_stars.ecsv'], names[1:], None),
                    gaia=lambda ids, **k: (ids[:2], pd.DataFrame({'source_id': ids[2:],
                                                                 'reason': ['no XP spectrum in Gaia']})),
                    after=[_exposures(), _exposures(), _exposures(), done])

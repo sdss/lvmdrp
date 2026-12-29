@@ -66,6 +66,7 @@ from lvmdrp.qa.calibrations import (frame_qa_table, master_qa_table, write_qa_ta
 
 
 from sdss_access import Access
+from sdss_access.path.path import AccessError
 
 
 calibration_types = set(CALIBRATION_TYPES) - {"bias", "dome"}
@@ -318,6 +319,74 @@ def sky_configure(library, multiscat):
 
 
 cli.add_command(skycli)
+
+
+@click.group('fluxcal', short_help='Routines for the flux calibration')
+def fluxcal_cli():
+    pass
+
+
+@fluxcal_cli.command('reference', short_help='Build the reference sensitivity curves from the FFrames of a DRP version')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose FFrames are read')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=99999, show_default=True, help='last night (SJD)')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file listing the exposures; default: that of --drpver')
+@click.option('--breaks', type=IntListType(), default=None,
+              help='first nights of new segments (changes of the throughput), comma-separated; '
+                   'default: 60985,61277 (the first mirror wash, the end of the snow-storm shutdown)')
+@click.option('--half-window', type=int, default=7, show_default=True,
+              help='nights on each side in the running median along time')
+@click.option('--output-name', type=str, default=None,
+              help='file name of the table; default: lvm-fluxref-drp<DRPVER>-<YYMMDD>.fits')
+@click.option('--calib-dir', type=str, default=None,
+              help='calibration directory to write into (fluxcal/<name>); default: the one in use')
+@click.option('--exptime', type=float, default=None,
+              help='use only the exposures of this exposure time (s), e.g. 900; default: all')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True, help='processes reading the FFrames')
+def fluxcal_reference(drpver, first_mjd, last_mjd, drpall_file, breaks, half_window, output_name, calib_dir,
+                      exptime, n_jobs):
+    """Build the reference sensitivity curves of the flux calibration: for each channel and night, the
+    MOD sensitivity of the FFrames of a DRP version (the median of the night, then a running median
+    over neighboring nights that restarts at each break), written into the calibration directory as
+    fluxcal/<name>. Name the table as fluxcal_reference in lvmdrp.yaml for the reductions to use it.
+    An existing table of the same name is moved to <name>.old.fits.
+    """
+    from lvmdrp.core import fluxref
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    fluxref.build(drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+                  breaks=fluxref.DEFAULT_BREAKS if breaks is None else breaks, half_window=half_window,
+                  output_name=output_name, calib_dir=calib_dir, n_jobs=n_jobs, exptime=exptime)
+
+
+@fluxcal_cli.command('sci-level', short_help='Measure the level of SCI against MOD and add it to a reference table')
+@click.option('--table', type=str, required=True, help='name of the reference table in fluxcal/ of the calibration directory')
+@click.option('--drpver', type=str, required=True, help='the DRP version whose FFrames are read; reduced with a reference table')
+@click.option('--first-mjd', type=int, default=60177, show_default=True, help='first night (SJD)')
+@click.option('--last-mjd', type=int, default=99999, show_default=True, help='last night (SJD)')
+@click.option('--drpall', 'drpall_file', type=str, default=None,
+              help='the drpall file listing the exposures; default: that of --drpver')
+@click.option('--half-window', type=int, default=30, show_default=True,
+              help='nights on each side in the running median along time')
+@click.option('--output-name', type=str, default=None, help='file name of the new table; default: that of --table')
+@click.option('--calib-dir', type=str, default=None, help='calibration directory with the table; default: the one in use')
+@click.option('--jobs', 'n_jobs', type=int, default=1, show_default=True, help='processes reading the FFrames')
+def fluxcal_sci_level(table, drpver, first_mjd, last_mjd, drpall_file, half_window, output_name, calib_dir, n_jobs):
+    """Measure the level of the SCI flux calibration against MOD, by channel and night, in the exposures of a
+    DRP version that have both, and add it to a reference table. The reductions that use the table take it
+    out of SCI. An existing table of the same name is moved to <name>.old.fits.
+    """
+    from lvmdrp.core import fluxref
+
+    if first_mjd > last_mjd:
+        raise click.BadParameter(f'{first_mjd} is after {last_mjd}', param_hint='--first-mjd')
+    fluxref.add_sci_level(table, drpver, first_mjd=first_mjd, last_mjd=last_mjd, drpall_file=drpall_file,
+                          half_window=half_window, output_name=output_name, calib_dir=calib_dir, n_jobs=n_jobs)
+
+
+cli.add_command(fluxcal_cli)
 
 # METADATA CLI ----------------------------------------------------------------------------------------------------------------------------
 @click.group('metadata', short_help='Run routines related to frame metadata')
@@ -1780,7 +1849,8 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     are always included, and so is the sky-model version the reductions use (sky_model_version in
     lvmdrp.yaml, sky_models/<version>/): its checksum list SHA256SUMS first, then the files it lists,
     which are then checked against it. --skip-sky-model leaves the sky model out. The geocoronal table the
-    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too.
+    reductions use (geocoronal_table in lvmdrp.yaml, geocoronal/<name>) is included too, and so is the
+    flux-calibration reference (fluxcal_reference, fluxcal/<name>), without which drp run stops.
 
     An epoch folder removed at Utah stays here, and reductions of later exposures can still choose
     it. --check lists such folders; --prune removes them after the download, once you confirm.
@@ -1846,12 +1916,31 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
         else:
             log.warning(f'geocoronal table {geo_table}: not found at Utah; no geocoronal estimate in the headers')
 
+    ref_table = cd.fluxcal_reference_name()
+    ref_path = None
+    if ref_table:
+        a = Access()
+        a.remote()
+        ref_path = cd.add_fluxcal_reference(a, target, ref_table)
+        try:
+            a.set_stream()
+            a.commit()
+        except AccessError as err:
+            # raised also when the file is not at Utah
+            log.error(f'flux-calibration reference {ref_table}: {err}')
+        if os.path.isfile(ref_path):
+            log.info(f'flux-calibration reference: {ref_path}')
+
     if prune and only_here:
         if yes or click.confirm(f'remove {len(only_here)} epoch folders from {target}?', default=False):
             for path in cd.remove_epochs(target, only_here):
                 log.info(f'removed {path}')
         else:
             click.echo('nothing removed')
+
+    if ref_path and not os.path.isfile(ref_path):
+        raise click.ClickException(f'flux-calibration reference {ref_table}: not downloaded from Utah; the other files '
+                                   'were, but drp run stops without it (fluxcal_reference in lvmdrp.yaml)')
 
 
 def _get_sky_model(cd, target, version):

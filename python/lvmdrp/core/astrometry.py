@@ -16,7 +16,7 @@ from astropy.time import Time
 from warnings import warn
 import numpy as np
 
-from lvmdrp.core.constants import LVM_LAT, LVM_LON, LVM_ELEVATION
+from lvmdrp.core.constants import FIDUCIAL_PLATESCALE, LVM_LAT, LVM_LON, LVM_ELEVATION
 
 
 GUIDER_IMG_KEYWORDS = [
@@ -70,7 +70,7 @@ def load_guider_header(in_guider_path):
     return mfheader
 
 
-def _valid_position(ra, dec):
+def valid_position(ra, dec):
     """True if a header RA/Dec pair holds a position (not missing, -999 or 0, 0)"""
     try:
         ra, dec = float(ra), float(dec)
@@ -111,7 +111,7 @@ def telescope_center(telescope, guider_header, header):
         label = telescope.upper()
         if telescope in ("SkyE", "SkyW"):
             ra_tel, dec_tel = header.get(f'TE{label}RA'), header.get(f'TE{label}DE')
-            if _valid_position(ra_tel, dec_tel):
+            if valid_position(ra_tel, dec_tel):
                 pa_obs = header.get(f'PO{label}PA', 0.0) or 0.0
                 return float(ra_tel), float(dec_tel), pa_obs, 'TES position'
         ra_obs = header.get(f'PO{label}RA', 0.0) or 0.0
@@ -309,7 +309,7 @@ def name_sky_fields(img, sky_fields=None, tolerance=SKY_NAME_TOLERANCE):
         else:
             names, positions = sky_fields
             ra, dec = hdr.get(f"{label}RA"), hdr.get(f"{label}DEC")
-            if not _valid_position(ra, dec):
+            if not valid_position(ra, dec):
                 outcome = "unmatched"
             else:
                 separation = SkyCoord(float(ra), float(dec), unit="deg").separation(positions).deg
@@ -470,22 +470,42 @@ def set_fibers_astrometry(img, tel, platescale):
     x = slitmap['xpmm'].data[selection]
     y = slitmap['ypmm'].data[selection]
 
-    # Create fake IFU image WCS object for each telescope focal plane and use it to calculate RA,DEC of each fiber
-    RAobs, DECobs, PAobs = hdr[f"{tel.upper()}RA"], hdr[f"{tel.upper()}DEC"], hdr[f"{tel.upper()}PA"]
+    # update slitmap with fiber RA,DEC
+    ra, dec = fiber_positions(x, y, hdr[f"{tel.upper()}RA"], hdr[f"{tel.upper()}DEC"], hdr[f"{tel.upper()}PA"], platescale)
+    slitmap["ra"][selection] = ra * u.deg
+    slitmap["dec"][selection] = dec * u.deg
+
+
+def fiber_positions(x, y, ra, dec, pa, platescale=FIDUCIAL_PLATESCALE):
+    """Sky positions of the fibers of a telescope.
+
+    Parameters
+    ----------
+    x, y : array-like
+        Positions of the fibers in the focal plane (``xpmm``, ``ypmm`` of the slitmap), in mm
+    ra, dec, pa : float
+        Position and position angle of the center of the IFU, in degrees
+    platescale : float, optional
+        Telescope plate scale in arcsec/mm
+
+    Returns
+    -------
+    tuple
+        right ascensions and declinations, in degrees
+    """
+    # Create fake IFU image WCS object for the telescope focal plane and use it to calculate RA,DEC of each fiber
     pscale = 0.01  # IFU image pixel scale in mm/pix
     skypscale = pscale * platescale / 3600  # IFU image pixel scale in deg/pix
     npix = 1800  # size of fake IFU image
     w = wcs.WCS(naxis=2)  # IFU image wcs object
     w.wcs.crpix = [int(npix / 2) + 1, int(npix / 2) + 1]
-    posangrad = PAobs * np.pi / 180
+    posangrad = pa * np.pi / 180
     w.wcs.cd = np.array([[skypscale * np.cos(posangrad), -1 * skypscale * np.sin(posangrad)], [-1 * skypscale * np.sin(posangrad), -1 * skypscale * np.cos(posangrad)]])
-    w.wcs.crval = [RAobs, DECobs]
+    w.wcs.crval = [ra, dec]
     w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
     # Calculate RA,DEC of each individual fiber
     xfib = x / pscale + int(npix / 2)  # pixel x coordinates of fibers
     yfib = y / pscale + int(npix / 2)  # pixel y coordinates of fibers
     fibcoords = w.pixel_to_world(xfib, yfib).to_table()
 
-    # update slitmap with fiber RA,DEC
-    slitmap["ra"][selection] = fibcoords['ra'].degree * u.deg
-    slitmap["dec"][selection] = fibcoords['dec'].degree * u.deg
+    return fibcoords['ra'].degree, fibcoords['dec'].degree

@@ -1579,6 +1579,10 @@ def _collect_header_data(filename: str) -> dict:
                         'mod_rms_senb': 'MODSENRB', 'mod_rms_senr': 'MODSENRR', 'mod_rms_senz': 'MODSENRZ',
                         'fluxcal': 'FLUXCAL',
                         'fluxcal_b': 'FLUXCALB', 'fluxcal_r': 'FLUXCALR', 'fluxcal_z': 'FLUXCALZ',
+                        # quality of the SCI flux calibration
+                        'sci_nstar_b': 'SCINSTB', 'sci_nstar_r': 'SCINSTR', 'sci_nstar_z': 'SCINSTZ',
+                        'sci_err_b': 'SCIERRB', 'sci_err_r': 'SCIERRR', 'sci_err_z': 'SCIERRZ',
+                        'sci_flag_b': 'SCIFLGB', 'sci_flag_r': 'SCIFLGR', 'sci_flag_z': 'SCIFLGZ',
                         # sci
                         'sci_ra': 'SCIRA', 'sci_dec': 'SCIDEC',
                         'sci_pa': 'SCIPA', 'sci_amass': 'SCIAM', 'sci_astsrc': 'SCIASRC',
@@ -1739,6 +1743,10 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     for colname, (_, dt) in corrections.items():
         if dt == 'str':
             df[colname] = df[colname].fillna('None').astype(str)
+    # quality of the SCI flux calibration: missing in frames reduced before it was measured
+    for channel in 'brz':
+        dtypes.update({f'sci_nstar_{channel}': 'float64', f'sci_err_{channel}': 'float64'})
+        df[f'sci_flag_{channel}'] = df[f'sci_flag_{channel}'].fillna('None').astype(str)
     # geocoronal estimate: missing in frames reduced without a geocoronal table
     for colname, (_, dt) in _geocoronal_columns().items():
         if dt == 'str':
@@ -1766,6 +1774,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
                     'object': 24, 'filename': 120, 'obstime': 23, 'drpver': 15,
                     'fluxcal': 5, 'fluxcal_b': 5, 'fluxcal_r': 5, 'fluxcal_z': 5, 'sci_astsrc': 15, 'skye_astsrc': 15, 'skyw_astsrc': 15}
     min_itemsize.update({colname: 12 for colname, (_, dt) in corrections.items() if dt == 'str'})
+    min_itemsize.update({f'sci_flag_{channel}': 10 for channel in 'brz'})
 
     # write to pytables hdf5
     try:

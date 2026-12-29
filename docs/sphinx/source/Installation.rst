@@ -116,7 +116,8 @@ Use the ``envcheck`` tool to check the environment before reducing anything:
 
     envcheck
 
-It changes nothing and works on any machine. It reports:
+It changes nothing and works on any machine. It answers two questions. *Is the DRP installed?*
+It reports:
 
 - which lvmdrp is used: its version, where it is imported from (with the git branch and
   commit of a checkout) and the Python environment;
@@ -130,6 +131,20 @@ It changes nothing and works on any machine. It reports:
 - where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations and their Gaia XP
   cache, the exclude list in ``$LVMCORE_DIR`` and the optional ``$LVM_ESOSKY_DIR``;
 - whether Slurm is available for batch runs.
+
+*Are the calibration files there?* It lists:
+
+- the files that every exposure uses: the pixel masks and flats, the stellar models, and the
+  flux-calibration reference, the sky model and the geocoronal table that ``lvmdrp.yaml`` names;
+- the files that depend on the night: the calibration epochs, whether each has all the masters
+  a reduction reads, and which epochs of lvmcore are not there. A night is reduced with the
+  last epoch before it that is there, so a missing epoch means older calibrations. The Gaia
+  stars also depend on the night: ``drp gaia-cache --check`` checks them (see :doc:`GaiaData`).
+
+On a new installation there are no calibration files yet, and ``envcheck`` says that
+``drp get-calibs`` is the next step (see below). Afterwards, run it again. If the
+flux-calibration reference is missing, ``drp run`` would stop at the start, and ``envcheck``
+exits with 1; it says what the other missing files would change.
 
 Anything that looks wrong is marked with ``<--`` and counted at the end. ``envcheck --batch``
 and ``envcheck --slurm`` also check batch runs with three dummy jobs (see Batch Runs in
