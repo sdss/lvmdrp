@@ -29,11 +29,12 @@ These are set automatically based on the SDSS tree configuration.
    * - ``LVM_SANDBOX``
      - Sandbox directory: ``$SAS_BASE_DIR/sdsswork/lvm/sandbox``
    * - ``LVM_GAIA_CACHE_DIR``
-     - (Optional) Gaia cache for flux calibration; default
+     - (Optional) Gaia cache for flux calibration and sky subtraction; default
        ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache`` (see :ref:`gaia-data`)
    * - ``LVMSKY_CACHE_DIR``
-     - (Optional) Cache of the ``skyml-block`` sky subtraction (ionosphere maps, solar
-       activity, wind model); default ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``
+     - (Optional) Cache of the ``skyml-block`` sky subtraction (ionosphere maps, GNSS data,
+       solar activity, wind model); default ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``
+       (see :ref:`its outside data <sky-outside-data>`)
 
 Input Data Structure
 --------------------
