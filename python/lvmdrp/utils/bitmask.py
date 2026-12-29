@@ -167,10 +167,12 @@ class ExposureQuality(BaseBitmask):
     SKYWPOSITION = 1 << 7  # Position of the SkyW telescope not from its guider.
     NOPOSITION = 1 << 8  # Position of a telescope missing.
     FLUXCALMIXED = 1 << 9  # The channels are calibrated with different methods.
-    SKYINPUT = 1 << 10  # The sky model used a substitute for outside data (not set yet).
+    SKYINPUT = 1 << 10  # The sky model used a substitute for outside data.
     SKYFALLBACK = 1 << 11  # Another sky method was used than the one requested.
     SENSBR = 1 << 12  # The flux calibrations of b and r do not agree with each other.
     SENSRZ = 1 << 13  # The flux calibrations of r and z do not agree with each other.
+    LIGHTLOST = 1 << 14  # The light stopped before the end of the exposure (LITFLAG 'lost').
+    LIGHTSUSPECT = 1 << 15  # The light may have stopped before the end (LITFLAG 'suspected').
 
 
 class ChannelQuality(BaseBitmask):

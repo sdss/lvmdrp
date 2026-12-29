@@ -173,7 +173,7 @@ Exposure:
      - The channels are calibrated with different methods
    * - ``SKYINPUT``
      - 1024
-     - The sky model used a substitute for outside data (not set yet)
+     - The sky model used a substitute for missing outside data (named in the header card ``CTXSUBS``)
    * - ``SKYFALLBACK``
      - 2048
      - Another sky method was used than the one requested
@@ -183,6 +183,13 @@ Exposure:
    * - ``SENSRZ``
      - 8192
      - The flux calibrations applied in r and z do not agree with each other to 5% (value in ``sens_rz``)
+   * - ``LIGHTLOST``
+     - 16384
+     - The light stopped before the end of the exposure (``light_flag`` is ``lost``). ``SCI`` is applied unless it failed its check; the
+       signal-to-noise is that of the shorter time ``light_time``
+   * - ``LIGHTSUSPECT``
+     - 32768
+     - The light may have stopped before the end of the exposure (``light_flag`` is ``suspected``); not corrected for
 
 Channel:
 

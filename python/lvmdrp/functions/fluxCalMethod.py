@@ -380,6 +380,9 @@ def lost_light(in_rsss):
       unknown;
     - ``LITSCI``: SCI over MOD, the median of the channels; -999.9 if not measured.
 
+    'lost' and 'suspected' set the quality flags ``LIGHTLOST`` and ``LIGHTSUSPECT`` of the exposure;
+    for 'unknown' the check counts as not made.
+
     Parameters
     ----------
     in_rsss : list of str
@@ -436,6 +439,9 @@ def lost_light(in_rsss):
             hdr["LITFLAG"] = (flag, "light lost before the end: none, lost, suspected, unknown")
             hdr["LITTIME"] = (round(light, 1), "[s] time with light, from the standard stars")
             hdr["LITSCI"] = (round(ratio, 3) if np.isfinite(ratio) else -999.9, "SCI / MOD sensitivity, median of the channels")
+            if flag != "unknown":
+                quality.record(hdr, "LIGHTLOST", flag == "lost")
+                quality.record(hdr, "LIGHTSUSPECT", flag == "suspected")
     return flag
 
 

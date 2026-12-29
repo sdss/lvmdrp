@@ -1618,6 +1618,8 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     cframe._header['SKYMREQ'] = (skymethod, 'sky-subtraction method requested')
     cframe._header['SKYMETH'] = (method_used, 'sky-subtraction method used')
     record(cframe._header, 'SKYFALLBACK', bool(fallback))
+    if 'CTXSUBS' in cards:
+        record(cframe._header, 'SKYINPUT', str(cards['CTXSUBS'][0]).strip() != 'none')
     record_sky(cframe._header, cframe._slitmap, cframe._wave, skydata, SPEC_CHANNELS)
     if fallback:
         # a header value holds printable ASCII only
