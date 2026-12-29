@@ -138,8 +138,17 @@ the steps that make a new model, described in its ``README.md``.
 - For an exposure that is not among the training exposures: solar activity (GFZ
   Potsdam), maps of the ionosphere and GNSS data. They are kept in
   ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``, or ``$LVMSKY_CACHE_DIR`` if it is
-  set. ``python -m lvmskyml prepare-context`` obtains them for many exposures beforehand
-  (with the two variables set as below).
+  set.
+
+``python -m lvmskyml prepare-context`` obtains all of these for many exposures beforehand,
+which makes their sky subtraction faster. ``cframes.txt`` lists the CFrames, one path per line:
+
+.. code-block:: console
+
+   export PYTHONPATH=$(python -c "from lvmdrp.core.skygaia import LVMSKYML_DIR; print(LVMSKYML_DIR / 'src')")
+   export LVMSKY_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_skyml_cache_dir; print(get_skyml_cache_dir())")
+   export LVM_GAIA_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_gaia_cache_dir; print(get_gaia_cache_dir())")
+   python -m lvmskyml --sky-model <calibration directory>/sky_models/<version> prepare-context --input-list cframes.txt
 
 **A wind model,** for the same exposures. It is compiled once for each
 ``skyml_cache``, and needs ``gfortran``; ``meson`` and ``ninja``, which it also
@@ -153,10 +162,12 @@ needs, are installed with lvmdrp. The command downloads the source code from Git
 
 ``drp run`` tells lvmskyml itself where the cache is. For lvmskyml's own commands
 ``LVMSKY_CACHE_DIR`` has to be set, as here: their default is another directory, where the
-DRP does not look.
+DRP does not look. ``LVM_GAIA_CACHE_DIR`` makes sure that the Gaia stars go to the DRP's
+Gaia cache.
 
-**Time and memory.** With 8 processes, ``skyml-block`` takes about one minute per
-exposure, and about 6 GB of memory.
+**Time and memory.** With the default of 4 processes, ``skyml-block`` takes two to two and
+a half minutes per exposure, and up to 6 GB of memory. Obtaining the outside data comes on
+top of that, if they are not in the caches yet; it can take several minutes.
 
 **CFrames on the DRP's wavelength grid** (0.5 Å, 3600–9800 Å), the grid lvmskyml's
 data files are made for.
@@ -263,7 +274,7 @@ exposure.
 The version of lvmskyml
 -----------------------
 
-lvmskyml is a dependency of lvmdrp, fixed to one commit in ``setup.cfg``. A new
-version of it is taken up by changing that commit, and by testing it with the
+lvmdrp carries its own copy of lvmskyml (see above), so a reduction always uses the version
+that belongs to the DRP version. After a newer version is brought over, test it with the
 sky-model version in ``lvmdrp.yaml``. lvmskyml runs as a separate process, so that its
 parallel fits can each use a single numerical thread.

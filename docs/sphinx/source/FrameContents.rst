@@ -110,7 +110,8 @@ What ``SKY`` holds depends on the sky method (``SKYMETH`` in the header; see
        own line-spread function, so it differs a little from fiber to fiber
      - One sky spectrum, the same in every fiber
    * - Sky (``SkyE``, ``SkyW``)
-     - lvmskyml's sky of that telescope, the same for all its fibers
+     - lvmskyml's sky of that telescope, not the science field's, rendered with each
+       fiber's own line-spread function
      - The same spectrum as the science fibers
    * - Standard stars (``Spec``), ``fibstatus`` 0
      - The median of the science fibers' sky, taken to the standard's airmass
@@ -128,6 +129,19 @@ since the sky of the science fibers comes from the sky telescopes. In frames wit
 so that ``SKY`` is in the units of its own fiber: the sky of the SkyE, SkyW and
 standard-star fibers differs from the science fibers' by the extinction between the
 two airmasses.
+
+**Getting the CFrame back.** ``FLUX + SKY`` in the SFrame is the CFrame's ``FLUX``, to
+rounding, for every fiber (science, SkyE, SkyW and standard stars) and with every sky
+method. The method only changes how the flux is divided between the two. Where no sky was
+taken off, ``SKY`` is 0 and ``FLUX`` is the CFrame's; pixels without data are NaN.
+
+**The sky fibers in the SFrame.** With ``skyml-block``, the ``FLUX`` of a SkyE or SkyW
+fiber is the residual flux after its own telescope's sky is taken off: nominally the part
+of the original flux that did not come from the sky, such as stars and nebular emission,
+plus noise and any error of the sky model. The sky itself is in ``SKY``, and
+``FLUX + SKY`` gives back what the fiber saw. With ``farlines_nearcont`` and ``nearest``,
+the science field's sky is taken off instead, so ``FLUX`` also contains the difference
+between the two skies.
 
 ``IVAR`` and ``SKY_IVAR`` also depend on the method. With ``skyml-block`` the
 sky has no error estimate: ``SKY_IVAR`` is 0, and ``IVAR`` is the CFrame's
