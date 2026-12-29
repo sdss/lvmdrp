@@ -119,6 +119,13 @@ Flux Calibration
    * - ``fluxcal_b`` / ``fluxcal_r`` / ``fluxcal_z``
      - ``FLUXCALB`` / ``FLUXCALR`` / ``FLUXCALZ``
      - Flux calibration method of each channel; empty for frames without these keywords
+   * - ``mod_nstar_b`` / ``mod_nstar_r`` / ``mod_nstar_z``
+     - ``MODNSTB`` / ``MODNSTR`` / ``MODNSTZ``
+     - Number of standard stars used by the ``MOD`` calibration, per channel
+   * - ``mod_err_b`` / ``mod_err_r`` / ``mod_err_z``
+     - ``MODERRB`` / ``MODERRR`` / ``MODERRZ``
+     - Error of the ``MOD`` calibration expected from its stars, in percent, per channel (see
+       :ref:`mod-fluxcal-quality`)
    * - ``sci_nstar_b`` / ``sci_nstar_r`` / ``sci_nstar_z``
      - ``SCINSTB`` / ``SCINSTR`` / ``SCINSTZ``
      - Number of field stars that measure the ``SCI`` calibration, per channel
