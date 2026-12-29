@@ -863,8 +863,9 @@ There are three ways to choose it. The first that applies is used:
 
 3. ``$LVM_MASTER_DIR``, if neither of the above is given.
 
-The Gaia cache (the XP spectra and field-star lists used by flux calibration) is
-not part of the calibration directory: every run reads
+The Gaia cache (the XP spectra and field-star lists used by flux calibration, and the
+stars in the fibers used by the sky subtraction) is not part of the calibration
+directory: every run reads
 ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache``, or ``$LVM_GAIA_CACHE_DIR``
 if it is set, whichever calibration directory it uses. How to fill it is described in
 :ref:`gaia-data`.

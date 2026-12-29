@@ -128,8 +128,10 @@ It reports:
 - where the reductions will be written: the version label (``$LVMDRP_VERSION``, else
   ``drpver`` in ``lvmdrp.yaml``, else the package version) and the directory
   ``redux/<label>``, and whether it can be written;
-- where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations and their Gaia XP
-  cache, the exclude list in ``$LVMCORE_DIR`` and the optional ``$LVM_ESOSKY_DIR``;
+- where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations, the Gaia cache, the
+  cache of the sky subtraction and whether its wind model is compiled (see
+  :ref:`install-wind-model`), the exclude list in ``$LVMCORE_DIR`` and the optional
+  ``$LVM_ESOSKY_DIR``;
 - whether Slurm is available for batch runs.
 
 *Are the calibration files there?* It lists:
@@ -202,6 +204,26 @@ combined with ``-k``, ``-m`` or ``-c``.
 
     When choosing which calibration epoch to use for a specific exposure, always select
     the epoch that is closest to and earlier than your exposure's MJD.
+
+.. _install-wind-model:
+
+Compiling the Wind Model for the Sky Subtraction
+------------------------------------------------
+
+The default sky subtraction uses a model of the winds in the upper atmosphere (HWM14), which
+has to be compiled once on each computer, and again after a change of Python version. It needs
+a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
+``apt install gfortran``, on a cluster usually a module), and the network, for its source code:
+
+.. code-block:: bash
+
+    PYTHONPATH=$(python -c "from lvmdrp.core.skygaia import LVMSKYML_DIR; print(LVMSKYML_DIR / 'src')") \
+    LVMSKY_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_skyml_cache_dir; print(get_skyml_cache_dir())") \
+    python -m lvmskyml.context.thermosphere build-hwm
+
+It takes a few seconds. ``envcheck`` then says ``sky wind model  compiled``. Without it the
+reductions run, with a typical wind instead, and the header card ``CTXSUBS`` of the SFrame says
+so. See :doc:`SkyMethods` for the method and the other data it needs.
 
 Required Environment Variables
 ------------------------------

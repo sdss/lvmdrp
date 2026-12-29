@@ -244,7 +244,7 @@ them, so the choice only changes which one is applied.
 **Quick Sky Subtraction** (:func:`~lvmdrp.functions.skyMethod.quick_sky_subtraction`):
 
 - Builds the sky with the method chosen for the reduction (see :doc:`SkyMethods`) and
-  subtracts it from the science and sky fibers, and, with the lvmsky methods, from the
+  subtracts it from the science and sky fibers, and, with ``skyml-block``, from the
   standard-star fibers
 - With ``farlines_nearcont``, the sky is taken from the SkyE and SkyW fibers of the CFrame
   (the CFrame itself contains no sky model): the mean spectrum of each sky telescope is

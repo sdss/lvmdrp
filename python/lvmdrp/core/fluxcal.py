@@ -151,23 +151,32 @@ def query_gaia_routes(what, routes):
 
 
 def aip_job(query, timeout=None):
-    """Run an ADQL query at AIP as an asynchronous job.
+    """Run an ADQL query at AIP as an asynchronous job (see :func:`tap_job`)."""
+    return tap_job(AIP_TAP, query, timeout=timeout)
+
+
+def tap_job(url, query, timeout=None, maxrec=None):
+    """Run an ADQL query as an asynchronous job of a TAP service.
 
     The job is deleted afterwards, whatever its outcome.
 
     Parameters
     ----------
+    url : str
+        Address of the TAP service.
     query : str
         The ADQL query.
     timeout : float, optional
         Seconds to wait for the job to finish; by default `GAIA_JOB_TIMEOUT`.
+    maxrec : int, optional
+        The most rows to return; by default the limit of the service.
 
     Returns
     -------
     astropy.table.Table
         The result of the query.
     """
-    job = vo.dal.TAPService(AIP_TAP).submit_job(query)
+    job = vo.dal.TAPService(url).submit_job(query, maxrec=maxrec)
     try:
         job.run()
         job.wait(timeout=GAIA_JOB_TIMEOUT if timeout is None else timeout)
