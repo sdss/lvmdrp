@@ -63,7 +63,8 @@ def test_apply_fluxcal_records_the_quality_and_the_rms_of_the_stars_only(tmp_pat
     rss.writeFitsData(path)
     with fits.open(path, mode='update') as hdul:
         hdul.append(fits.ImageHDU(wave.astype('float32'), name='WAVE'))
-    fframe = apply_fluxcal(in_rss=path, out_fframe=str(tmp_path / 'f.fits'), method='MOD')
+    # the cards are written whatever is applied; STD needs no table of the telluric transmission
+    fframe = apply_fluxcal(in_rss=path, out_fframe=str(tmp_path / 'f.fits'), method='STD')
     assert fframe._header['MODNSTB'] == 8
     assert fframe._header['MODERRB'] == pytest.approx(
         100 * biweight_scale(LEVELS) / biweight_location(LEVELS) / np.sqrt(8), abs=0.006)
