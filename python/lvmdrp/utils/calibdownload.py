@@ -352,6 +352,38 @@ def add_geocoronal_table(access, calib_dir, name):
     return path
 
 
+def fluxcal_reference_name(config=None):
+    """Returns the flux-calibration reference table the reductions use (``fluxcal_reference`` in
+    lvmdrp.yaml), or None.
+
+    Args:
+        config: the lvmdrp configuration; default: ``lvmdrp.config``.
+    """
+    if config is None:
+        from lvmdrp import config
+    return config_section(config, SKY_CONFIG_SECTION).get('fluxcal_reference') or None
+
+
+def add_fluxcal_reference(access, calib_dir, name):
+    """Adds the flux-calibration reference table to an sdss_access ``Access``, for `calib_dir`.
+
+    The table is ``fluxcal/<name>`` in the calibration directory; it comes from the same path at Utah.
+
+    Args:
+        access: an ``sdss_access.Access``, already set to remote.
+        calib_dir: the calibration directory (from :func:`download_dir`).
+        name: the table's file name.
+
+    Returns:
+        The local path added.
+    """
+    from lvmdrp.core.fluxref import table_path
+    os.environ['LVM_MASTER_DIR'] = calib_dir
+    path = table_path(name, calib_dir)
+    access.add_file(path, input_type='filepath')
+    return path
+
+
 def add_sky_model_files(access, calib_dir, version, sums=None):
     """Adds a sky-model version to an sdss_access ``Access``, for `calib_dir`.
 

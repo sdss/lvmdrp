@@ -3,8 +3,10 @@
 #
 """Checks the environment of the LVM DRP, before reducing anything
 
-``envcheck`` reports which lvmdrp is used, where the DRP reads its inputs and writes its
-outputs, and whether batch runs can use Slurm here. It changes nothing and works on any machine.
+``envcheck`` reports two things: whether the DRP is installed (which lvmdrp is used, where it reads its
+inputs and writes its outputs, whether batch runs can use Slurm here), and whether it has the calibration
+files it needs, those that every exposure uses and those that depend on the night. It changes nothing and
+works on any machine.
 
 ``envcheck --batch`` also runs three dummy jobs (exit 0, 3 and 1) through the local batch code of
 ``drp cluster --local``, and ``envcheck --slurm`` runs them through Slurm with ``sbatch``, as
@@ -22,6 +24,9 @@ import time
 from lvmdrp import log
 
 REQUIRED_VARS = ["LVMCORE_DIR", "SAS_BASE_DIR", "LVM_MASTER_DIR"]
+
+# the masters of its epoch that a science reduction reads for each camera, and one twilight flat per channel
+EPOCH_MASTERS = ('bias', 'centroids', 'sigmas', 'model', 'wave', 'lsf')
 
 #: the dummy jobs of the batch checks: the job name is the outcome it should have
 CHECK_JOBS = [('done', 'echo "running on $(hostname)"; exit 0'), ('skipped', 'exit 3'), ('failed', 'exit 1')]
@@ -84,7 +89,8 @@ def check_environment() -> list:
     Returns
     -------
     list[str]
-        the problems; a missing required variable starts with 'missing:'
+        the problems; a missing required variable starts with 'missing:', a missing file without
+        which drp run does not start with 'stops drp run:'
     """
     import lvmdrp
     from sdsstools import get_package_version
@@ -155,8 +161,7 @@ def check_environment() -> list:
     else:
         report('  raw data (LVM_DATA_S)', raw or 'NOT SET', 'no raw data directory')
     if calib_dir:
-        problem = None if os.path.isdir(calib_dir) else f'calibration directory {calib_dir} not found'
-        report('  calibrations', f'{calib_dir}  ({calib_source})', problem)
+        report('  calibrations', f'{calib_dir}  ({calib_source})')
     from lvmdrp.core import constants
     if hasattr(constants, 'get_gaia_cache_dir'):
         cache = constants.get_gaia_cache_dir()
@@ -191,7 +196,108 @@ def check_environment() -> list:
         report('  Slurm', f'available ({shutil.which("sbatch")}): test it with envcheck --slurm')
     else:
         report('  Slurm', 'not available here: batch runs need drp cluster --local (test with envcheck --batch)')
+
+    if calib_dir:
+        check_calibrations(calib_dir, report)
     return problems
+
+
+def _count_missing(paths) -> str:
+    """Returns 'n of m files missing' for a list of files, or '' if all are there"""
+    missing = sum(not os.path.isfile(p) for p in paths)
+    return f'{missing} of {len(paths)} files missing' if missing else ''
+
+
+def check_calibrations(calib_dir: str, report) -> None:
+    """Reports the calibration files in a directory: those every exposure uses, and the masters of the epochs
+
+    Only their presence is checked, not their contents (drp calibrations check-calib-set does that).
+
+    Parameters
+    ----------
+    calib_dir : str
+        the calibration directory
+    report : callable
+        report(label, value, problem=None), which prints a line and keeps the problem
+    """
+    from lvmdrp.core import fluxref, geocoronal
+    from lvmdrp.core.constants import CAMERAS
+    from lvmdrp.utils import calibdownload as cd
+
+    get = 'run drp get-calibs'
+    log.info('calibration files that every exposure uses')
+    if not os.path.isdir(calib_dir) or not os.listdir(calib_dir):
+        report('  none yet', calib_dir, 'no calibration files yet: the next step is drp get-calibs (all epochs), '
+                                        'or drp get-calibs -m <epoch> (one)')
+        return
+
+    masks = [os.path.join(calib_dir, 'pixelmasks', f'lvm-m{kind}-{c}.fits') for kind in ('pixmask', 'pixflat') for c in CAMERAS]
+    lack = _count_missing(masks)
+    report('  pixel masks and flats', os.path.dirname(masks[0]), lack and f'pixel masks and flats: {lack}; {get}')
+    stellar = [os.path.join(calib_dir, 'stellar_models', f'lvm-m{kind}-all.fits') for kind in cd.STELLAR_MODELS]
+    lack = _count_missing(stellar)
+    report('  stellar models', os.path.dirname(stellar[0]), lack and f'stellar models: {lack}, no MOD flux calibration; {get}')
+
+    name = cd.fluxcal_reference_name()
+    if name:
+        problem = None
+        try:
+            fluxref.load_reference(name, calib_dir)
+        except fluxref.FluxReferenceError as err:
+            problem = f'stops drp run: {err}'
+        report('  flux-cal reference', name, problem)
+    else:
+        report('  flux-cal reference', 'none (fluxcal_reference in lvmdrp.yaml is empty)')
+
+    version = cd.sky_model_version()
+    if version:
+        top = cd.sky_model_dir(calib_dir, version)
+        try:
+            lack = _count_missing([os.path.join(top, rel) for rel in cd.read_sky_checksums(top)])
+        except FileNotFoundError:
+            lack = 'not there'
+        report('  sky model', version, lack and f'sky model {version}: {lack}, another sky method will be used; {get}')
+    else:
+        report('  sky model', 'none (sky_model_version in lvmdrp.yaml is empty)')
+
+    name = geocoronal.table_name()
+    if name:
+        there = os.path.isfile(geocoronal.table_path(name, calib_dir))
+        report('  geocoronal table', name, None if there else f'geocoronal table {name} not there, no geocoronal '
+                                                              f'estimate in the headers; {get}')
+    else:
+        report('  geocoronal table', 'none (geocoronal_table in lvmdrp.yaml is empty)')
+
+    log.info('calibration files that depend on the night')
+    here = sorted(cd.local_epochs(calib_dir), key=int)
+    if not here:
+        report('  epochs', 'none', f'no calibration epochs; {get}')
+        return
+    masters = [f'lvm-m{kind}-{c}.fits' for kind in EPOCH_MASTERS for c in CAMERAS]
+    masters += [f'lvm-mfiberflat_twilight-{c}.fits' for c in 'brz']
+    bad = [e for e in here if _count_missing([os.path.join(calib_dir, e, m) for m in masters])]
+    report('  epochs', f'{len(here)}, from {here[0]} to {here[-1]}',
+           f'incomplete epochs: {_some(bad)}; run drp get-calibs -m <epoch>' if bad else None)
+    known = _lvmcore_epochs()
+    absent = [e for e in known if e not in here]
+    if absent:
+        report('  epochs not here', f'{len(absent)} of the {len(known)} in lvmcore: {_some(absent)}. Their nights would be '
+                                    'reduced with the epoch before')
+    report('  Gaia stars', 'checked by night: drp gaia-cache --check -m <mjd>')
+
+
+def _some(epochs: list, most: int = 6) -> str:
+    """Returns the epochs as text, shortened if there are many"""
+    return ' '.join(epochs[:most]) + (f' ... ({len(epochs)})' if len(epochs) > most else '')
+
+
+def _lvmcore_epochs() -> list:
+    """Returns the calibration epochs defined in lvmcore, as strings; empty if there is no such file"""
+    from lvmdrp.qa.fiberflats import load_calibration_epochs
+    try:
+        return [str(e) for e in sorted(int(e) for e in load_calibration_epochs())]
+    except (OSError, KeyError, TypeError, ValueError):
+        return []
 
 
 def _check_dir(base: str, kind: str) -> str:
@@ -295,7 +401,9 @@ def check_environment_variables(argv: list = None) -> None:
         sys.exit(1)
     log.info("all required environment variables for the LVM DRP are set")
 
-    ok = True
+    ok = not any(p.startswith('stops drp run:') for p in problems)
+    if not ok:
+        log.error('drp run would stop at the start: see the problem marked above')
     if args.batch:
         print(file=sys.stderr)          # a blank line, on the log's stream
         log.info('now running the local batch check')

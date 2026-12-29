@@ -9,9 +9,10 @@ Flux calibration uses Gaia DR3 stars as references:
   spectra are the reference for the ``STD`` method, and, with their Gaia stellar
   parameters (:math:`T_\mathrm{eff}`, :math:`\log g`, [M/H]), select the stellar models
   used by the ``MOD`` method.
-- **Field stars** in the science IFU: the brightest Gaia stars with XP spectra in the
-  field, up to 15. Their XP spectra are the reference for the ``SCI`` method. The stars
-  chosen for an exposure are kept in a list, ``<expnum>_ids.ecsv``.
+- **Field stars** in the science IFU: Gaia stars with XP spectra that fall on a science
+  fiber, up to 40. Their XP spectra are the reference for the ``SCI`` method. Two lists are
+  kept for each exposure: all stars in the field, ``<expnum>_field_G16.5.ecsv``, and the
+  stars chosen, ``<expnum>_sci_stars.ecsv``.
 
 Normally nothing needs to be done: ``drp run`` retrieves what an exposure needs from the
 Gaia archives as it reduces it (the field-star list and stellar parameters from the ESA
@@ -68,7 +69,7 @@ standard stars), then check what is missing:
 
 This changes nothing. It writes two tables in the current directory,
 ``gaia_cache_exposures.csv`` (one row per good science exposure: its standard stars and
-field stars, how many of their spectra are missing, and whether its field-star list and
+field stars, how many of their spectra are missing, and whether its field-star lists and
 the stars for the sky subtraction are there) and ``gaia_cache_nights.csv`` (one row per
 night). To retrieve what is missing:
 

@@ -368,6 +368,87 @@ factors only, and are undone accordingly). This is exposed via the
 ``drp fiberflat-corrections`` CLI command, which also accepts
 ``--undo-correction`` to strip a correction without recomputing one.
 
+.. _fluxcal-reference:
+
+Flux-Calibration Reference
+--------------------------
+
+The ``SCI`` flux calibration scales a sensitivity curve to the field stars of the
+exposure. With a reference table, that curve is the reference of the night: for each
+channel and night, the ``MOD`` sensitivity of a DRP version's exposures (the median of
+the night, then a running median over the nights within ``--half-window`` on each side).
+The running median restarts at each break, a night on which the throughput changed, and
+a night takes the curve of the nearest night on its own side of the breaks. Only
+exposures whose ``MOD`` sensitivity is measured on at least 8 standard stars are used.
+
+The table is built from the FFrames of a reduced version and written into the
+calibration directory as ``fluxcal/<name>``::
+
+    drp fluxcal reference --drpver <version> --jobs 8
+
+``--first-mjd`` and ``--last-mjd`` limit the nights, ``--breaks`` replaces the default
+breaks, ``--exptime 900`` uses only the exposures of that exposure time, and
+``--calib-dir`` writes into another calibration directory. An existing table of the same
+name is kept as ``<name>.old.fits``. The reductions use the table named by
+``fluxcal_reference`` in the ``science_reduction`` section of ``lvmdrp.yaml``; with no
+name, ``SCI`` scales the fixed mean curves of lvmcore, and the sensitivity curves are not
+checked. If the table named there is missing or cannot be read, ``drp run`` stops at the
+start: get it with ``drp get-calibs``, or leave the name empty. The header keyword
+``FLUXREF`` of the frames records the table used, or ``none``.
+
+An exposure whose science telescope has no position (``SCIRA`` and ``SCIDEC`` are 0) gets no
+``SCI`` calibration, because the stars in its field are not known. It is calibrated with the
+standard stars if it has them; otherwise ``FLUXCAL`` is ``NONE``.
+
+The field stars give a level that differs from that of ``MOD`` by a few percent and changes
+slowly with time. It is measured in the exposures that have both, reduced with a reference
+table, and added to the table::
+
+    drp fluxcal sci-level --table <name> --drpver <version> --jobs 8
+
+For each channel and night this is the median of 100 ln(``SCI``/``MOD``) over the exposures
+within ``--half-window`` nights (30 by default; more where there are fewer than 3 exposures),
+not across the breaks of the table. Only exposures calibrated with ``MOD`` whose ``SCI`` is
+measured reliably are used. The reductions take the level out of ``SCI``; with a table without
+it, ``SCI`` is not corrected and the log says so.
+
+With a reference, every exposure's flux calibrations are also checked against it before
+any is applied (:func:`~lvmdrp.functions.fluxCalMethod.reference_check`). For each channel
+and method (``MOD``, ``STD``, ``SCI``), with the telluric transmission of the exposure
+where the method's curve includes it:
+
+- the level, 100 ln of the median ratio to the reference in a band clear of strong
+  telluric absorption (b 4000–5500 Å, r 6000–6800 Å, z 8400–8900 Å), is recorded only:
+  clouds change it, and the curve of the exposure is then the right one;
+- the shape, the level of the upper half of the band minus that of the lower half, and
+  the color, the level minus the median level of the three channels, must be within 10.
+
+A method that fails in a channel is replaced there by the first of ``MOD``, ``SCI`` and
+``STD`` that passes (``NONE`` if none does), and the frame's header says so. The values
+are in the header: ``FR<M>L<C>``, ``FR<M>S<C>`` and ``FR<M>C<C>`` for method ``<M>`` in
+channel ``<C>``, ``FRFAIL<C>`` the methods that fail, ``FRREFN<C>`` the night of the
+reference.
+
+.. _sci-fluxcal-quality:
+
+Quality of the SCI Calibration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``SCI`` is applied when the standard stars can't be used, also when its quality is poor. There
+is one exception: a mean sensitivity above 1e-12 erg / (ct cm2), more than 10 times the normal
+value. If ``SCI`` is ``ok`` it is kept, since the exposure may have lost most of its light; if it
+is ``unreliable``, ``STD`` is used in all three channels. The header of the frames and the
+summary file say how far to trust ``SCI``, for each channel ``<C>``:
+
+- ``SCINST<C>``: the number of field stars used;
+- ``SCIERR<C>``: the error in percent expected from the scatter between the stars, their number
+  and their weights (-999.9 with fewer than 3 stars);
+- ``SCIFLG<C>``: ``ok`` or ``unreliable``. A channel is measured reliably with at least 3 stars
+  and an expected error of at most 7.5 %. With a reference table the three channels share one
+  factor, and all three are ``ok`` if at least two of them are measured reliably.
+
+They are recorded in every exposure, also when ``SCI`` is not the method applied.
+
 Running the Calibration Pipeline
 ---------------------------------
 
