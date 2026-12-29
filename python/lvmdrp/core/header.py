@@ -2,6 +2,7 @@ from astropy.io import fits as pyfits
 from astropy.table import Table
 import numpy as np
 
+from lvmdrp.core.provenance import header_versions
 from lvmdrp.utils.convert import dateobs_to_sjd
 
 
@@ -68,7 +69,7 @@ def individual_frames_table(headers):
     before the MJD rollover of the night point to the night's directory. A frame
     without an SMJD value gets the SJD from its OBSTIME, and only failing that the
     header MJD (see :func:`_frame_sjd`); an empty card of any of the columns counts
-    as missing.
+    as missing. LVMDRP and LVMCORE are the commits the frames were reduced with.
 
     Parameters
     ----------
@@ -78,9 +79,10 @@ def individual_frames_table(headers):
     Returns
     -------
     astropy.table.Table
-        Table with columns TILEID, MJD, EXPNUM, SPEC, CAMERA and EXPTIME
+        Table with columns TILEID, MJD, EXPNUM, SPEC, CAMERA, EXPTIME, LVMDRP and LVMCORE
     """
-    frames = Table(names=["TILEID", "MJD", "EXPNUM", "SPEC", "CAMERA", "EXPTIME"], dtype=(int, int, int, str, str, float))
+    frames = Table(names=["TILEID", "MJD", "EXPNUM", "SPEC", "CAMERA", "EXPTIME", "LVMDRP", "LVMCORE"],
+                   dtype=(int, int, int, str, str, float, str, str))
     for header in headers:
         frames.add_row([
             _first_value(header, ["TILEID"], 11111),
@@ -89,6 +91,7 @@ def individual_frames_table(headers):
             _first_value(header, ["SPEC"], ""),
             _first_value(header, ["CCD"], ""),
             _first_value(header, ["EXPTIME"], np.nan),
+            *header_versions(header),
         ])
     return frames
 
@@ -116,6 +119,30 @@ def metadata_frames_table(frames):
         table.add_row([frame.get("tileid", 11111), frame["mjd"], frame["expnum"], frame.get("spec", ""),
                        frame["camera"], frame.get("exptime", np.nan)])
     return table
+
+
+def add_frames_versions(frames, paths):
+    """Adds to a FRAMES table the lvmdrp and lvmcore commits the frames were reduced with
+
+    Parameters
+    ----------
+    frames : astropy.table.Table
+        FRAMES table (:func:`metadata_frames_table`), changed in place
+    paths : list[str]
+        Reduced frames, one per exposure; their headers have the commits
+
+    Returns
+    -------
+    astropy.table.Table
+        The same table, with the columns LVMDRP and LVMCORE
+    """
+    versions = {}
+    for path in paths:
+        header = pyfits.getheader(path)
+        versions[_first_value(header, ["EXPOSURE"], -1)] = header_versions(header)
+    for i, name in enumerate(("LVMDRP", "LVMCORE")):
+        frames[name] = [versions.get(expnum, ("unknown", "unknown"))[i] for expnum in frames["EXPNUM"]]
+    return frames
 
 
 def write_frames_extension(filename, frames):

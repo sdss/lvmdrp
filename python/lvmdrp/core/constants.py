@@ -274,7 +274,10 @@ def add_provenance(header):
     """Records in a FITS header what is needed, besides DRPVER, to reproduce a product.
 
     Sets CALIBDIR (the calibration directory), LVMCORE (the lvmcore commit) and LVMDRP
-    (the lvmdrp commit).
+    (the lvmdrp commit) of the code that writes the product, and how it was run
+    (:func:`lvmdrp.core.provenance.record_run`). If the header comes from a product written
+    with another commit, that commit is kept in a HISTORY card. A checksum inherited from
+    that product is removed.
 
     Args:
         header: an astropy.io.fits.Header, changed in place.
@@ -282,10 +285,22 @@ def add_provenance(header):
     Returns:
         The same header.
     """
+    from lvmdrp.core.provenance import header_versions, record_run
+
+    if "LVMDRP" in header or "COMMIT" in header:
+        lvmdrp, lvmcore = header_versions(header)
+        # COMMIT is shorter than LVMDRP, and has no '-dirty'
+        same = lvmcore == get_lvmcore_version() and lvmdrp == get_lvmdrp_version()
+        same |= "LVMDRP" not in header and get_lvmdrp_version().startswith(lvmdrp)
+        earlier = f"earlier steps with lvmdrp {lvmdrp}, lvmcore {lvmcore}"
+        if not same and earlier not in list(header.get("HISTORY", [])):
+            header.add_history(earlier)
+    for key in ("DATASUM", "CHECKSUM"):
+        header.remove(key, ignore_missing=True)
     header["CALIBDIR"] = (get_masters_dir() or "", "calibration directory")
     header["LVMCORE"] = (get_lvmcore_version(), "lvmcore commit")
     header["LVMDRP"] = (get_lvmdrp_version(), "lvmdrp commit")
-    return header
+    return record_run(header)
 
 
 def __getattr__(name):

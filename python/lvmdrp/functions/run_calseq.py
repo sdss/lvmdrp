@@ -70,7 +70,7 @@ from lvmdrp.core.constants import (
     get_masters_dir,
     PIXELSHIFTS_PATH)
 from lvmdrp.core.tracemask import TraceMask
-from lvmdrp.core.header import metadata_frames_table, write_frames_extension
+from lvmdrp.core.header import add_frames_versions, metadata_frames_table, write_frames_extension
 from lvmdrp.core.image import loadImage, ImageSum
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.fit_profile import IFUGradient
@@ -2010,7 +2010,8 @@ def _combine_fiberflat_sequence(channel: str, calibs: dict, xflat_paths: List[st
         in_cents=calibs_grp["centroids"][channel], in_widths=calibs_grp["sigmas"][channel],
         in_waves=calibs_grp["wave"][channel], in_lsfs=calibs_grp["lsf"][channel])
     if frames is not None:
-        write_frames_extension(mflat_path, metadata_frames_table(frames.loc[frames.camera.str.startswith(channel)]))
+        table = metadata_frames_table(frames.loc[frames.camera.str.startswith(channel)])
+        write_frames_extension(mflat_path, add_frames_versions(table, xflat_paths))
 
 
 def choose_dome_sequence(frames: pd.DataFrame, channels: str = "brz", kind: str = "longterm", ring: str = "primary") -> pd.DataFrame:

@@ -40,6 +40,7 @@ from lvmdrp.core.image import (
     loadImage,
 )
 from lvmdrp.core.plot import plt, create_subplots, create_straylight_axes, plot_detrend, plot_error, plot_strips, save_fig
+from lvmdrp.core.provenance import record_input
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.spectrum1d import _spec_from_lines, _cross_match
 from lvmdrp.core.tracemask import TraceMask
@@ -1423,6 +1424,8 @@ def extract_spectra(
     rss.add_header_comment(f"{in_sigma}, fiber width (FWHM) used for {camera}")
     rss.add_header_comment(f"{in_model}, fiber model used for {camera}")
     rss.add_header_comment(f"{in_acorr}, fiber aperture correction used for {camera}")
+    for kind, path in (("CENT", in_trace), ("WIDT", in_sigma), ("MODL", in_model), ("ACOR", in_acorr)):
+        record_input(rss._header, kind, camera, path)
 
     # create error propagation plot
     fig = plt.figure(figsize=(15, 5), layout="constrained")
@@ -1762,6 +1765,7 @@ def preproc_raw_frame(
     proc_img.setHdrValue("COMMIT", DRP_COMMIT, comment="data reduction pipeline commit HASH")
     # add calibrations used to header
     proc_img.add_header_comment(f"{in_mask}, pixel mask used for {camera}")
+    record_input(proc_img._header, "MASK", camera, in_mask)
 
     # write out FITS file
     log.info(f"writing preprocessed image to {os.path.basename(out_image)}")
@@ -2078,6 +2082,8 @@ def detrend_frame(
     detrended_img.add_header_comment(f"{in_dark}, dark used for {camera}")
     detrended_img.add_header_comment(f"{in_pixelflat}, pixel flat used for {camera}")
     detrended_img.add_header_comment(f"{in_nonlinearity}, non-linearity correction used for {camera}")
+    for kind, path in (("BIAS", in_bias), ("DARK", in_dark), ("PFLT", in_pixelflat), ("NLIN", in_nonlinearity)):
+        record_input(detrended_img._header, kind, camera, path)
 
     # save detrended image
     log.info(f"writing detrended image to '{os.path.basename(out_image)}'")

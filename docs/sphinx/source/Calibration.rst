@@ -900,3 +900,47 @@ Each product records how it was made in its primary header:
        lvmcore holds the calibration epochs, the exposure excludes and the header
        fixes, which change independently of lvmdrp, so the commit is needed to
        reproduce a reduction.
+   * - ``LVMDRP``
+     - the lvmdrp commit of the code that wrote the file, with ``-dirty`` in the same way
+   * - ``COMMIT``
+     - the lvmdrp commit of the first step, the preprocessing of the raw frame
+   * - ``DRPDATE``
+     - when the file was written (UTC)
+   * - ``DRPCMD``
+     - the ``drp`` command, with its options
+   * - ``USERCFG``
+     - a personal configuration file that changed ``lvmdrp.yaml``, with its MD5 checksum,
+       or ``none``
+   * - ``SOFTWARE``
+     - the versions of Python and the main packages
+   * - ``IN<kind><camera>``
+     - a master calibration that was used, for example ``INBIASB1``, or ``INFLATB`` for the
+       twilight flat of a channel (below)
+
+If some of the steps were done earlier with another version of lvmdrp or lvmcore, for example
+when extracted arcs are used again, a ``HISTORY`` line gives those commits.
+
+**Which calibrations were used.** The masters of a calibration set need not all be made with the
+same code. Each product therefore names every master it was made with, and the code of that master::
+
+    INBIASB1= '61277/lvm-mbias-b1.fits, lvmdrp 3db685abd4b2, lvmcore 27d5422c69da,
+               made 2026-12-08T16:05:40, datasum 2559586743'
+
+The kinds are ``MASK`` (pixel mask), ``BIAS``, ``DARK``, ``PFLT`` (pixel flat), ``NLIN``
+(non-linearity), ``CENT``, ``WIDT`` and ``MODL`` (centroids, widths and model of the fibers),
+``ACOR`` (aperture correction), ``WAVE``, ``LSF`` and ``FLAT``. Only masters that were used are
+listed. ``datasum`` is the FITS checksum of the data of the file: if the file in the calibration
+set has another one, it has been replaced since. Files with the keyword ``DRPDATE`` have it in
+``DATASUM``; in older ones, ``DATASUM`` belongs to a raw frame, and the value given here is computed
+from the data.
+
+A master names in the same way the masters it was made with, and its ``FRAMES`` extension lists the
+raw exposures, with the commits they were reduced with. So a product can be followed back to the raw
+data, one file at a time::
+
+    drp provenance lvmSFrame-00022199.fits    # the code, the command and the masters of a file
+    drp provenance <calibration directory>    # the commits of each kind of master in a set
+
+With ``-o <file>.csv`` the list is also written to a file; for a calibration set, it has one line
+for each file. Masters made before these keywords existed show ``unknown`` for what they did not
+record.

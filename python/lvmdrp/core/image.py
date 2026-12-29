@@ -1415,6 +1415,7 @@ class Image(Header):
                 add_provenance(hdu[0].header)
                 hdu[0].update_header()
             hdu[0].scale(bzero=0, bscale=1)
+            hdu[0].add_datasum()
 
         os.makedirs(os.path.dirname(filename), exist_ok=True)
         hdu.writeto(filename, output_verify="silentfix", overwrite=True)

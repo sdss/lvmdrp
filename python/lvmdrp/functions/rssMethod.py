@@ -30,6 +30,7 @@ from lvmdrp.core.plot import (plt, create_subplots, save_fig,
                               plot_wavesol_spec, plot_wavesol_wave,
                               plot_wavesol_lsf,
                               slit)
+from lvmdrp.core.provenance import record_input
 from lvmdrp.core.rss import RSS, _read_pixwav_map, loadRSS, lvmFrame, lvmFFrame, lvmCFrame, lvmArc
 from lvmdrp.core.spectrum1d import Spectrum1D, _spec_from_lines, _cross_match_float
 from lvmdrp import log
@@ -1517,9 +1518,11 @@ def create_pixel_table(in_rss: str, out_rss: str, in_waves: str, in_lsfs: str, c
     for wave_trace, in_wave in zip(wave_traces, in_waves):
         camera = wave_trace._header["CCD"]
         rss.add_header_comment(f"{in_wave}, wavelength used for {camera}")
+        record_input(rss._header, "WAVE", camera, in_wave)
     for lsf_trace, in_lsf in zip(lsf_traces, in_lsfs):
         camera = lsf_trace._header["CCD"]
         rss.add_header_comment(f"{in_lsf}, LSF used for {camera}")
+        record_input(rss._header, "LSF", camera, in_lsf)
 
     # set header keywords for heliocentric velocity corrections
     log.info("calculating heliocentric velocity corrections")
@@ -2186,6 +2189,7 @@ def apply_fiberflat(in_rss: str, out_frame: str, in_flat: str,
 
     # apply flatfield and measure sky lines
     rss /= mflat
+    record_input(rss._header, "FLAT", channel, in_flat)
     skyline_slit = rss.fit_lines_slit(cwaves=sky_cwave, dwave=dwave, fiber_radius=1.0, select_fibers="Sci")
 
     fig = plt.figure(figsize=(14,3*2))

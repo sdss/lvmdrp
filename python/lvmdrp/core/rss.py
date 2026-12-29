@@ -2186,6 +2186,7 @@ class RSS(FiberRows):
         hdus[0].header['DRPVER'] = drpver
         add_provenance(hdus[0].header)
         hdus[0].scale(bzero=0, bscale=1)
+        hdus[0].add_datasum()
         hdus.writeto(out_rss, overwrite=True, output_verify="silentfix")
 
 def loadRSS(in_rss):
@@ -2449,6 +2450,8 @@ class lvmArc(lvmFrame):
 
         os.makedirs(os.path.dirname(out_file), exist_ok=True)
         self._template[0].header["FILENAME"] = os.path.basename(out_file)
+        self._template[0].header['DRPVER'] = drpver
+        add_provenance(self._template[0].header)
         self._template.writeto(out_file, overwrite=True)
 
 
