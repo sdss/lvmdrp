@@ -386,7 +386,7 @@ def build_calibration_set(out_dir: str, source_dir: Optional[str] = None, master
         os.symlink(cache, os.path.join(out_dir, 'gaia_cache'))
     result['links'] = link_calibration_tree(source_dir, out_dir)
     for e, found in todo.items():
-        os.makedirs(os.path.join(out_dir, str(e)), exist_ok=True)
+        own_epoch_dir(os.path.join(out_dir, str(e)))
         for src in (p for paths in found.values() for p in paths):
             dst = os.path.join(out_dir, str(e), os.path.basename(src))
             if os.path.islink(dst):
@@ -456,17 +456,37 @@ def tag_target(calib_dir: str, into_sandbox_calib: bool = False) -> str:
     return calib_dir
 
 
+def own_epoch_dir(path: str) -> None:
+    """Makes sure that `path`, an epoch directory of a set, is a directory of that set and not a link.
+
+    In a set made from a set whose epochs are links to directories, the epochs are such links
+    too, and whatever is written there ends up in the other set. The link is replaced by a
+    directory with a link to every file.
+    """
+    path = path.rstrip(os.sep)
+    if not os.path.islink(path):
+        os.makedirs(path, exist_ok=True)
+        return
+    there = os.path.realpath(path)
+    new = f'{path}.{os.getpid()}.tmp'
+    os.makedirs(new)
+    for name in sorted(os.listdir(there)):
+        os.symlink(os.path.join(there, name), os.path.join(new, name))
+    os.remove(path)
+    os.rename(new, path)
+
+
 def copy_into_set(src: str, dst: str) -> str:
     """Copies `src` to `dst` in a calibration set and says what `dst` was.
 
     A symbolic link at `dst` is removed first, so that the file it points to (in another
-    set) is never written.
+    set) is never written; the same for a link in place of its directory (:func:`own_epoch_dir`).
 
     Returns:
         'link' if `dst` was a link, 'file' if a file, 'new' if it did not exist.
     """
+    own_epoch_dir(os.path.dirname(dst))
     was = 'link' if os.path.islink(dst) else 'file' if os.path.exists(dst) else 'new'
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
     if was == 'link':
         os.remove(dst)
     shutil.copy2(src, dst)

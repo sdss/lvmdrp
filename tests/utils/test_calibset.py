@@ -446,3 +446,32 @@ def test_copy_calibration_set_checks(source_set, tmp_path):
     os.remove(source_set / '60511' / 'lvm-mbias-b2.fits')
     with pytest.raises(FileNotFoundError, match='broken'):
         calibset.copy_calibration_set(str(tmp_path / 'c3'), source_dir=str(out), accept_changes=True)
+
+
+def test_epochs_that_are_links_to_directories(source_set, tmp_path):
+    """ what is written into such an epoch stays in the set, and doesn't reach the set the link leads to """
+    before = {p: p.read_text() for p in source_set.rglob('*') if p.is_file()}
+
+    def linked_set(name):
+        middle = tmp_path / name
+        middle.mkdir()
+        for epoch in ('60465', '60511'):
+            os.symlink(source_set / epoch, middle / epoch)
+        return middle
+
+    # the lists of problems
+    out = linked_set('calib_lists')
+    assert len(calibset.write_problem_lists(str(out))) == 2
+    for epoch in ('60465', '60511'):
+        assert not os.path.islink(out / epoch) and (out / epoch / 'lvm-mproblems-all.fits').is_file()
+        assert os.path.islink(out / epoch / 'lvm-mbias-b1.fits')
+        assert (out / epoch / 'lvm-mbias-b1.fits').read_text() == 'master'
+    # masters copied by create-tag, and by build-calib-set
+    _stage1_flats('cstest16', 60465)
+    tagged, built = linked_set('calib_tagged'), tmp_path / 'calib_built'
+    calibset.tag_epoch_masters(str(tagged), 'cstest16', 60465, ('fiberflat_twilight',))
+    calibset.build_calibration_set(str(built), source_dir=str(linked_set('calib_middle2')), flats_from='cstest16')
+    for out in (tagged, built):
+        assert (out / '60465' / 'lvm-mfiberflat_twilight-r.fits').read_text() == 'new flat 60465 r'
+        assert os.path.islink(out / '60511')      # nothing was written there
+    assert {p: p.read_text() for p in source_set.rglob('*') if p.is_file()} == before

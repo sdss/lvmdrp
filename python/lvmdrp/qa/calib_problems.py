@@ -392,6 +392,7 @@ def write_set_problems(epoch, calib_dir, drpver=None, kinds=(), redux_dir=None):
     str
         path of the list
     """
+    from lvmdrp.utils.calibset import own_epoch_dir
     path = set_problems_path(epoch, calib_dir)
     copied = {KIND_CALIB.get(kind, 'trace') for kind in kinds}
     replaced = copied | ({'build'} if copied >= set(KIND_CALIB.values()) else set())
@@ -402,7 +403,8 @@ def write_set_problems(epoch, calib_dir, drpver=None, kinds=(), redux_dir=None):
     if drpver is not None:
         rows += [{**row, 'source': 'build'} for row in _notes_of_copied(epoch, drpver, copied, redux_dir=redux_dir)]
     table = pd.DataFrame(rows, columns=COLUMNS + ['source']).drop_duplicates()
-    # never through a link, which leads to another calibration set
+    # never through a link, of the list or of its directory, which leads to another calibration set
+    own_epoch_dir(os.path.dirname(path))
     if os.path.islink(path):
         os.remove(path)
     write_qa_table(table, path)
