@@ -331,6 +331,13 @@ Flux Calibration
      - ``SCIFLGB`` / ``SCIFLGR`` / ``SCIFLGZ``
      - ``ok`` or ``unreliable``: whether the ``SCI`` calibration can be trusted (see
        :ref:`sci-fluxcal-quality`)
+   * - ``light_flag``
+     - ``LITFLAG``
+     - Whether the light stopped before the end of the exposure: ``none``, ``lost``, ``suspected`` or
+       ``unknown`` (see :ref:`lost-light`)
+   * - ``light_time``
+     - ``LITTIME``
+     - How long there was light, in seconds
 
 Science Telescope (``sci``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

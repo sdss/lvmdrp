@@ -1574,6 +1574,8 @@ def _header_columns() -> dict:
                         'sci_nstar_b': 'SCINSTB', 'sci_nstar_r': 'SCINSTR', 'sci_nstar_z': 'SCINSTZ',
                         'sci_err_b': 'SCIERRB', 'sci_err_r': 'SCIERRR', 'sci_err_z': 'SCIERRZ',
                         'sci_flag_b': 'SCIFLGB', 'sci_flag_r': 'SCIFLGR', 'sci_flag_z': 'SCIFLGZ',
+                        # light lost before the end of the exposure
+                        'light_flag': 'LITFLAG', 'light_time': 'LITTIME',
                         # sci
                         'sci_ra': 'SCIRA', 'sci_dec': 'SCIDEC',
                         'sci_pa': 'SCIPA', 'sci_amass': 'SCIAM', 'sci_astsrc': 'SCIASRC',
@@ -1775,6 +1777,9 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     for channel in 'brz':
         dtypes.update({f'sci_nstar_{channel}': 'float64', f'sci_err_{channel}': 'float64'})
         df[f'sci_flag_{channel}'] = df[f'sci_flag_{channel}'].fillna('None').astype(str)
+    # light lost: missing in frames reduced before it was looked for
+    dtypes['light_time'] = 'float64'
+    df['light_flag'] = df['light_flag'].fillna('None').astype(str)
     # geocoronal estimate: missing in frames reduced without a geocoronal table
     for colname, (_, dt) in _geocoronal_columns().items():
         if dt == 'str':
