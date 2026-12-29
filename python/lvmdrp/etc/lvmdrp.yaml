@@ -69,4 +69,4 @@ reduction_steps:
     # drp fluxcal reference; with the level of SCI against MOD, added with drp fluxcal sci-level.
     # Empty: SCI scales the fixed mean curves, and no calibration is checked. If the file named here is
     # missing, drp run stops at the start
-    fluxcal_reference: lvm-fluxref-drp1.3.2-261228.fits
+    fluxcal_reference: lvm-fluxref-drp1.3.2-261229.fits
