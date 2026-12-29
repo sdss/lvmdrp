@@ -163,7 +163,9 @@ def cli(ctx):
     from lvmdrp import log
     from lvmdrp.core.constants import (apply_configured_calib_dir, calib_dir_in_args, get_masters_dir,
                                        help_requested)
+    from lvmdrp.core.provenance import set_command
     args = ctx.meta.get('drp_args', [])
+    set_command(sys.argv)
     if ctx.resilient_parsing or help_requested(ctx.command, ctx, args):
         return
     if args and args[0] == 'get-calibs':
@@ -1808,6 +1810,39 @@ cli.add_command(calibrations)
 cli.add_command(qa_flatfield_cli)
 
 # -----------------------------------------------------------------------------------------------------------------------------------------
+
+@cli.command('provenance', short_help='Show with which code and master calibrations a file, or a calibration set, was made', context_settings=dict(show_default=True))
+@click.argument('path', type=click.Path(exists=True))
+@click.option('-o', '--output', type=str, default=None, help='CSV file for the list: the masters of a file, or all files of a calibration set')
+def provenance_cli(path, output):
+    """Show with which code and master calibrations a file, or a calibration set, was made
+
+    PATH is a FITS file written by the DRP or a calibration set. For a file: the lvmdrp and lvmcore
+    commits, the command, the software versions, and the masters used, each with the commits it was
+    made with. For a set: the commits with which each kind of master was made.
+    """
+    from astropy.io import fits
+    from lvmdrp.core import provenance
+    if os.path.isdir(path):
+        table = provenance.set_files(path)
+        shown = provenance.summarize_set(table)
+        if not len(table):
+            raise click.ClickException(f'no calibration files in {path}')
+    else:
+        header = fits.getheader(path)
+        table = shown = provenance.read_inputs(header)
+        lvmdrp, lvmcore = provenance.header_versions(header)
+        click.echo(f'lvmdrp {lvmdrp}, lvmcore {lvmcore}')
+        for key in ('DRPVER', 'DRPDATE', 'DRPCMD', 'CALIBDIR', 'USERCFG', 'SOFTWARE'):
+            click.echo(f'{key:8s} {header.get(key, "not recorded")}')
+        for line in header.get('HISTORY', []):
+            if line.startswith('earlier steps with'):
+                click.echo(line)
+    click.echo('\n'.join(shown.pformat(max_lines=-1, max_width=-1)) if len(shown) else 'no masters recorded')
+    if output:
+        table.write(output, format='ascii.csv', overwrite=True)
+        log.info(f'{len(table)} files listed in {output}')
+
 
 @cli.command('erase', short_help='Remove the DRP reductions')
 @click.option('-d', '--drpver', type=str, help='the DRP version', required=True)

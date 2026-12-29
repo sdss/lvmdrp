@@ -32,6 +32,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 from lvmdrp import log
+from lvmdrp.core.constants import add_provenance
 
 CHANNELS = 'brz'
 TABLE_DIR = 'fluxcal'
@@ -458,6 +459,7 @@ def build(drpver: str, first_mjd: int = 0, last_mjd: int = 99999, drpall_file: O
     os.makedirs(os.path.dirname(out), exist_ok=True)
     if os.path.isfile(out):
         os.replace(out, os.path.splitext(out)[0] + '.old.fits')
+    add_provenance(hdus[0].header)
     hdus.writeto(out)
     log.info(f'reference table {out}: {hdus[0].header["NNIGHTS"]} nights, channels '
              f'{", ".join(c for c in CHANNELS if c in waves)}')
@@ -569,6 +571,7 @@ def add_sci_level(table: str, drpver: str, first_mjd: int = 0, last_mjd: int = 9
         new = fits.HDUList([h.copy() for h in hdus if h.name != 'SCI_LEVEL'] + [hdu])
     if os.path.isfile(out):
         os.replace(out, os.path.splitext(out)[0] + '.old.fits')
+    add_provenance(new[0].header)
     new.writeto(out)
     for c in CHANNELS:
         if np.isfinite(levels[c]).any():
