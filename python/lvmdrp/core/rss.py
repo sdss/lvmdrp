@@ -11,7 +11,7 @@ from astropy.table import Table
 from astropy.time import Time
 from astropy.coordinates import SkyCoord
 from astropy.coordinates import EarthLocation
-from astropy.stats import biweight_location, biweight_scale
+from astropy.stats import biweight_location
 from astropy import units as u
 
 from lvmdrp import log
@@ -418,7 +418,9 @@ class RSS(FiberRows):
                 std_selection = [numpy.where(rss._slitmap["orig_ifulabel"]==s)[0][0] for s in [rss._header[s[:-3]+"FIB"] for s, v in col_selection.items() if v]]
                 w = numpy.full_like(fluxcals_std[:, :-2, :], fill_value=numpy.nan)
                 w[:, col_selection.values, :] = weights[:, std_selection, :]
-                w = numpy.concatenate((w, biweight_location(w, axis=1, ignore_nan=True)[:, None, :], biweight_scale(w, axis=1, ignore_nan=True)[:, None, :]), axis=1)
+                # the mean and the rms are joined with the typical weight of the stars
+                w_mean = biweight_location(w, axis=1, ignore_nan=True)[:, None, :]
+                w = numpy.concatenate((w, w_mean, w_mean), axis=1)
                 a = bn.nansum(fluxcals_std * w, axis=0)
                 a[numpy.isnan(fluxcals_std).all(axis=(0,2)), :] = numpy.nan
                 new_fluxcal_std = Table(a.T, names=rss._fluxcal_std.colnames)
@@ -430,7 +432,9 @@ class RSS(FiberRows):
                 sci_selection = [numpy.where(rss._slitmap["fiberid"]==s)[0][0] for s in [rss._header[s[:-3]+"FIB"] for s, v in col_selection.items() if v]]
                 w = numpy.full_like(fluxcals_sci[:, :-2, :], fill_value=numpy.nan)
                 w[:, col_selection.values, :] = weights[:, sci_selection, :]
-                w = numpy.concatenate((w, biweight_location(w, axis=1, ignore_nan=True)[:, None, :], biweight_scale(w, axis=1, ignore_nan=True)[:, None, :]), axis=1)
+                # the mean and the rms are joined with the typical weight of the stars
+                w_mean = biweight_location(w, axis=1, ignore_nan=True)[:, None, :]
+                w = numpy.concatenate((w, w_mean, w_mean), axis=1)
                 a = bn.nansum(fluxcals_sci * w, axis=0)
                 a[numpy.isnan(fluxcals_sci).all(axis=(0,2)), :] = numpy.nan
                 new_fluxcal_sci = Table(a.T, names=rss._fluxcal_sci.colnames)
@@ -442,7 +446,9 @@ class RSS(FiberRows):
                 mod_selection = [numpy.where(rss._slitmap["orig_ifulabel"]==s)[0][0] for s in [rss._header[s[:-3]+"FIB"] for s, v in col_selection.items() if v]]
                 w = numpy.full_like(fluxcals_mod[:, :-2, :], fill_value=numpy.nan)
                 w[:, col_selection.values, :] = weights[:, mod_selection, :]
-                w = numpy.concatenate((w, biweight_location(w, axis=1, ignore_nan=True)[:, None, :], biweight_scale(w, axis=1, ignore_nan=True)[:, None, :]), axis=1)
+                # the mean and the rms are joined with the typical weight of the stars
+                w_mean = biweight_location(w, axis=1, ignore_nan=True)[:, None, :]
+                w = numpy.concatenate((w, w_mean, w_mean), axis=1)
                 a = bn.nansum(fluxcals_mod * w, axis=0)
                 a[numpy.isnan(fluxcals_mod).all(axis=(0,2)), :] = numpy.nan
                 new_fluxcal_mod = Table(a.T, names=rss._fluxcal_mod.colnames)

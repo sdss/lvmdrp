@@ -1579,6 +1579,9 @@ def _collect_header_data(filename: str) -> dict:
                         'mod_rms_senb': 'MODSENRB', 'mod_rms_senr': 'MODSENRR', 'mod_rms_senz': 'MODSENRZ',
                         'fluxcal': 'FLUXCAL',
                         'fluxcal_b': 'FLUXCALB', 'fluxcal_r': 'FLUXCALR', 'fluxcal_z': 'FLUXCALZ',
+                        # quality of the MOD flux calibration
+                        'mod_nstar_b': 'MODNSTB', 'mod_nstar_r': 'MODNSTR', 'mod_nstar_z': 'MODNSTZ',
+                        'mod_err_b': 'MODERRB', 'mod_err_r': 'MODERRR', 'mod_err_z': 'MODERRZ',
                         # quality of the SCI flux calibration
                         'sci_nstar_b': 'SCINSTB', 'sci_nstar_r': 'SCINSTR', 'sci_nstar_z': 'SCINSTZ',
                         'sci_err_b': 'SCIERRB', 'sci_err_r': 'SCIERRR', 'sci_err_z': 'SCIERRZ',
@@ -1743,8 +1746,9 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     for colname, (_, dt) in corrections.items():
         if dt == 'str':
             df[colname] = df[colname].fillna('None').astype(str)
-    # quality of the SCI flux calibration: missing in frames reduced before it was measured
+    # quality of the MOD and SCI flux calibration: missing in frames reduced before it was measured
     for channel in 'brz':
+        dtypes.update({f'mod_nstar_{channel}': 'float64', f'mod_err_{channel}': 'float64'})
         dtypes.update({f'sci_nstar_{channel}': 'float64', f'sci_err_{channel}': 'float64'})
         df[f'sci_flag_{channel}'] = df[f'sci_flag_{channel}'].fillna('None').astype(str)
     # geocoronal estimate: missing in frames reduced without a geocoronal table
