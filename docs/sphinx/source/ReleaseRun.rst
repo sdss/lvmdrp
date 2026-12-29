@@ -155,6 +155,10 @@ Checks Before the Run
   needs for every night of the run; ``--fetch`` fills what is missing (see :ref:`gaia-data`).
 - ``drp get-calibs --check``, on another computer that reduces part of the release: its copy
   of the set agrees with Utah's.
+- The outside data of the sky subtraction: ``drp gaia-cache`` also covers the Gaia stars in
+  the fibers; the ionosphere and GNSS data are obtained with ``prepare-context`` of lvmskyml
+  (see :ref:`Obtaining the outside data beforehand <sky-outside-data>`). What is still missing
+  is obtained during the run, which takes longer.
 - A small test run, written to a label of its own (``$LVMDRP_VERSION``), not to
   ``redux/<version>`` (see :doc:`RunningAtUtah`, A Small Test Run).
 

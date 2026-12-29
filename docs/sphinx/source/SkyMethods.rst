@@ -130,18 +130,47 @@ downloaded. ``drp get-calibs --skip-sky-model`` leaves the sky model out.
 in lvmskyml and brought over with ``python -m lvmdrp.external.sync_lvmskyml``. It includes
 the steps that make a new model, described in its ``README.md``.
 
+.. _sky-outside-data:
+
 **Network access,** for outside data, each kept in a cache once obtained:
 
 - Gaia DR3 stars in each fiber. The DRP retrieves them before it starts lvmskyml, and
   keeps them in its Gaia cache (``LVM_GAIA_CACHE_DIR``). It asks several services in turn
   until one answers; see :ref:`gaia-data-sky`.
-- For an exposure that is not among the training exposures: solar activity (GFZ
-  Potsdam), maps of the ionosphere and GNSS data. They are kept in
+- Solar activity (GFZ Potsdam), maps of the ionosphere and GNSS data. They are kept in
   ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``, or ``$LVMSKY_CACHE_DIR`` if it is
-  set.
+  set. What the model needs of them is stored with the model for the exposures it was made
+  from; for these, only the GNSS data are obtained, for a warning in the header.
 
-``python -m lvmskyml prepare-context`` obtains all of these for many exposures beforehand,
-which makes their sky subtraction faster. ``cframes.txt`` lists the CFrames, one path per line:
+.. list-table::
+   :header-rows: 1
+   :widths: 40 25 35
+
+   * - Data
+     - Depend on
+     - Kept as
+   * - Solar activity
+     - time
+     - one table; a newer one is downloaded when an exposure is later than its end
+   * - Ionosphere maps, GNSS data
+     - time
+     - files for each day
+   * - Ionosphere and upper atmosphere in the direction of each telescope
+     - time and pointing
+     - calculated from the above for each exposure, which is quick; ``prepare-context``
+       (below) keeps the result
+   * - Gaia stars in the fibers
+     - pointing
+     - one file for each exposure
+
+So another exposure of the same night needs no new ionosphere or GNSS files, and reducing an
+exposure again, also with another version of the DRP, needs nothing new as long as its
+pointing stays the same.
+
+**Obtaining the outside data beforehand** is optional: ``drp run`` obtains what an exposure
+lacks. Before a large reduction it saves time, and the services are not asked by many
+exposures at once. ``python -m lvmskyml prepare-context`` does it. For exposures that have
+CFrames, it obtains all of the above. ``cframes.txt`` lists the CFrames, one path per line:
 
 .. code-block:: console
 
@@ -150,8 +179,20 @@ which makes their sky subtraction faster. ``cframes.txt`` lists the CFrames, one
    export LVM_GAIA_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_gaia_cache_dir; print(get_gaia_cache_dir())")
    python -m lvmskyml --sky-model <calibration directory>/sky_models/<version> prepare-context --input-list cframes.txt
 
-**A wind model,** for the same exposures. It is compiled once for each
-``skyml_cache``, and needs ``gfortran``; ``meson`` and ``ninja``, which it also
+Before the exposures are reduced, their times and pointings can be taken from the summary file
+(drpall) of an earlier reduction, with the same three ``export`` lines:
+
+.. code-block:: console
+
+   python -m lvmskyml --sky-model <calibration directory>/sky_models/<version> prepare-context \
+       --drpall <path>/drpall-<version>.fits --positions-from-drpall --mjd <first>:<last>
+
+This obtains everything except the Gaia stars, which ``drp gaia-cache --fetch`` retrieves from
+the raw data (:ref:`gaia-data-sky`). In both cases what is there already is not downloaded
+again, so the command can be repeated, for example after an interruption.
+
+**A wind model,** for the exposures whose data are not stored with the model. It is compiled
+once for each ``skyml_cache``, and needs ``gfortran``; ``meson`` and ``ninja``, which it also
 needs, are installed with lvmdrp. The command downloads the source code from GitHub:
 
 .. code-block:: console
