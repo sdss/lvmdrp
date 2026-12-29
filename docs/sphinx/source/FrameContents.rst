@@ -24,6 +24,8 @@ The CFrame
        method of each channel (``FLUXCALB``, ``FLUXCALR``, ``FLUXCALZ``; each
        channel chooses its own). ``FLUXCAL`` and ``BUNIT`` are those of the z
        channel. No data.
+       The temperatures of the optical bench of the science telescope are in ``BENTEMPI``
+       (inside) and ``BENTEMPO`` (outside), in °C; see :ref:`bench-temperatures`.
    * - ``FLUX``
      - The flux of each fiber, in erg / (Å s cm\ :sup:`2`), **sky included**: every
        fiber, science and sky alike, still holds the sky it saw. Each channel is
@@ -71,6 +73,29 @@ The CFrame
 4 short, and 5 for a fiber with no usable data in the exposure (its row is NaN and
 masked). The standard-star fibers of stars that were never acquired have
 ``fibstatus`` 5.
+
+.. _bench-temperatures:
+
+Bench Temperatures
+~~~~~~~~~~~~~~~~~~
+
+``BENTEMPI`` and ``BENTEMPO`` come from the first of these that has a value; a recorded value is
+never replaced:
+
+1. the header of the raw frame;
+2. the image of the science guide camera, which records them from MJD 60720, but not during
+   twilights;
+3. the telemetry record of the two sensors in ``lvmcore`` (``temperatures/bench_temperatures.csv.gz``), at
+   the middle of the exposure.
+
+``BENSRCI`` and ``BENSRCO`` say which one it was: ``frame``, ``guider``, ``record`` or ``none``. With
+``none`` the temperature is not in the header. ``BENRATEI`` and ``BENRATEO`` are the changes of the two
+temperatures over the hour before the exposure, always from the telemetry record.
+
+Where the record comes from, how the table was made and how to extend it is described next to it, in
+``temperatures/README.md`` of ``lvmcore``. The table ends at a certain date. For later exposures
+the guide camera still gives the temperatures of the science exposures, but twilights have none
+(``BENSRCI`` is ``none``) until the table is extended.
 
 The SFrame
 ----------
