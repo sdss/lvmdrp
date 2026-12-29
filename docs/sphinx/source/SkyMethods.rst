@@ -176,11 +176,13 @@ Falling back, and what the header records
 -----------------------------------------
 
 If ``skyml-block`` cannot run for an exposure (no sky-data directory, a model
-that differs from its manifest, lvmskyml missing, or an error in lvmskyml), the
-exposure is sky-subtracted with ``farlines_nearcont`` instead, with an error in the log,
+that differs from its manifest, lvmskyml missing, or an error in lvmskyml), or if
+lvmskyml reports an error for the sky it made (an "error" in the list of
+``SKYMLREL`` values below), the exposure is sky-subtracted with ``farlines_nearcont`` instead, with an error in the log,
 and the reduction goes on. To find the exposures that fell back in a reduction, compare
 ``SKYMREQ`` with ``SKYMETH``, or look for ``SKYFALLB``. Some causes go away, such as a
 Gaia service that did not answer: reduce the exposure again to get the default sky.
+With an error that lvmskyml reports, its own product is kept with the ancillary files.
 
 The SFrame's primary header says how the sky was made:
 
@@ -212,7 +214,8 @@ The SFrame's primary header says how the sky was made:
        ``SLITMAP`` (lvmskyml method)
    * - ``SKYMLREL``
      - lvmskyml's quality flags, a sum of the values below; 0 if there is nothing to
-       report, -1 if they could not be determined (lvmskyml method)
+       report, -1 if they could not be determined. Never an error, because the exposure
+       then falls back (lvmskyml method)
    * - ``GAIAFB``
      - Whether too few fibers were free of stars for the median of any telescope, so
        that the least contaminated ones were used (lvmskyml method)
