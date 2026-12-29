@@ -266,6 +266,23 @@ def read_quality_cards(product):
     return {key: (header[key], comment) for key, comment in QUALITY_CARDS.items() if key in header}
 
 
+# the errors lvmskyml can report for a prediction (bits of SKYMLREL below 65536)
+ERROR_FLAGS = {4: "the predicted diffuse continuum is zero", 32: "the nearest sky telescope is not usable"}
+
+
+def reported_errors(cards):
+    """Return the errors lvmskyml reports for its sky in SKYMLREL, as text ('' if there are none).
+
+    Warnings (bits from 65536 on), a product without the card and the value -1 (not determined)
+    are no errors.
+    """
+    flags = int(cards.get("SKYMLREL", (0, ""))[0])
+    if flags <= 0:
+        return ""
+    bits = [1 << i for i in range(16) if flags & (1 << i)]
+    return "; ".join(ERROR_FLAGS.get(bit, f"error flag {bit}") for bit in bits)
+
+
 def slim_product(product):
     """Rewrite lvmskyml's product without the extensions that repeat the CFrame or SFrame.
 

@@ -1449,6 +1449,17 @@ def _remove_science_airmass_copy(copy):
         pass  # not empty: another exposure's copy is being made there
 
 
+def _slim_lvmskyml_product(product):
+    """Rewrite lvmskyml's product without the extensions that repeat the frames; a failure is only logged."""
+    from lvmdrp.core import xsky
+    try:
+        size = xsky.slim_product(product)
+        log.info(f"lvmskyml product {os.path.basename(product)} kept without the repeated extensions: "
+                 f"{size / 1e6:.1f} MB")
+    except Exception as e:
+        log.warning(f"could not slim the lvmskyml product {product}: {e}")
+
+
 def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_METHOD,
                           sky_model_version: str = None, sky_data_dir: str = None,
                           sky_jobs: int = 4):
@@ -1474,7 +1485,8 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
     'skyml-block' writes lvmskyml's own product (``lvmSFrame-skyml-block-<expnum>.fits``)
     beside the ancillary sky table and takes the sky of every fiber from it. If lvmskyml
     cannot run (no model or data, a model whose checksum differs from the one in its
-    directory's ``MANIFEST.yaml``, an error in lvmskyml), the error is logged and the
+    directory's ``MANIFEST.yaml``, an error in lvmskyml), or reports an error for the sky it
+    made (``SKYMLREL``, :func:`xsky.reported_errors`), the error is logged and the
     exposure falls back to "farlines_nearcont". The SFrame header records the method
     requested (SKYMREQ), the method used (SKYMETH) and the reason for a fallback (SKYFALLB,
     only when there was one), and for 'skyml-block' the lvmskyml commit (LVMSKYCO), the
@@ -1538,6 +1550,10 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
                 if tel in quality:
                     cards[key] = (round(quality[tel], 3), f'reduced chi2 of lvmskyml median-sky fit, {tel}')
             cards.update(xsky.read_quality_cards(product))
+            errors = xsky.reported_errors(cards)
+            if errors:
+                _slim_lvmskyml_product(product)  # kept, to see what went wrong
+                raise xsky.XSkyError(f"lvmskyml error: {errors}")
         except Exception as e:
             log.error(f"sky method {skymethod} failed for {in_cframe}, using {FALLBACK_SKY_METHOD} instead: {e}")
             method_used = FALLBACK_SKY_METHOD
@@ -1551,12 +1567,7 @@ def quick_sky_subtraction(in_cframe, out_sframe, skymethod: str = DEFAULT_SKY_ME
         skyml['sky'] = _standard_star_sky(skyml['sky'], cframe._slitmap)
         nosky = ~np.any(np.nan_to_num(skyml['sky']) != 0, axis=1)
         cards['SKYNOSKY'] = (int(nosky.sum()), 'fibers without sky (all flagged in SLITMAP)')
-        try:
-            size = xsky.slim_product(product)
-            log.info(f"lvmskyml product {os.path.basename(product)} kept without the repeated extensions: "
-                     f"{size / 1e6:.1f} MB")
-        except Exception as e:
-            log.warning(f"could not slim the lvmskyml product {product}: {e}")
+        _slim_lvmskyml_product(product)
         skysub_data = data - skyml['sky']
         skysub_error = np.divide(1, skyml['ivar'], where=skyml['ivar'] != 0,
                                  out=np.zeros_like(skyml['ivar']))

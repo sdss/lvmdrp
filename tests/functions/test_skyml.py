@@ -203,6 +203,24 @@ def test_skyml_falls_back_when_the_last_step_fails(sky_step, monkeypatch):
     _falls_back(sky_step, 'RELFLAGS', sky_data_dir=str(sky_step[2]))
 
 
+@pytest.mark.parametrize('flags, reason', [
+    (16777248, 'lvmskyml error: the nearest sky telescope is not usable'),  # with a warning, as in 60919
+    (4, 'lvmskyml error: the predicted diffuse continuum is zero'),
+    (64, 'lvmskyml error: error flag 64'),
+])
+def test_skyml_falls_back_when_lvmskyml_reports_an_error(sky_step, monkeypatch, flags, reason):
+    """ the sky is not used; lvmskyml's product is kept, slimmed """
+    _fake_lvmskyml(monkeypatch, sky_step[2])
+    monkeypatch.setattr(xsky, 'read_quality_cards', lambda p: {'SKYMLREL': (flags, 'flags')})
+    _falls_back(sky_step, reason, sky_data_dir=str(sky_step[2]))
+    assert len(SLIMMED) == 1
+
+
+@pytest.mark.parametrize('cards', [{}, {'SKYMLREL': (0, '')}, {'SKYMLREL': (-1, '')}, {'SKYMLREL': (100663296, '')}])
+def test_warnings_are_no_errors(cards):
+    assert xsky.reported_errors(cards) == ''
+
+
 def test_skyml_fallback_reason_fits_in_the_header(sky_step, monkeypatch):
     """ a long message with color codes and non-ASCII characters still gives a valid card """
     def failing(*args, **kwargs):
