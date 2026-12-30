@@ -6,6 +6,8 @@ import numpy
 from astropy.io import fits as pyfits
 from astropy.table import Table
 from lvmdrp.core.fiberrows import FiberRows
+from lvmdrp import __version__ as drpver
+from lvmdrp.core.constants import add_provenance
 from lvmdrp.core.header import individual_frames_table
 
 
@@ -171,4 +173,7 @@ class TraceMask(FiberRows):
             hdus.append(pyfits.BinTableHDU(self._individual_frames, name="FRAMES"))
 
         os.makedirs(os.path.dirname(out_trace), exist_ok=True)
+        hdus[0].header["DRPVER"] = drpver
+        add_provenance(hdus[0].header)
+        hdus[0].add_datasum()
         hdus.writeto(out_trace, output_verify="silentfix", overwrite=True)
