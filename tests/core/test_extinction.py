@@ -89,3 +89,38 @@ def test_science_airmass_factors_mod(flat_curve, monkeypatch):
     np.testing.assert_allclose(factor[:, 0], expected)
     with pytest.raises(ValueError):
         extinction.science_airmass_factors(_header(FLUXCAL='MOD'), SLITMAP, WAVE)
+
+
+def _transmissions(wave, lsf, header, airmasses, telluric_corrector=None):
+    return {float(a): np.exp(-0.1 * float(a)) * np.ones(len(wave)) for a in set(airmasses)}
+
+
+SECZ = np.array([1.3, 1.3, 1.1, 1.6, 1.4, 1.3])
+EXTINCTION = 10 ** (0.4 * K * (1.3 - SECZ))
+TELLURIC = np.exp(-0.1 * SECZ) / np.exp(-0.1 * 1.3)
+
+
+@pytest.mark.parametrize('cards, telluric', [
+    # wavelengths in b, b/r overlap, r, r/z overlap, z
+    (dict(FLUXCALB='SCI', FLUXCALR='MOD', FLUXCALZ='MOD'), [0, 0, 1, 1, 1, 1, 1]),
+    (dict(FLUXCALB='MOD', FLUXCALR='MOD', FLUXCALZ='STD'), [1, 1, 1, 1, 1, 0, 0]),
+    # a channel without calibration is masked, and the overlap is that of the other
+    (dict(FLUXCALB='MOD', FLUXCALR='MOD', FLUXCALZ='NONE'), [1, 1, 1, 1, 1, 1, None]),
+    (dict(FLUXCALB='NONE', FLUXCALR='MOD', FLUXCALZ='MOD'), [None, 1, 1, 1, 1, 1, 1]),
+    # SCI from the reference of the night is free of the atmosphere, like MOD
+    (dict(FLUXCALB='SCI', FLUXCALR='SCI', FLUXCALZ='SCI', SCIK=1.2, SCIREFN=60000), [1] * 7),
+    (dict(FLUXCALB='SCI', FLUXCALR='STD', FLUXCALZ='SCI', SCIK=1.2, SCIREFN=60000), [1, 1, 0, 0, 0, 1, 1]),
+    (dict(FLUXCALB='SCI', FLUXCALR='SCI', FLUXCALZ='SCI', SCIK=-999.9, SCIREFN=60000), [0] * 7)])
+def test_factors_follow_the_method_of_each_channel(flat_curve, monkeypatch, cards, telluric):
+    """ and not that of z, which is in FLUXCAL """
+    monkeypatch.setattr(extinction, 'telluric_transmissions', _transmissions)
+    wave = np.array([5000., 5780., 5795., 6500., 7530., 7560., 8000.])
+    factor = extinction.science_airmass_factors(_header(FLUXCAL=cards['FLUXCALZ'], **cards), SLITMAP, wave, lsf=np.ones(7))
+    for column, expected in zip(factor.T, telluric):
+        if expected is not None:
+            np.testing.assert_allclose(column, EXTINCTION * (TELLURIC if expected else 1))
+
+
+def test_no_factor_if_no_channel_is_calibrated(flat_curve):
+    cards = dict.fromkeys(('FLUXCAL', 'FLUXCALB', 'FLUXCALR', 'FLUXCALZ'), 'NONE')
+    assert extinction.science_airmass_factors(_header(**cards), SLITMAP, WAVE) is None

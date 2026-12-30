@@ -12,8 +12,19 @@
 # All configuration values have a default; values that are commented out
 # serve to show the default.
 
-from lvmdrp import __version__
+import configparser
+import os
+
 from packaging.version import parse as parse_version
+
+# the version is read from setup.cfg, so that the DRP need not be installed to build the pages
+_setup_cfg = configparser.ConfigParser()
+_setup_cfg.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../setup.cfg"))
+__version__ = _setup_cfg["metadata"]["version"]
+
+# The page api.rst is made from the code, which Sphinx has to import with all its packages.
+# Read the Docs (which sets READTHEDOCS) builds the documentation without it.
+with_api = os.environ.get("READTHEDOCS") != "True"
 
 
 # Importing matplotlib here with agg to prevent tkinter error in readthedocs
@@ -50,12 +61,7 @@ templates_path = ["_templates"]
 # The suffix(es) of source filenames.
 # You can specify multiple suffix as a list of string:
 #
-source_suffix = [".rst", ".md"]
-# source_suffix = '.rst'
-
-source_parsers = {
-    ".md": "recommonmark.parser.CommonMarkParser",
-}
+source_suffix = ".rst"
 
 # The master toctree document.
 master_doc = "index"
@@ -85,6 +91,12 @@ language = 'en'
 # directories to ignore when looking for source files.
 # This patterns also effect to html_static_path and html_extra_path
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+if with_api:
+    tags.add("with_api")  # noqa: F821 (defined by Sphinx)
+else:
+    exclude_patterns.append("api.rst")
+    # index.rst still lists the page
+    suppress_warnings = ["toc.excluded"]
 
 # The reST default role (used for this markup: `text`) to use for all
 # documents.
@@ -115,9 +127,9 @@ todo_include_todos = False
 
 # Intersphinx mappings
 intersphinx_mapping = {
-    "python": ("https://docs.python.org/3.6", None),
-    "astropy": ("http://docs.astropy.org/en/latest", None),
-    "numpy": ("http://docs.scipy.org/doc/numpy/", None),
+    "python": ("https://docs.python.org/3", None),
+    "astropy": ("https://docs.astropy.org/en/stable", None),
+    "numpy": ("https://numpy.org/doc/stable", None),
 }
 
 autodoc_mock_imports = ["_tkinter", "tkinter"]

@@ -12,9 +12,9 @@ Two version strings
 
 The DRP has two version strings:
 
-- **The code version**: the ``version`` line in ``setup.cfg``. While a version is being
-  developed it ends in ``dev`` (``2.0dev`` for the version after 1.3.2); a release drops
-  the ``dev`` (``1.3.2``).
+- **The code version**: the ``version`` line in ``setup.cfg``, now ``2.0``. While a version is being
+  developed it ends in ``dev``; the ``dev`` is dropped when the release is prepared (see
+  :ref:`release-run`).
 - **The version label**: ``$LVMDRP_VERSION`` if it is set, otherwise ``drpver`` in
   ``lvmdrp.yaml`` if that is set, otherwise the code version (see :ref:`calib-dir`). It is
   ``lvmdrp.__version__``::
@@ -24,8 +24,7 @@ The DRP has two version strings:
 The version label, not the code version, decides where the DRP writes:
 
 - the reductions, under ``$LVM_SPECTRO_REDUX/<label>/<tilegrp>/<tileid>/<mjd>/``;
-- the frames metadata (``raw_metadata.hdf5`` for each night, ``master_metadata.hdf5``)
-  under ``$LVM_SPECTRO_REDUX/<label>/``;
+- the frames metadata, ``raw_metadata.hdf5``, in the directory of each night;
 - the drpall, ``$LVM_SPECTRO_REDUX/<label>/drpall-<label>.fits`` (and ``.h5``).
 
 It is also written into the products as the header keyword ``DRPVER``. The master
@@ -35,12 +34,12 @@ calibrations are read from the calibration directory (the set named by ``calib_d
 When the code version changes
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-If neither ``$LVMDRP_VERSION`` nor ``drpver`` in ``lvmdrp.yaml`` is set, a change of the code version (a release, or a new
-development version in ``setup.cfg``) changes the version label too, without any other
-warning. After pulling the new code:
+The label changes with the version: ``drpver`` in ``lvmdrp.yaml`` is changed together with the code
+version (see :ref:`release-run`), and if ``drpver`` is empty, the label is the code version itself.
+Unless ``$LVMDRP_VERSION`` is set, this happens without any other warning. After pulling the new code:
 
-- new reductions go to a new directory, ``redux/<new label>``: for example ``redux/2.0dev``
-  for the development code after 1.3.2, where the 1.3.2 release wrote to ``redux/1.3.2``;
+- new reductions go to a new directory, ``redux/<new label>``: ``redux/2.0`` for version 2.0, where
+  the 1.3.2 release wrote to ``redux/1.3.2``;
 - the metadata of each night is built again there the first time it is needed;
 - earlier reductions, their metadata and their drpall stay in the old directory. The DRP
   does not look there, so ``--from-frame`` and similar options don't find earlier products,
@@ -59,20 +58,18 @@ Checking the version with envcheck
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 ``envcheck`` shows both version strings and the directory the reductions will go to, in its
-``outputs`` section. With the development code after 1.3.2 and ``$LVMDRP_VERSION`` not
-set::
+``outputs`` section. With version 2.0 and ``$LVMDRP_VERSION`` not set::
 
     [INFO]: outputs
-    [INFO]:   version label          2.0dev  (the code version; LVMDRP_VERSION not set; names the redux directory)
-    [INFO]:   code version           2.0dev  (setup.cfg; the label only when nothing else sets it)
-    [INFO]:   reductions go to       <LVM_SPECTRO_REDUX>/2.0dev  (does not exist yet, can be created)
+    [INFO]:   version label          2.0  (from drpver in lvmdrp.yaml; LVMDRP_VERSION not set; names the redux directory)
+    [INFO]:   code version           2.0  (setup.cfg; the label only when nothing else sets it)
+    [INFO]:   reductions go to       <LVM_SPECTRO_REDUX>/2.0  (does not exist yet, can be created)
 
-With the 1.3.2 release, the same lines show ``1.3.2`` and ``<LVM_SPECTRO_REDUX>/1.3.2``. With
-``export LVMDRP_VERSION=my_tests`` the label and the directory become ``my_tests``, whatever
+With ``export LVMDRP_VERSION=my_tests`` the label and the directory become ``my_tests``, whatever
 the code version::
 
     [INFO]:   version label          my_tests  (from LVMDRP_VERSION; names the redux directory)
-    [INFO]:   code version           2.0dev  (setup.cfg; the label only when nothing else sets it)
+    [INFO]:   code version           2.0  (setup.cfg; the label only when nothing else sets it)
     [INFO]:   reductions go to       <LVM_SPECTRO_REDUX>/my_tests  (exists, writable)
 
 If the label or the directory is not what you expect, set ``$LVMDRP_VERSION`` before
@@ -81,8 +78,8 @@ reducing anything.
 Releases
 ^^^^^^^^
 
-Releases so far (for example 1.3.2, by Alfredo Mejia-Narvaez) have been made in two
-commits:
+From version 2.0 on, a release is made as described in :ref:`release-run`. Releases up to 1.3.2, by
+Alfredo Mejía-Narváez, were made in two commits:
 
 1. "version bump": ``setup.cfg`` gets the release number (``1.3.2``), and the section
    ``<version>dev (unreleased)`` at the top of ``CHANGELOG.rst`` becomes the release
@@ -130,7 +127,7 @@ Entries
    * - ``calib_dir``
      - The calibration directory, in place of ``$LVM_MASTER_DIR`` (same layout). A relative
        path is taken from ``$SAS_BASE_DIR/sdsswork/lvm/``, e.g. ``sandbox/calib_<version>``.
-       The development branch names its own set, ``sandbox/calib_<version>dev``. Empty:
+       During development it is a set of its own, ``sandbox/calib_<version>dev``. Empty:
        ``$LVM_MASTER_DIR``. See :ref:`calib-dir`.
      - Every ``drp`` command, when it starts (``--calib-dir`` takes precedence);
        ``drp get-calibs``, which downloads that directory; ``envcheck``.
@@ -151,9 +148,10 @@ Entries
 Choosing the calibration directory
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The development branch names its calibration set in ``lvmdrp.yaml``,
-``calib_dir: sandbox/calib_<version>dev``, with the matching ``drpver: <version>dev``, so
-that development and tests do not read or write the shared ``sandbox/calib``;
+The calibration set is named in ``lvmdrp.yaml``. It is now ``calib_dir: sandbox/calib_2.0``, with the
+matching ``drpver: '2.0'``. While a version is being developed, the development branch names a set of
+its own, ``sandbox/calib_<version>dev``, with ``drpver: <version>dev``, so that development and tests
+do not read or write the set of a release, or the older ``sandbox/calib``;
 ``drp get-calibs`` downloads that set. To work with another calibration set, give
 ``--calib-dir`` to each command, or set ``calib_dir`` in a personal configuration file
 (``$LVM_MASTER_DIR`` in the shell is used only when ``calib_dir`` is empty). A test of new
@@ -181,3 +179,11 @@ that calls DRP functions directly (a script calling ``run_drp`` or ``science_red
 reads the calibrations from ``$LVM_MASTER_DIR``; call
 ``lvmdrp.core.constants.apply_configured_calib_dir()`` first to use ``calib_dir``, or
 ``set_masters_dir(<dir>)`` for another directory.
+
+ESO Sky Routines
+----------------
+
+The DRP does not use the sky routines of ESO, *skycorr* and the *ESO Sky Model*, and they need not be
+installed. The code still contains functions from an early version that call them (in
+``functions/skyMethod.py``, ``core/sky.py`` and ``external/skycorr.py``), but no reduction reaches them.
+They look for the routines in ``$LVM_ESOSKY_DIR``, which ``envcheck`` therefore still lists as optional.

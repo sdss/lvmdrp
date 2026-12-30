@@ -107,7 +107,7 @@ def test_wind_model(fake_env, monkeypatch):
     os.remove(envcheck.wind_model_file())
     monkeypatch.setattr(envcheck.shutil, 'which', lambda name: '/bin/gfortran')
     problem, = [p for p in envcheck.check_environment() if 'wind' in p]
-    assert 'typical wind' in problem and 'gfortran' not in problem
+    assert 'typical atmospheric winds' in problem and 'gfortran' not in problem
     monkeypatch.setattr(envcheck.shutil, 'which', lambda name: None)
     problem, = [p for p in envcheck.check_environment() if 'wind' in p]
     assert 'needs gfortran' in problem

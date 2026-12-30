@@ -6,16 +6,53 @@ Change Log
 
 This document records the main changes to the drp code.
 
-1.3.3dev (unreleased)
----------------------
+2.0 (January 2027)
+------------------
 
-- Bumped ``skycalc_cli`` to 1.5, which no longer imports the deprecated ``pkg_resources``; removes the setuptools warning on every ``drp`` call and the ``ModuleNotFoundError`` with setuptools>=81 (#257)
-- Replaced lvmdrp's own ``pkg_resources.parse_version`` with ``packaging.version.parse``
-- Optimal extraction is about 5x faster with identical results: ``FiberProfileCache`` now reads the two cumulative sums each pixel needs directly from the profile cache, instead of copying every oversampled row of the selected profiles for each column, which took about 80% of the extraction time (about 40% of a science reduction, and most of the arc and twilight extraction in the calibration sequence)
-- Cosmic-ray rejection (``Image.reject_cosmics``) is 10-20% faster with identical results: the Laplacian of the input image, which does not change between iterations, is computed once instead of in each of the 5 iterations
-- Stray-light subtraction is about 2.5x faster with identical results: its QA figure (``fit_straylight``), which took about 80% of the time, now draws about 400 rows and columns of the smooth model instead of all of them, and the per-pixel error bars of the fitted strips as one band per column
-- LSF matching of the twilight and dome flats (``match_resolution``) is about 20x faster with identical results: ``convolution_matrix`` builds the sparse convolution matrix with array operations instead of a Python loop over every matrix entry, and ``flatten_lsf`` builds its Gaussian kernels in one array operation; this step took about 6 minutes of each twilight exposure in the calibration sequence
+**Sky subtraction**
 
+- New default method ``skyml-block``, with the code of lvmskyml and a trained model that is a calibration file; ``farlines_nearcont`` is the fallback (#312, #339)
+- Gaia stars in the fibers obtained from several services (#339)
+
+**Flat field and calibrations**
+
+- Each exposure corrected for the tilt and the spectrograph steps from its own sky lines, before the flux calibration (#294, #335); the gradient that 1.3.2 left out is applied (#269)
+- Twilight flats: the standard-star fibers are measured, and the gradient is taken out of the science fibers only (#334)
+- Wavelength and LSF masters: more arc lines in b, protection against bad arcs and lines, first epoch (60177) corrected (#264, #267, #304, #305, #324, #333)
+- Pixel flats module (#262)
+- Fiber blocks extracted at their own position (#336)
+- Quality tables, checks and a list of problems for each calibration epoch; QA reports of the flats (#263, #296, #336)
+- Calibration builds in less memory, and many epochs as one batch (#295, #297, #318)
+- Each version has its own calibration set, chosen with ``--calib-dir`` or ``lvmdrp.yaml`` (#288, #307, #328)
+
+**Flux calibration**
+
+- Sky for the calibration stars from the median of the science fibers (#260)
+- SCI: better measured stars, a reference curve for each night, a quality flag, and its level matched to MOD (#323, #338, #345)
+- The curve applied is always the one named by ``FLUXCAL``; the method of each channel is recorded (#329)
+- MOD: expected error and quality of the fits in the headers (#341)
+- Extinction and telluric correction at the airmass of the telescope of each fiber (#319)
+- Exposures that lost light before they ended are found, and calibrated with SCI (#343)
+- Gaia data: one cache, several services, limits on waiting, ``drp gaia-cache`` to fetch in advance (#255, #265, #322, #330, #340)
+
+**Quality and information in the products**
+
+- Quality flags (``DRPQUAL`` and others) and an overall quality (``DRPGRADE``) for every exposure and channel (#348)
+- ``drp qa-science``: a web page that shows the reduction of an exposure step by step
+- Geocoronal Hα estimates (#326), bench temperatures (#344), corrected names of the sky fields (#325)
+- Every product records the code, the command and the calibrations it was made with; ``drp provenance`` lists them (#288, #346)
+- The extensions ``SKY_EAST`` and ``SKY_WEST`` and their errors removed from the lvmCFrame (#306)
+
+**Running the DRP**
+
+- Python 3.12 and NumPy 2 required (#299)
+- Extraction, cosmic-ray rejection, stray-light QA and LSF matching faster, with identical results (#279); metadata of a night in seconds (#293)
+- ``drp``, ``pix2wave`` and ``envcheck`` installed as commands (#277)
+- Batch runs on one computer or through Slurm, exit codes that say whether a run worked, more checks in ``envcheck`` (#286)
+- Exposures to leave out are listed in lvmcore (#266); ``drp summary --output-dir`` (#259)
+- ``skycalc_cli`` 1.5, ``pkg_resources`` no longer used (#257, #261)
+- Code that nothing used, and old notebooks, removed (#320, #321, #331, #337)
+- Documentation revised, and prepared for Read the Docs (#284, #349)
 
 1.3.2 (02-09-2026)
 ------------------
@@ -23,16 +60,16 @@ This document records the main changes to the drp code.
 - Fixed ancillary cleanup so QA output paths are skipped during reduction housekeeping
 - Corrected Ruff/CI configuration and lint-related defaults to match project expectations
 
-1.3.1 (25-08-2026) [YANKED]
----------------------------
+1.3.1 (25-08-2026) [Not used]
+-----------------------------
 
 Superseded by 1.3.2. Ancillary products would leave a large footprint on disk per catchup run.
 Do not use this version.
 
 - Fixed Gaia XP cache directory during flux calibration
 
-1.3.0 (24-08-2026) [YANKED]
----------------------------
+1.3.0 (24-08-2026) [Not used]
+-----------------------------
 
 Superseded by 1.3.1. Broken Gaia caching prevented any reduction from running.
 Do not use this version.

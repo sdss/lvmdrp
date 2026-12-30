@@ -155,3 +155,14 @@ def test_geocoronal_columns():
     assert len(cols) == 14
     assert cols['skye_geo_best'] == ('SKY SKYE_GEO_BEST', 'float64')
     assert cols['geo_table'] == ('SKY GEO_TABLE', 'str')
+
+
+def test_select_exposures_unknown_position():
+    """ an exposure that stopped has a row in the drpall, but no positions """
+    from astropy.table import Table
+    from lvmdrp.core import geocoronal_build as gb
+    drpall = Table({'expnum': [1, 2], 'mjd': [60300, 60300], 'tileid': [11111, 11111], 'exptime': [gb.EXPTIME] * 2,
+                    'obstime': ['2023-12-22T03:00:00.000', '-999'], 'sci_amass': [1.1, -999.], 'moon_alt': [-20., -999.],
+                    **{f'{t}_{k}': [v, -999.] for t in gb.SKY_TELESCOPES for k, v in (('ra', 30.), ('dec', -20.), ('amass', 1.2))}})
+    fields = Table({'name': ['A'], 'ra[deg]': [30.], 'dec[deg]': [-20.]})
+    assert {j['EXPNUM'] for j in gb.select_exposures(drpall, fields, 60000, 61000)} == {1}

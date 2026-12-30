@@ -1,0 +1,17 @@
+# Read the Docs configuration file
+# See https://docs.readthedocs.io/en/stable/config-file/v2.html for details
+
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.12"
+
+sphinx:
+  configuration: docs/sphinx/source/conf.py
+
+# only what the pages need: the DRP itself is not installed (see conf.py)
+python:
+  install:
+    - requirements: docs/sphinx/requirements.txt

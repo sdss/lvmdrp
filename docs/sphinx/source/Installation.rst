@@ -3,8 +3,6 @@ Installation
 
 This guide describes how to install and configure the LVM Data Reduction Pipeline (DRP).
 
-The LVM DRP is based on a collection of routines from `Py3D <https://github.com/brandherd/Py3D>`_.
-
 Prerequisites
 -------------
 
@@ -19,8 +17,20 @@ The DRP is developed and tested on Ubuntu-based systems using **Python 3.12**. W
 using a Python environment manager such as Anaconda to maintain a consistent Python version
 and avoid conflicts with the system Python installation.
 
-The installation compiles a small C++ extension (``fast_median``), so a C/C++ compiler is needed:
-the Xcode Command Line Tools on macOS, ``gcc`` (for example from ``build-essential``) on Linux.
+Before you begin, the computer needs:
+
+- **A C/C++ compiler**, for a small extension (``fast_median``) that is compiled during the installation: the Xcode
+  Command Line Tools on macOS, ``gcc`` (for example from ``build-essential``) on Linux.
+- **A Fortran compiler**, ``gfortran``, for the atmospheric winds model of the sky subtraction, which is compiled
+  after the installation (:ref:`install-wind-model`): ``brew install gcc`` on macOS, ``apt install gfortran`` on Ubuntu;
+  on a cluster it is usually a module.
+- **About 7 GB of disk space** for the Python environment, most of it for PyTorch, which the sky subtraction uses. A graphics
+  card is not needed.
+- **About 6 GB of free memory** for each exposure that is reduced at the same time.
+- **A network connection**, also while reducing: the sky subtraction downloads data on the state of the upper atmosphere
+  and on the stars in the field, unless they are there already (see :doc:`SkyMethods`).
+
+The Python packages, those of the sky subtraction included, are installed with the DRP.
 
 We assume you are a member of the `Github SDSS organization <https://github.com/sdss>`_ and
 have an SSH key configured for your Github account. If not, please follow
@@ -53,18 +63,7 @@ point to your local mirror of the SAS:
 
     export SAS_BASE_DIR="path/to/sas-root-directory"
 
-You can download a target MJD from the SAS while preserving the directory structure:
-
-.. code-block:: bash
-
-    wget -X css --reject html -nH -nc -t0 -r --level=2 -E --ignore-length -x -k -p -erobots=off -np -N \
-        https://data.sdss5.org/sas/sdsswork/data/lvm/lco/<mjd>/ \
-        --user <user> --password <password>
-
-.. note::
-
-    We strongly recommend using the `sdss_access <https://github.com/sdss/sdss_access>`_
-    product instead of wget for downloading data.
+The raw data, the calibrations and the products all go below this directory, in the same places as at Utah.
 
 3. Create Python Environment
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -83,9 +82,6 @@ Activate the environment:
 
 Installing the DRP
 ------------------
-
-If you are installing on a system other than Ubuntu (e.g., macOS), please read the
-:ref:`troubleshooting` section before proceeding.
 
 1. Clone the repository:
 
@@ -106,6 +102,31 @@ If you are installing on a system other than Ubuntu (e.g., macOS), please read t
        pip install .
 
    For development installation, see the :ref:`contributing` section below.
+
+.. _compile-documentation:
+
+Compiling the Documentation
+---------------------------
+
+These pages are in the repository, in ``docs/sphinx/source``. To read them as web pages on your own
+computer, compile them in the environment in which the DRP is installed. This needs Sphinx and its
+"Read the Docs" theme. They are listed in ``setup.cfg``, but only for the documentation (``docs``) and
+for developers (``dev``), so ``pip install .`` leaves them out. With a developer installation
+(see :ref:`contributing`) you have them already; otherwise add them, in the ``lvmdrp`` directory:
+
+.. code-block:: bash
+
+    pip install '.[docs]'
+
+Then compile the pages:
+
+.. code-block:: bash
+
+    cd docs/sphinx
+    make html
+
+and open ``docs/sphinx/html/index.html`` in a browser. After a change to the pages, run
+``make html`` again.
 
 Testing the Installation
 ------------------------
@@ -129,9 +150,8 @@ It reports:
   ``drpver`` in ``lvmdrp.yaml``, else the package version) and the directory
   ``redux/<label>``, and whether it can be written;
 - where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations, the Gaia cache, the
-  cache of the sky subtraction and whether its wind model is compiled (see
-  :ref:`install-wind-model`), the exclude list in ``$LVMCORE_DIR`` and the optional
-  ``$LVM_ESOSKY_DIR``;
+  cache of the sky subtraction and whether its atmospheric winds model is compiled (see
+  :ref:`install-wind-model`) and the exclude list in ``$LVMCORE_DIR``;
 - whether Slurm is available for batch runs.
 
 *Are the calibration files there?* It lists:
@@ -149,16 +169,34 @@ flux-calibration reference is missing, ``drp run`` would stop at the start, and 
 exits with 1; it says what the other missing files would change.
 
 Anything that looks wrong is marked with ``<--`` and counted at the end. ``envcheck --batch``
-and ``envcheck --slurm`` also check batch runs with three dummy jobs (see Batch Runs in
-:doc:`Overview` and :doc:`RunningAtUtah`).
+and ``envcheck --slurm`` also check batch runs with three dummy jobs (see
+:doc:`RunningThePipeline` and :doc:`RunningAtUtah`).
+
+.. _sdss-login:
+
+Access to the SDSS Data
+-----------------------
+
+The raw data and the calibrations are downloaded from Utah with
+`sdss_access <https://github.com/sdss/sdss_access>`_, which is installed with the DRP. It needs the user name and password
+of the collaboration, in the file ``~/.netrc``::
+
+    machine data.sdss5.org
+       login <user>
+       password <password>
+
+Only you may be able to read the file:
+
+.. code-block:: bash
+
+    chmod 600 ~/.netrc
 
 Setting Up Calibration Files
 ----------------------------
 
-Download the current set of calibrations from the
-`SAS sandbox <https://data.sdss5.org/sas/sdsswork/lvm/sandbox/calib/>`_.
-
-After installation, you can use the ``drp get-calibs`` command. For usage information:
+Version 2.0 uses its own set of calibrations, ``sandbox/calib_2.0``, named by ``calib_dir`` in
+``lvmdrp.yaml``. The older ``sandbox/calib`` is for version 1.3.2 and earlier. Download the set with the
+``drp get-calibs`` command. For usage information:
 
 .. code-block:: bash
 
@@ -205,15 +243,61 @@ combined with ``-k``, ``-m`` or ``-c``.
     When choosing which calibration epoch to use for a specific exposure, always select
     the epoch that is closest to and earlier than your exposure's MJD.
 
+.. _raw-data:
+
+Downloading Raw Data
+--------------------
+
+To reduce an exposure the DRP needs the 9 frames of the spectrographs, one for each camera, and the images of the guide
+cameras of the science and the two sky telescopes, which give the positions of the fibers on the sky. If a
+guide-camera image is missing, the DRP says so and uses the position in the header of the frames, which is less
+accurate.
+
+This Python script downloads them for one exposure, about 125 MB. The MJD and the exposure number are in the
+:doc:`drpall file <SummaryFile>`:
+
+.. code-block:: python
+
+    from sdss_access import Access
+
+    mjd, expnum = 60521, 22494
+
+    access = Access(release='sdsswork')
+    access.remote()
+    access.add('lvm_raw', hemi='s', camspec='*', mjd=mjd, expnum=expnum)
+    for telescope in ('sci', 'skye', 'skyw'):
+        access.add('lvm_agcam_coadd', mjd=mjd, specframe=expnum, tel=telescope)
+    access.set_stream()
+    access.commit()
+
+The files go where the DRP looks for them, below ``$SAS_BASE_DIR``: the frames in ``sdsswork/data/lvm/lco/<mjd>/``, the
+images of the guide cameras in ``sdsswork/data/agcam/lco/<mjd>/coadds/``. There should be 12 files.
+
+A whole night is several GB (8.8 GB for this one). ``rsync`` downloads it, and asks for the password:
+
+.. code-block:: bash
+
+    rsync -avR rsync://<user>@dtn.sdss.org/sdsswork/./data/lvm/lco/<mjd>/ $SAS_BASE_DIR/sdsswork/
+    rsync -avR rsync://<user>@dtn.sdss.org/sdsswork/./data/agcam/lco/<mjd>/coadds/ $SAS_BASE_DIR/sdsswork/
+
+With ``-n`` added, ``rsync`` only lists what it would download.
+
+The calibrations of the exposure are needed too (above). Then see :ref:`running-the-pipeline`.
+
 .. _install-wind-model:
 
-Compiling the Wind Model for the Sky Subtraction
-------------------------------------------------
+Compiling the Atmospheric Winds Model for the Sky Subtraction
+-------------------------------------------------------------
 
-The default sky subtraction uses a model of the winds in the upper atmosphere (HWM14), which
-has to be compiled once on each computer, and again after a change of Python version. It needs
-a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
-``apt install gfortran``, on a cluster usually a module), and the network, for its source code:
+The sky subtraction takes into account the winds about 300 km up in the Earth's atmosphere, which
+affect the airglow line [O I] 6300. They are not measured for each exposure, but predicted from the
+date, time, place and geomagnetic activity by a standard model, HWM14. It is a small Fortran program
+that has to be compiled once on each computer, and again after a change of Python version;
+``drp get-calibs`` does not bring it. At Utah this has been done.
+
+It needs the Fortran compiler (see `Prerequisites`_) and the network, as the source code is
+downloaded from GitHub. The other tools it uses, ``meson`` and ``ninja``, are installed with
+lvmdrp:
 
 .. code-block:: bash
 
@@ -221,9 +305,9 @@ a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
     LVMSKY_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_skyml_cache_dir; print(get_skyml_cache_dir())") \
     python -m lvmskyml.context.thermosphere build-hwm
 
-It takes a few seconds. ``envcheck`` then says ``sky wind model  compiled``. Without it the
-reductions run, with a typical wind instead, and the header card ``CTXSUBS`` of the SFrame says
-so. See :doc:`SkyMethods` for the method and the other data it needs.
+It takes a few seconds. ``envcheck`` then says ``atmospheric winds  compiled``. Without it the
+reductions run, with the same typical winds for every exposure, and the header card ``CTXSUBS`` of
+the SFrame says so. See :doc:`SkyMethods` for the method and the other data it needs.
 
 Required Environment Variables
 ------------------------------
@@ -241,7 +325,7 @@ The following environment variables must be set:
    * - ``SAS_BASE_DIR``
      - Path to the SAS root directory
 
-The following variables are set automatically by the pipeline:
+The following variable is set automatically by the pipeline, but not used for the calibrations of version 2.0:
 
 .. list-table::
    :header-rows: 1
@@ -250,7 +334,9 @@ The following variables are set automatically by the pipeline:
    * - Variable
      - Description
    * - ``LVM_MASTER_DIR``
-     - Auto-set to ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``
+     - ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``, the calibrations of earlier versions. The ``drp``
+       commands replace it by the directory named by ``calib_dir`` in ``lvmdrp.yaml``,
+       ``sandbox/calib_2.0``; see :ref:`calib-dir`
 
 Optional environment variables:
 
@@ -263,32 +349,6 @@ Optional environment variables:
    * - ``LVMDRP_VERSION``
      - DRP version string for output directory naming (useful for testing); see
        :ref:`calib-dir`
-   * - ``LVM_ESOSKY_DIR``
-     - Path to ESO sky routines (only needed for sky module)
-
-ESO Sky Routines (Optional)
----------------------------
-
-.. note::
-
-    You do not need to install the ESO sky routines to run standard science reductions.
-
-If you plan to use the sky module, you will need to install the ESO routines first.
-To install `skycorr <https://www.eso.org/sci/software/pipelines/skytools/skycorr>`_ and
-the `ESO Sky Model <https://www.eso.org/sci/software/pipelines/skytools/skymodel>`_,
-follow the instructions at:
-
-- https://wiki.sdss.org/display/LVM/ESO+skycorr
-- https://wiki.sdss.org/display/LVM/ESO+Sky+Model
-
-After installation, set the following environment variable in your ``.bashrc``:
-
-.. code-block:: bash
-
-    export LVM_ESOSKY_DIR="path/to/eso-routines"
-
-where ``eso-routines`` is a directory containing the root directories of both the
-*skycorr* and the *ESO sky model* installations.
 
 .. _contributing:
 
@@ -330,6 +390,9 @@ For those contributing code, follow these steps:
        git add <changed_files>
        git commit -m "commit message"
 
+   If you have made several unrelated changes, such as a bug fix and a new option, commit each
+   of them separately. They are then easier to review, and one can be undone without the other.
+
 5. Push your updates to the remote branch:
 
    .. code-block:: bash
@@ -353,61 +416,3 @@ For those contributing code, follow these steps:
    .. code-block:: bash
 
        $SAS_BASE_DIR/sdsswork/lvm/spectro/redux/my_tests/<tilegrp>/<tileid>/<mjd>/
-
-.. tip::
-
-    Use an *atomic* commit approach where each commit has a single purpose. Avoid pushing
-    lots of unrelated changes in one commit.
-
-.. _troubleshooting:
-
-Troubleshooting
----------------
-
-macOS users may need to perform extra steps before the standard installation.
-
-Issue importing CSafeLoader
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Some Mac users encounter this error when importing from PyYAML (~6.0):
-
-.. code-block:: text
-
-    AttributeError: module 'yaml' has no attribute 'CSafeLoader'
-
-PyYAML is installed as a dependency of PyTables. The problem can be solved by either:
-
-- Installing PyTables from conda directly (instead of pip)
-- Installing PyTables from their `master branch <https://github.com/PyTables/PyTables>`_
-
-macOS Monterey (v12.6.2)
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-Run this extra step before the DRP installation:
-
-.. code-block:: bash
-
-    sudo port install py38-healpy
-
-See the `healpy documentation <https://healpy.readthedocs.io/en/latest/install.html#compilation-issues-with-mac-os>`_
-for more information on this issue.
-
-macOS Mojave (v10.14.6)
-^^^^^^^^^^^^^^^^^^^^^^^
-
-The installation of ``scipy`` (a core DRP dependency) requires OpenBLAS for compilation.
-On older macOS versions:
-
-1. Install OpenBLAS:
-
-   .. code-block:: bash
-
-       brew install openblas
-
-2. Set ``$PKG_CONFIG_PATH`` to point to your OpenBLAS installation:
-
-   .. code-block:: bash
-
-       export PKG_CONFIG_PATH="/usr/local/opt/openblas/lib/pkgconfig"
-
-After these steps, proceed with the standard DRP installation.

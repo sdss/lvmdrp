@@ -25,7 +25,9 @@ These are set automatically based on the SDSS tree configuration.
    * - ``LVM_SPECTRO_REDUX``
      - Reduction output directory: ``$SAS_BASE_DIR/sdsswork/lvm/spectro/redux``
    * - ``LVM_MASTER_DIR``
-     - Master calibrations: ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib``
+     - Master calibrations: for version 2.0 ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_2.0``, the
+       directory named by ``calib_dir`` in ``lvmdrp.yaml``, which the ``drp`` commands use in place of the
+       value of this variable (see :ref:`calib-dir`)
    * - ``LVM_SANDBOX``
      - Sandbox directory: ``$SAS_BASE_DIR/sdsswork/lvm/sandbox``
    * - ``LVM_GAIA_CACHE_DIR``
@@ -33,7 +35,7 @@ These are set automatically based on the SDSS tree configuration.
        ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache`` (see :ref:`gaia-data`)
    * - ``LVMSKY_CACHE_DIR``
      - (Optional) Cache of the ``skyml-block`` sky subtraction (ionosphere maps, GNSS data,
-       solar activity, wind model); default ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``
+       solar activity, atmospheric winds model); default ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``
        (see :ref:`its outside data <sky-outside-data>`)
 
 Input Data Structure
@@ -69,29 +71,32 @@ Raw frame naming convention:
 Master Calibrations
 ^^^^^^^^^^^^^^^^^^^
 
-Long-term master calibration files are stored in the sandbox, organized by
-calibration epoch (MJD):
+The master calibrations are in the calibration directory (``sandbox/calib_2.0`` for version 2.0),
+organized by calibration epoch (MJD). ``drp get-calibs`` downloads them:
 
 .. code-block:: text
 
-    $LVM_MASTER_DIR/
+    $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_2.0/
     ├── <mjd>/                          # Calibration epoch
     │   ├── lvm-mbias-b1.fits           # Master bias
-    │   ├── lvm-mbias-b2.fits
-    │   ├── ...
     │   ├── lvm-mcentroids-b1.fits      # Fiber trace centroids
     │   ├── lvm-msigmas-b1.fits         # Fiber trace widths
     │   ├── lvm-mmodel-b1.fits          # Fiber PSF model
     │   ├── lvm-mwave-b1.fits           # Wavelength solution
     │   ├── lvm-mlsf-b1.fits            # Line spread function
-    │   ├── lvm-mfiberflat_twilight-b.fits  # Twilight fiberflat (per channel)
-    │   └── ...
-    ├── pixelmasks/                     # Pixel masks (version-independent)
-    │   ├── lvm-mpixmask-b1.fits
+    │   ├── ...                         # The same for the other cameras
+    │   └── lvm-mfiberflat_twilight-b.fits  # Twilight fiberflat (per channel)
+    ├── pixelmasks/                     # Used for all epochs
+    │   ├── lvm-mpixmask-b1.fits        # Pixel mask
     │   ├── lvm-mpixflat-b1.fits        # Pixel flat
     │   └── ...
-    ├── gaia_cache/                     # Gaia cache (default location; used with any calibration directory)
-    └── stellar_models/                 # Stellar atmosphere templates
+    ├── stellar_models/                 # Stellar atmosphere templates
+    ├── fluxcal/                        # Reference for the flux calibration
+    ├── geocoronal/                     # Table for the estimate of the geocoronal Hα
+    ├── sky_models/<version>/           # Sky model of lvmskyml
+    ├── gaia_cache                      # Link to the Gaia cache, sandbox/calib/gaia_cache, which all versions share
+    ├── MANIFEST.csv                    # List of the files in the set
+    └── README.txt                      # How the set was made
 
 Calibration file naming convention:
 
@@ -106,11 +111,16 @@ The lvmcore repository contains essential configuration files:
 .. code-block:: text
 
     $LVMCORE_DIR/
+    ├── calibrations/                   # Calibration epochs, and the exposures each one is made from
     ├── etc/
     │   ├── exclude-exposures.yaml      # Exposures (MJD/tile/expnum) to skip during reduction
-    │   ├── pixel_shifts.parquet        # Pixel shift corrections
+    │   ├── lco_extinction.txt          # Atmospheric extinction
+    │   ├── sky_fields.txt              # Names and positions of the sky fields
     │   └── ...
-    └── pixelshifts/                    # Validated electronic pixel shifts
+    ├── hdrfix/                         # Corrections to the headers of raw frames
+    ├── metrology/                      # Fiber map; gain and linearity of the detectors
+    ├── sensitivity/                    # Mean sensitivity curves
+    └── temperatures/                   # Temperatures of the optical bench
 
 Output Data Structure
 ---------------------
@@ -124,18 +134,18 @@ Overview
 .. code-block:: text
 
     $LVM_SPECTRO_REDUX/
-    └── <drpver>/                       # DRP version (e.g., "1.0.0" or "my_tests")
-        ├── lvm-config-<drpver>.yaml    # DRP configuration snapshot
-        ├── master_metadata.hdf5        # Master calibration metadata cache
+    └── <drpver>/                       # Version label (e.g., "2.0" or "my_tests")
         ├── drpall-<drpver>.h5          # Summary file (HDF5)
         ├── drpall-<drpver>.fits        # Summary file (FITS)
         └── <tilegrp>/                  # Tile group (e.g., "0011XX")
             └── <tileid>/               # Tile ID (e.g., "11111")
-                ├── pixelmasks/         # Version-specific pixel masks (optional)
+                ├── logs/               # Files that mark a reduction as started or done
                 └── <mjd>/              # MJD of observation
-                    ├── raw_metadata.hdf5
+                    ├── raw_metadata.hdf5 # Metadata of the raw frames of the night
                     ├── lvm-drp-<tileid>-<mjd>.log
+                    ├── lvm-drp-<tileid>-<mjd>.json # The same log, for programs
                     ├── ancillary/      # Intermediate products
+                    ├── qa/             # Plots of the main steps
                     ├── lvmFrame-*.fits # Extracted frames
                     ├── lvmFFrame-*.fits # Flux-calibrated frames
                     ├── lvmCFrame-*.fits # Channel-combined frames
@@ -169,8 +179,8 @@ Intermediate reduction products are stored in the ``ancillary/`` subdirectory:
     ├── lvm-wobject-<channel>-<expnum>.fits   # Wavelength calibrated
     ├── lvm-sobject-<channel>-<expnum>.fits   # Sky interpolated
     ├── lvm-hobject-<channel>-<expnum>.fits   # Wavelength resampled
-    ├── lvm-wsky_e-<channel>-<expnum>.fits    # East sky telescope
-    ├── lvm-wsky_w-<channel>-<expnum>.fits    # West sky telescope
+    ├── lvm-skytable-brz-<expnum>.fits        # Mean spectra used for the sky, joined over the channels
+    ├── lvmSFrame-skyml-block-<expnum>.fits   # lvmskyml's own product (see SkyMethods)
     └── qa/                                    # Quality assurance plots
 
 Ancillary file prefix codes:
@@ -230,7 +240,7 @@ Guide camera coadds are stored separately and used for astrometry:
 
 .. code-block:: text
 
-    $SAS_BASE_DIR/sdsswork/data/lvm/lco/<mjd>/coadds/
+    $SAS_BASE_DIR/sdsswork/data/agcam/lco/<mjd>/coadds/
     ├── lvm.sci.coadd_s<expnum>.fits    # Science telescope
     ├── lvm.skye.coadd_s<expnum>.fits   # Sky-East telescope
     └── lvm.skyw.coadd_s<expnum>.fits   # Sky-West telescope
@@ -282,37 +292,42 @@ is defined in the lvmcore repository.
 Example Directory Layout
 ------------------------
 
-A complete example for MJD 60255, tile 11111, DRP version 1.0.0:
+An example for exposure 22494 (MJD 60521, tile 1029729), reduced with version 2.0. Its calibration
+epoch is 60511, the last one before it:
 
 .. code-block:: text
 
     $SAS_BASE_DIR/
     └── sdsswork/
-        ├── data/lvm/lco/
-        │   └── 60255/
-        │       ├── sdR-s-b1-00060255.fits.gz
-        │       ├── sdR-s-r1-00060255.fits.gz
+        ├── data/
+        │   ├── lvm/lco/60521/              # Raw frames
+        │   │   ├── sdR-s-b1-00022494.fits.gz
+        │   │   ├── sdR-s-r1-00022494.fits.gz
+        │   │   └── ...
+        │   └── agcam/lco/60521/coadds/     # Images of the guide cameras
+        │       ├── lvm.sci.coadd_s00022494.fits
         │       └── ...
         └── lvm/
             ├── sandbox/
-            │   └── calib/
-            │       ├── 60200/              # Calibration epoch
-            │       │   ├── lvm-mbias-b1.fits
-            │       │   └── ...
-            │       └── pixelmasks/
-            │           └── lvm-mpixmask-b1.fits
+            │   ├── calib_2.0/
+            │   │   ├── 60511/              # Calibration epoch
+            │   │   │   ├── lvm-mbias-b1.fits
+            │   │   │   └── ...
+            │   │   └── pixelmasks/
+            │   │       └── lvm-mpixmask-b1.fits
+            │   └── calib/gaia_cache/       # Gaia cache of all versions
             └── spectro/
                 └── redux/
-                    └── 1.0.0/
-                        ├── drpall-1.0.0.fits
-                        └── 0011XX/
-                            └── 11111/
-                                └── 60255/
+                    └── 2.0/
+                        ├── drpall-2.0.fits
+                        └── 1029XX/
+                            └── 1029729/
+                                └── 60521/
                                     ├── raw_metadata.hdf5
                                     ├── ancillary/
-                                    │   ├── lvm-pobject-b1-00060255.fits
+                                    │   ├── lvm-pobject-b1-00022494.fits
                                     │   └── ...
-                                    ├── lvmFrame-b-00060255.fits
-                                    ├── lvmFFrame-b-00060255.fits
-                                    ├── lvmCFrame-00060255.fits
-                                    └── lvmSFrame-00060255.fits
+                                    ├── lvmFrame-b-00022494.fits
+                                    ├── lvmFFrame-b-00022494.fits
+                                    ├── lvmCFrame-00022494.fits
+                                    └── lvmSFrame-00022494.fits

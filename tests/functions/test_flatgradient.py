@@ -8,8 +8,11 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from lvmdrp.utils.stopped import ReductionStopped
+from lvmdrp.utils.bitmask import ChannelQuality
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import flatgradient as fg
+from lvmdrp.qa import quality
 
 # the plane and factors put into the synthetic frames
 GX, GY = 6.0, -3.0
@@ -139,6 +142,17 @@ def test_fit_plane_too_few_fibers():
     rng = np.random.default_rng(4)
     x, y = _positions(50, rng)
     assert fg.fit_plane(x, y, np.ones(50), np.ones(50, dtype=int)) is None
+
+
+def test_fit_plane_without_a_spectrograph():
+    """ a masked camera leaves its factor undetermined, so there is no result """
+    rng = np.random.default_rng(5)
+    x, y = _positions(1500, rng)
+    spec = rng.integers(1, 4, size=1500)
+    z = 50.0 * _throughput(x, y, spec) * (1 + 0.01 * rng.standard_normal(1500))
+    assert fg.fit_plane(x, y, z, spec) is not None
+    for lost in (1, 2, 3):
+        assert fg.fit_plane(x, y, np.where(spec == lost, np.nan, z), spec) is None
 
 
 def test_sky_fiber_factors():
@@ -405,6 +419,14 @@ def test_select_exposures():
     keep = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
     assert not keep[:6].any()
     assert keep[6:].mean() > 0.97
+    # flags of the flux calibration leave an exposure in; saturation, in any channel, does not
+    table['drpqual'] = 1
+    for ch in 'brz':
+        table[f'drpqual_{ch}'] = ChannelQuality.FLUXCALFALLBACK.value
+    table.loc[0, 'drpqual_r'] |= ChannelQuality.SATURATED.value
+    again = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
+    assert not again[0]
+    assert (again[1:] == keep[1:]).all()
 
 
 def test_fit_flat_model_too_few_exposures():
@@ -649,7 +671,8 @@ def from_cframe_run(tmp_path, monkeypatch):
 def test_science_reduction_from_cframe(from_cframe_run):
     main, calls, frames = from_cframe_run
     # no lvmCFrame yet: stops, nothing written
-    assert main.science_reduction(44604, from_cframe=True) is None
+    with pytest.raises(ReductionStopped, match='no lvmCFrame'):
+        main.science_reduction(44604, from_cframe=True)
     assert calls == []
     open(frames['CFrame'], 'w').close()
     # not corrected by default; written in place, then sky subtraction and drpall from it
@@ -700,7 +723,7 @@ def frames_run(from_cframe_run, monkeypatch):
     return main, calls, frames, result
 
 
-def test_science_reduction_corrects_in_one_run(frames_run):
+def test_science_reduction_corrects_in_one_run(frames_run, monkeypatch):
     main, calls, frames, result = frames_run
     end = [('write', frames['CFrame']), ('sky', frames['CFrame'], frames['SFrame']), ('drpall', frames['SFrame'])]
     start = dict(skip_2d=True, skip_1d=True, skip_wavecal=True)
@@ -711,7 +734,21 @@ def test_science_reduction_corrects_in_one_run(frames_run):
     calls.clear()
     assert main.science_reduction(44604, from_frame=True)
     assert calls == [('frames', 'file', True), ('steps',)] + end
-    # left out
+    # not corrected: the flag is set after the channels are joined, and counts in the grade of the lvmCFrame
+    calls.clear()
+    result['corrected'] = None
+    monkeypatch.setattr(main, 'record_no_correction',
+                        lambda rss, **kw: quality.record(rss._header, 'FLATNONE', True, 'r'))
+    written = []
+    monkeypatch.setattr(main.lvmCFrame, 'writeFitsData', lambda self, path: written.append(self._header.copy()))
+    assert main.science_reduction(44604, **start)
+    assert [written[0][k] for k in ('DRPGRADE', 'DRPGRDR', 'DRPGRWHY')] == ['PROBLEMATIC', 'PROBLEMATIC', 'FLATNONE']
+
+
+def test_science_reduction_without_correction_steps(frames_run):
+    main, calls, frames, result = frames_run
+    end = [('write', frames['CFrame']), ('sky', frames['CFrame'], frames['SFrame']), ('drpall', frames['SFrame'])]
+    start = dict(skip_2d=True, skip_1d=True, skip_wavecal=True)
     for option in ('skip_flatgrad', 'skip_waveres'):
         calls.clear()
         assert main.science_reduction(44604, **start, **{option: True})

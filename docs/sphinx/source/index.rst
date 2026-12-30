@@ -9,35 +9,53 @@
 
 The LVM Data Reduction Pipeline (``lvmdrp``) reduces the raw data of the SDSS-V
 Local Volume Mapper into calibrated, sky-subtracted spectra, and makes the master
-calibrations it needs. It is based on routines from
-`Py3D <https://github.com/brandherd/Py3D>`_.
+calibrations it needs.
 
-The `README <https://github.com/sdss/lvmdrp/blob/dev/README.md>`_ on GitHub is the
-guide to installing and running the DRP. The pages below describe it in more depth.
+To use the spectra, see :doc:`UsingTheData`. To run the pipeline, see :doc:`Installation`, and
+:ref:`running-the-pipeline` for reducing the first exposure.
+The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
 
 .. toctree::
    :maxdepth: 1
-   :caption: Contents
+   :caption: Using the Data
 
    intro
-   Installation
-   DirectoryStructure
+   UsingTheData
+   DataQuality
    FrameContents
-   Overview
-   SkyMethods
-   GaiaData
    SummaryFile
-   Calibration
-   FlatFieldCorrection
+   CHANGELOG
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Running the DRP
+
+   Installation
+   RunningThePipeline
+   DirectoryStructure
    RunningAtUtah
    ReleaseRun
-   CHANGELOG
+
+.. toctree::
+   :maxdepth: 1
+   :caption: How the DRP Works
+
+   Overview
+   Calibration
+   FlatFieldCorrection
+   SkyMethods
+   GaiaData
+
+.. toctree::
+   :maxdepth: 1
+   :caption: For Developers
+
    Developers
    api
 
+.. only:: with_api
 
-Indices and tables
-==================
+   .. rubric:: Indices and tables
 
-* :ref:`genindex`
-* :ref:`modindex`
+   * :ref:`genindex`
+   * :ref:`modindex`

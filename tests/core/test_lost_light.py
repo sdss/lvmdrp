@@ -9,6 +9,8 @@ from astropy.time import Time, TimeDelta
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions.fluxCalMethod import apply_fluxcal, light_from_standards, lost_light
 from lvmdrp.main import read_fibermap
+from lvmdrp.qa import quality
+from lvmdrp.utils.bitmask import ExposureQuality
 
 MOD, EXPTIME = 3e-14, 900.0
 TIMES = {slot: (75.0 * (slot - 1), 75.0 * (slot - 1) + 46) for slot in range(1, 13)}
@@ -79,6 +81,23 @@ def test_lost_light(tmp_path, nlit, sci, sciflag, clock, flag, light):
         header = fits.getheader(path)
         assert header['LITFLAG'] == flag
         assert header['LITTIME'] == pytest.approx(light, abs=0.1)
+        both = ExposureQuality.LIGHTLOST | ExposureQuality.LIGHTSUSPECT
+        expected = {'lost': ExposureQuality.LIGHTLOST, 'suspected': ExposureQuality.LIGHTSUSPECT}
+        flags, checks = quality.read(header)
+        assert flags & both == expected.get(flag, ExposureQuality(0))
+        assert checks & both == (ExposureQuality(0) if flag == 'unknown' else both)
+
+
+def test_lost_light_with_a_masked_camera(tmp_path):
+    """ its standards are seen in the other channels, and SCI and MOD in these """
+    paths = _files(tmp_path, 8, 1.5)
+    with fits.open(paths[0], mode='update') as hdul:
+        hdul[0].data[:] = np.nan
+        for name in ('FLUXCAL_MOD', 'FLUXCAL_SCI'):
+            for column in hdul[name].columns.names:
+                hdul[name].data[column][:] = np.nan
+    assert lost_light(paths) == 'lost'
+    assert fits.getheader(paths[0])['LITSCI'] == pytest.approx(1.5, rel=1e-3)
 
 
 @pytest.mark.parametrize('method', ['MOD', 'STD'])

@@ -49,7 +49,7 @@ from PIL import Image as PILImage
 from scipy.stats import binned_statistic
 
 from lvmdrp import log, path, __version__ as drpver
-from lvmdrp.core import fluxcal
+from lvmdrp.core import extinction, fluxcal
 from lvmdrp.core.constants import (CAMERAS, LVM_BLOCKSIZE, LVM_REFERENCE_COLUMN, REF_SKYLINES, get_gaia_cache_dir,
                                    SKYLINES_FIBERFLAT, CONTINUUM_FIBERFLAT, SPEC_CHANNELS)
 from lvmdrp.core.rss import RSS, lvmCFrame
@@ -586,6 +586,15 @@ def read_cframe(cframe_path, rows):
     return cframe, lsf
 
 
+def applied_method(header):
+    """The flux calibration method applied, or that of each channel ('b SCI, r MOD, z MOD') if they differ"""
+    if header.get("FLUXCAL") is None:
+        return None
+    methods = extinction.applied_methods(header)
+    names = list(dict.fromkeys(methods.values()))
+    return names[0] if len(names) == 1 else ", ".join(f"{channel} {name}" for channel, name in methods.items())
+
+
 def calibrate_with_methods(cframe, methods=None, lsf=None):
     """Spectra flux calibrated with each method, swapping the applied calibration (see :meth:`~lvmdrp.core.rss.RSS.swap_fluxcal`)
 
@@ -605,7 +614,7 @@ def calibrate_with_methods(cframe, methods=None, lsf=None):
         spectra calibrated with each method, and the reason each missing method could not be applied
     """
     methods = methods or FLUXCAL_METHODS
-    applied = cframe._header.get("FLUXCAL")
+    applied = applied_method(cframe._header)
     spectra, unavailable = {}, {}
     telluric_corrector = None
     for method in methods:
@@ -619,7 +628,8 @@ def calibrate_with_methods(cframe, methods=None, lsf=None):
         if applied is None:
             unavailable[method] = "the flux calibration method applied is not in the header"
             continue
-        if "MOD" in (method, applied) and telluric_corrector is None:
+        names = {method, *extinction.applied_methods(cframe._header).values()}
+        if telluric_corrector is None and any(extinction.without_atmosphere(name, cframe._header) for name in names):
             telluric_corrector = fluxcal.TelluricCalculator()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
@@ -1351,7 +1361,7 @@ def qa_science_exposure(expnum, cameras=CAMERAS, parts=QA_PARTS, sky_lines=None,
             if stars:
                 cframe, lsf = read_cframe(cframe_path, [star["row"] for star in stars])
                 wave = np.asarray(cframe._wave, dtype=float)
-                applied = cframe._header.get("FLUXCAL")
+                applied = applied_method(cframe._header)
                 spectra, unavailable = calibrate_with_methods(cframe, lsf=lsf)
                 for method, reason in unavailable.items():
                     log.warning(f"flux calibration method {method} not shown: {reason}")

@@ -233,7 +233,7 @@ The correction procedure is as follows:
 
 1. For each fiber individually, Gaussian profiles are fitted to one or more
    known sky emission lines (e.g., [O I] 5577 Å). The difference between each
-   fitted line centroid and its known vacuum wavelength gives a per-fiber,
+   fitted line centroid and its known wavelength in air gives a per-fiber,
    per-line offset in Angstroms. Fibers that are dead, belong to the Spec
    telescope, or have S/N < 10 around the sky lines are skipped.
 
@@ -261,7 +261,7 @@ of this documentation):
    :widths: 15 40 45
 
    * - Channel
-     - Wavelengths (Å, vacuum)
+     - Wavelengths (Å, air)
      - Notes
    * - b
      - 5577.35
@@ -608,7 +608,7 @@ would be copied. ``drp calibrations tag-pixelflats`` copies pixel flats into
 of the development set made with ``drp calibrations copy-calib-set`` (see :ref:`release-run`).
 
 Several epochs can be run as a batch, one job per epoch, through Slurm at Utah or on the
-current machine with ``--local`` (see :doc:`RunningAtUtah` and Batch Runs in :doc:`Overview`)::
+current machine with ``--local`` (see :doc:`RunningAtUtah` and :ref:`batch-runs`)::
 
     drp calibrations cluster --routine long-term --from-epochs -r <first>-<last>
     drp calibrations cluster --routine long-term --from-epochs -r <first>-<last> --local --np 4
@@ -667,7 +667,17 @@ levels:
 
 A calibration set holds only the masters, so with ``--calib-dir`` only these are checked; the notes
 of the build and its frame tables are read with ``-d``. The list reports problems, it does not stop
-a build or leave anything out. For values that differ from those of other frames or epochs, see
+a build or leave anything out.
+
+``create-tag`` and ``build-calib-set`` write the list of each epoch they copy masters of into the
+calibration set, beside the masters: ``<epoch>/lvm-mproblems-all.fits``. The reduction of a science
+exposure reads it, and sets the flag ``CALIBPROBLEM`` of the channels with an ``ERROR``; the header card
+``<channel> CALIB PROBLEM`` names the calibrations. A ``WARNING`` sets no flag. Without a list the check is
+not made. For a set made earlier, write the lists of all its epochs with::
+
+    drp calibrations qa-calib-problems --calib-dir <dir> --into-set
+
+For values that differ from those of other frames or epochs, see
 :ref:`calibration-quality`.
 
 .. _calibration-quality:
