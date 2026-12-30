@@ -1787,6 +1787,7 @@ def preproc_raw_frame(
                    nsaturated / proc_img._mask.size > quality.MAX_SATURATED_FRACTION, camera[0])
     quality.record(proc_img._header, "RAWBAD", proc_img._header.get("QAQUAL", "GOOD") != "GOOD")
     quality.record(proc_img._header, "HDRDEFAULT", header_default)
+    quality.record_exposure_time(proc_img._header)
     quality.record_missing_calibrations(proc_img._header, missing)
 
     # set drp tag version

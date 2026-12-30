@@ -46,7 +46,7 @@ from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_mas
 from lvmdrp.utils.excludes import load_excludes, remove_excluded_frames
 from lvmdrp.utils.convert import tileid_grp
 from lvmdrp.qa.calib_problems import PROBLEMS_LIST, channel_errors
-from lvmdrp.qa.quality import record_calibration_problems
+from lvmdrp.qa.quality import record_calibration_problems, record_grade
 from lvmdrp.utils.paths import get_master_mjd, mjd_from_expnum, get_calib_paths, group_calib_paths
 from lvmdrp.utils.timer import Timer
 
@@ -1723,6 +1723,8 @@ def science_reduction(expnum: int,
                 if cframe is None:
                     return
 
+        # again, after the flags of the flat-field correction
+        record_grade(cframe._header)
         log.info(f"writing output RSS to {os.path.basename(cframe_path)}")
         cframe.writeFitsData(cframe_path)
 
@@ -1742,6 +1744,8 @@ def science_reduction(expnum: int,
             if not skip_drpall:
                 log.info("writing new lvmCFrame and lvmSFrame files: the drpall summary file is not updated")
                 skip_drpall = True
+        # again, after the flags of the flat-field correction
+        record_grade(cframe._header)
         log.info(f"writing output RSS to {os.path.basename(cframe_path)}")
         cframe.writeFitsData(cframe_path)
 

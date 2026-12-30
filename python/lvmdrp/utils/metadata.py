@@ -1552,11 +1552,17 @@ def _geocoronal_columns() -> dict:
     return geocoronal_columns()
 
 
+# the overall quality of an exposure and of its channels, and the flags that decided it
+GRADE_COLUMNS = ('drpgrade', 'drpgrade_b', 'drpgrade_r', 'drpgrade_z', 'drpgrade_why')
+
+
 def _header_columns() -> dict:
     """ The drpall columns taken from the header of a frame: {column: keyword} """
     hdr_dict_mapping = {'drpver': 'DRPVER', 'drpqual': 'DRPQUAL', 'drpchk': 'DRPCHK',
                         'drpqual_b': 'DRPQUALB', 'drpqual_r': 'DRPQUALR', 'drpqual_z': 'DRPQUALZ',
                         'drpchk_b': 'DRPCHKB', 'drpchk_r': 'DRPCHKR', 'drpchk_z': 'DRPCHKZ',
+                        'drpgrade': 'DRPGRADE', 'drpgrade_b': 'DRPGRDB', 'drpgrade_r': 'DRPGRDR',
+                        'drpgrade_z': 'DRPGRDZ', 'drpgrade_why': 'DRPGRWHY',
                         'qaqual': 'QAQUAL', 'qaflag': 'QAFLAG', 'dpos': 'DPOS', 'object': 'OBJECT',
                         'obstime': 'OBSTIME',
                         # flux calibration parameters
@@ -1570,6 +1576,8 @@ def _header_columns() -> dict:
                         'fluxcal_b': 'FLUXCALB', 'fluxcal_r': 'FLUXCALR', 'fluxcal_z': 'FLUXCALZ',
                         # the b/r and r/z sensitivities applied, against the reference curves
                         'sens_br': 'SENSBR', 'sens_rz': 'SENSRZ',
+                        # times less light than normal
+                        'sens_fac_b': 'SENSFACB', 'sens_fac_r': 'SENSFACR', 'sens_fac_z': 'SENSFACZ',
                         # quality of the MOD flux calibration
                         'mod_nstar_b': 'MODNSTB', 'mod_nstar_r': 'MODNSTR', 'mod_nstar_z': 'MODNSTZ',
                         'mod_err_b': 'MODERRB', 'mod_err_r': 'MODERRR', 'mod_err_z': 'MODERRZ',
@@ -1776,6 +1784,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
             df[colname] = df[colname].fillna('None').astype(str)
     # sensitivities between channels: missing without reference curves
     dtypes.update({'sens_br': 'float64', 'sens_rz': 'float64'})
+    dtypes.update({f'sens_fac_{ch}': 'float64' for ch in 'brz'})
     # quality of the MOD and SCI flux calibration: missing in frames reduced before it was measured
     for channel in 'brz':
         dtypes.update({f'mod_nstar_{channel}': 'float64', f'mod_err_{channel}': 'float64'})
@@ -1803,6 +1812,9 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     # raw data quality: QAFLAG is a string of bits, with leading zeros
     df['qaqual'] = df['qaqual'].fillna('None').astype(str)
     df['qaflag'] = df['qaflag'].fillna('None').astype(str)
+    # overall quality: missing in frames reduced before it was recorded
+    for colname in GRADE_COLUMNS:
+        df[colname] = df[colname].fillna('None').astype(str)
     # replace NaN values by invalid value -999 (NaNs will be casted to strings)
     df.fillna(-999, inplace=True)
 
@@ -1821,6 +1833,8 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     min_itemsize['stopped'] = MAX_REASON
     min_itemsize.update({f'sci_flag_{channel}': 10 for channel in 'brz'})
     min_itemsize['light_flag'] = 10
+    min_itemsize.update({colname: 12 for colname in GRADE_COLUMNS})
+    min_itemsize['drpgrade_why'] = 120
 
     if stopped is not None:
         # nothing came from a header: keep the type that each column has for the other exposures

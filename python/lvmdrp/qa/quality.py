@@ -12,7 +12,13 @@ In the headers:
 - ``DRPCHK``, ``DRPCHKB``, ``DRPCHKR``, ``DRPCHKZ``: the same bits, set where the check was made. A
   flag that is not set says that there is no problem only if its check was made.
 
+- ``DRPGRADE``, ``DRPGRDB``, ``DRPGRDR``, ``DRPGRDZ``: the overall quality of the exposure and of each
+  channel, one of :data:`GRADES`; ``DRPGRWHY``: the flags that decided the grade of the exposure
+
 The column ``drpqual`` of the SLITMAP has the flags of each fiber.
+
+The grade follows from the flags alone (:data:`EXPOSURE_GRADES`, :data:`CHANNEL_GRADES`), so with other
+rules it can be made again from the flags in the drpall, without a new reduction.
 """
 
 import numpy as np
@@ -27,6 +33,31 @@ MAX_SATURATED_FRACTION = 0.01  # of the pixels of a camera
 MAX_SUBSTITUTED_BLOCKS = 3     # fiber blocks of a camera with a substitute shift
 MAX_SENSITIVITY_RATIO = 5.0    # of two channels, against the reference curves, 100 ln (about %)
 MIN_UNCERTAIN_MOD_ERROR = 3.0  # % expected error of MOD (MODERR) from which it counts as uncertain
+LOW_SENSITIVITY = 1.5          # times less light than normal: low
+POOR_SENSITIVITY = 3.0         # times less light than normal: too low for science
+HIGH_SENSITIVITY = 1.5         # times more light than normal: not possible
+
+# overall quality, from best to worst
+GRADES = ('GOOD', 'ACCEPTABLE', 'PROBLEMATIC', 'REJECT')
+# the grade each flag leads to; the worst one counts. Flags not listed are information only.
+EXPOSURE_GRADES = {
+    'RAWBAD': 'REJECT', 'NOEXPTIME': 'REJECT',
+    'NOPOSITION': 'PROBLEMATIC', 'LIGHTSUSPECT': 'PROBLEMATIC',
+    'HDRDEFAULT': 'ACCEPTABLE', 'SCIPOSITION': 'ACCEPTABLE', 'SKYEPOSITION': 'ACCEPTABLE',
+    'SKYWPOSITION': 'ACCEPTABLE', 'FLUXCALMIXED': 'ACCEPTABLE', 'SKYINPUT': 'ACCEPTABLE',
+    'SKYFALLBACK': 'ACCEPTABLE', 'SENSBR': 'ACCEPTABLE', 'SENSRZ': 'ACCEPTABLE', 'LIGHTLOST': 'ACCEPTABLE'}
+CHANNEL_GRADES = {
+    'FLUXCALNONE': 'REJECT', 'SKYFAIL': 'REJECT', 'SENSPOOR': 'REJECT', 'SENSHIGH': 'REJECT',
+    'SENSLOW': 'PROBLEMATIC', 'SCIUNRELIABLE': 'PROBLEMATIC', 'SATURATED': 'PROBLEMATIC',
+    'SHIFTNONE': 'PROBLEMATIC', 'WAVENONE': 'PROBLEMATIC', 'FLATNONE': 'PROBLEMATIC',
+    'CALIBMISSING': 'PROBLEMATIC', 'CALIBPROBLEM': 'PROBLEMATIC',
+    'FLUXCALFALLBACK': 'ACCEPTABLE', 'FLUXCALNOREF': 'ACCEPTABLE', 'PWVDEFAULT': 'ACCEPTABLE',
+    'MODUNCERTAIN': 'ACCEPTABLE', 'SHIFTSUBST': 'ACCEPTABLE'}
+# flags of the exposure that say how channels compare, nothing about one channel
+BETWEEN_CHANNELS = ('FLUXCALMIXED', 'SENSBR', 'SENSRZ')
+# a channel in which one of these was not checked is ACCEPTABLE at best, and PROBLEMATIC if there is a
+# reference curve: then the flux calibration applied has no valid level
+REQUIRED_CHECKS = ('FLUXCALNONE', 'SENSLOW')
 
 
 def _cards(channel=None):
@@ -119,6 +150,59 @@ def combine(header, headers, spectrographs=False):
         flags = int(np.bitwise_or.reduce([f for f, _ in found]))
         checks = int((np.bitwise_and if spectrographs else np.bitwise_or).reduce([c for _, c in found]))
         _write(header, flags, checks, channel)
+
+
+def grade(exposure, channels):
+    """The overall quality of an exposure and of its channels, from their flags
+
+    A channel gets the worst grade of its own flags and of those of the exposure that concern all channels;
+    the exposure the worst of its own flags and of its channels.
+
+    Parameters
+    ----------
+    exposure : int
+        flags of the exposure (``DRPQUAL``)
+    channels : dict
+        {channel: (flags, checks)} (``DRPQUALB`` and ``DRPCHKB``, ...)
+
+    Returns
+    -------
+    tuple
+        (grade of the exposure, {channel: grade}, names of the flags that decided the grade of the exposure)
+    """
+    common = {name: GRADES.index(level) for name, level in EXPOSURE_GRADES.items()
+              if int(exposure) & int(ExposureQuality[name])}
+    found, grades = dict(common), {}
+    shared = [level for name, level in common.items() if name not in BETWEEN_CHANNELS]
+    for channel, (flags, checks) in channels.items():
+        own = {name: GRADES.index(level) for name, level in CHANNEL_GRADES.items()
+               if int(flags) & int(ChannelQuality[name])}
+        if not all(int(checks) & int(ChannelQuality[name]) for name in REQUIRED_CHECKS):
+            no_level = int(checks) & int(ChannelQuality.FLUXCALNOREF) and not int(flags) & int(ChannelQuality.FLUXCALNOREF)
+            own['NOTCHECKED'] = GRADES.index('PROBLEMATIC' if no_level else 'ACCEPTABLE')
+        grades[channel] = GRADES[max([0, *shared, *own.values()])]
+        for name, level in own.items():
+            found[name] = max(level, found.get(name, 0))
+    worst = max([0, *found.values()])
+    return GRADES[worst], grades, [name for name, level in found.items() if worst and level == worst]
+
+
+def record_grade(header):
+    """Writes the overall quality into the header of a frame with the channels joined, in place
+
+    To be called after the last check of a step; a later call replaces the grade.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        header of the lvmCFrame or lvmSFrame
+    """
+    overall, channels, reasons = grade(read(header)[0], {channel: read(header, channel) for channel in CHANNELS})
+    header['DRPGRADE'] = (overall, f"overall quality: {', '.join(GRADES)}")
+    for channel, value in channels.items():
+        header[f'DRPGRD{channel.upper()}'] = (value, f'overall quality of channel {channel}')
+    header['DRPGRWHY'] = ','.join(reasons) or 'none'
+    header.comments['DRPGRWHY'] = 'flags that decided DRPGRADE'
 
 
 def flag_fibers(slitmap, name, fibers, channel):
@@ -228,6 +312,14 @@ def record_block_shifts(header, slitmap, substituted, channel, spectrograph):
         flag_fibers(slitmap, 'SHIFTSUBST', rows[np.repeat(substituted, rows.size // substituted.size)], channel)
 
 
+def record_exposure_time(header):
+    """Records whether a science exposure has no exposure time (``EXPTIME`` 0 or missing); a bias has none"""
+    if str(header.get('IMAGETYP')).lower() != 'object':
+        return
+    exptime = header.get('EXPTIME')
+    record(header, 'NOEXPTIME', not (isinstance(exptime, (int, float)) and exptime > 0))
+
+
 def record_positions(header):
     """Records where the positions of the telescopes come from (cards ``<TEL>ASRC``, ``<TEL>RA``, ``<TEL>DEC``)"""
     missing = False
@@ -239,13 +331,18 @@ def record_positions(header):
 
 
 def record_sensitivities(header, headers):
-    """Records whether the flux calibrations applied to neighboring channels agree with each other
+    """Records how much light there was, and whether the flux calibrations of neighboring channels agree
 
     The level of each method against the reference curve of the night is in the header of each channel
     (:func:`lvmdrp.functions.fluxCalMethod.reference_check`, ``FR<method>L<channel>``, 100 ln). Clouds change
     all channels alike, so the levels of two channels should be the same. Compared are the methods that were
-    applied, which may be different. The differences go into the cards ``SENSBR`` and ``SENSRZ``. Without a
-    level (no reference, or a channel not calibrated) the check is not made.
+    applied, which may be different. The differences go into the cards ``SENSBR`` and ``SENSRZ``.
+
+    The level also says how much light there was, per second of exposure time (the curves are made from counts
+    divided by the exposure time, so a short exposure is not worse for being short): the flux calibration makes up for a loss of light, for
+    example by clouds, but not for the noise. ``SENSFAC<channel>`` is how many times less light than normal
+    there was, and sets the flags ``SENSLOW``, ``SENSPOOR`` and ``SENSHIGH`` of the channel. Without a level
+    (no reference, or a channel not calibrated) the checks are not made.
 
     Parameters
     ----------
@@ -255,6 +352,16 @@ def record_sensitivities(header, headers):
         headers of the flux-calibrated frames of the channels, in the order b, r, z
     """
     levels = [h.get(f"FR{h.get('FLUXCAL')}L{channel.upper()}", -999.9) for channel, h in zip(CHANNELS, headers)]
+    for channel, level in zip(CHANNELS, levels):
+        card = f'SENSFAC{channel.upper()}'
+        if level <= -999:
+            header.remove(card, ignore_missing=True)
+            continue
+        factor = round(float(np.exp(level / 100)), 3)
+        header[card] = (factor, f'times less light than normal, {channel}')
+        record(header, 'SENSLOW', factor > LOW_SENSITIVITY, channel)
+        record(header, 'SENSPOOR', factor > POOR_SENSITIVITY, channel)
+        record(header, 'SENSHIGH', factor < 1 / HIGH_SENSITIVITY, channel)
     for name, first, second in (('SENSBR', 0, 1), ('SENSRZ', 1, 2)):
         if min(levels[first], levels[second]) <= -999:
             header.remove(name, ignore_missing=True)

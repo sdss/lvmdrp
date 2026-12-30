@@ -173,6 +173,7 @@ class ExposureQuality(BaseBitmask):
     SENSRZ = 1 << 13  # The flux calibrations of r and z do not agree with each other.
     LIGHTLOST = 1 << 14  # The light stopped before the end of the exposure (LITFLAG 'lost').
     LIGHTSUSPECT = 1 << 15  # The light may have stopped before the end (LITFLAG 'suspected').
+    NOEXPTIME = 1 << 16  # The exposure time is 0 or missing.
 
 
 class ChannelQuality(BaseBitmask):
@@ -192,6 +193,9 @@ class ChannelQuality(BaseBitmask):
     CALIBPROBLEM = 1 << 12  # The calibrations used have an ERROR in the list of problems of their epoch.
     CALIBMISSING = 1 << 13  # A camera without bias, pixel flat, pixel mask or gain, which is masked.
     MODUNCERTAIN = 1 << 14  # The MOD flux calibration was used, and its expected error (MODERR) is large.
+    SENSLOW = 1 << 15  # Low sensitivity: much less light than normal (SENSFAC).
+    SENSPOOR = 1 << 16  # Very low sensitivity: too little light for science (SENSFAC); SENSLOW is set too.
+    SENSHIGH = 1 << 17  # More light than possible (SENSFAC): the flux calibration is wrong.
 
     @classproperty
     def COUNTS(cls):

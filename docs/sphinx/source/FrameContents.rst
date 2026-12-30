@@ -26,6 +26,8 @@ The CFrame
        channel. No data.
        The temperatures of the optical bench of the science telescope are in ``BENTEMPI``
        (inside) and ``BENTEMPO`` (outside), in °C; see :ref:`bench-temperatures`.
+       ``DRPGRADE`` is the overall quality of the exposure, from ``GOOD`` to ``REJECT``; see
+       :doc:`DataQuality`.
    * - ``FLUX``
      - The flux of each fiber, in erg / (Å s cm\ :sup:`2`), **sky included**: every
        fiber, science and sky alike, still holds the sky it saw. Each channel is

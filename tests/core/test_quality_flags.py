@@ -2,6 +2,9 @@
 #
 # Tests for the quality flags the pipeline writes in DRPQUAL
 
+import re
+from pathlib import Path
+
 import numpy as np
 import pytest
 from astropy.io import fits
@@ -32,10 +35,10 @@ def test_flag_values_do_not_change():
     for kind, names in (
             (ExposureQuality, 'CHANNELB CHANNELR CHANNELZ RAWBAD HDRDEFAULT SCIPOSITION SKYEPOSITION SKYWPOSITION '
                               'NOPOSITION FLUXCALMIXED SKYINPUT SKYFALLBACK SENSBR SENSRZ '
-                              'LIGHTLOST LIGHTSUSPECT'),
+                              'LIGHTLOST LIGHTSUSPECT NOEXPTIME'),
             (ChannelQuality, 'FLUXCALNONE FLUXCALFALLBACK FLUXCALNOREF PWVDEFAULT FLATNONE FLATMODEL SHIFTNONE '
                              'SHIFTSUBST WAVENONE SATURATED SKYFAIL SCIUNRELIABLE CALIBPROBLEM CALIBMISSING '
-                             'MODUNCERTAIN'),
+                             'MODUNCERTAIN SENSLOW SENSPOOR SENSHIGH'),
             (FiberQuality, 'SHIFTSUBSTB SHIFTSUBSTR SHIFTSUBSTZ WAVENONEB WAVENONER WAVENONEZ NOSKYB NOSKYR NOSKYZ '
                            'CALIBMISSINGB CALIBMISSINGR CALIBMISSINGZ')):
         assert {f.name: f.value for f in kind} == {name: 2**i for i, name in enumerate(names.split())}
@@ -124,6 +127,7 @@ def test_from_channels_keeps_all_flags():
 
 @pytest.mark.parametrize('methods, levels, expected, flags', [
     (('MOD', 'MOD', 'MOD'), (30., 29., 28.5), (1.0, 0.5), set()),       # clouds: all alike
+    (('MOD', 'MOD', 'MOD'), (60., 60., 60.), (0., 0.), {'CHANNELB', 'CHANNELR', 'CHANNELZ'}),  # many clouds
     (('MOD', 'MOD', 'MOD'), (1., -4.5, 0.), (5.5, -4.5), {'SENSBR'}),
     (('MOD', 'SCI', 'MOD'), (0., 8., 0.), (-8., 8.), {'SENSBR', 'SENSRZ', 'FLUXCALMIXED'}),
     (('MOD', 'MOD', 'NONE'), (0., 1., 2.), (-1., None), {'FLUXCALMIXED'}),
@@ -408,3 +412,104 @@ def test_calibration_problems():
     assert _names(header, 'b') == set() and 'B CALIB PROBLEM' not in header
     assert _names(header, 'r') == {'CALIBPROBLEM'} and header['R CALIB PROBLEM'] == 'bias, twilight'
     assert _names(header) == {'CHANNELR'}
+
+
+@pytest.mark.parametrize('level, flags, grade', [
+    (0., set(), 'GOOD'), (-20., set(), 'GOOD'), (40., set(), 'GOOD'), (41., {'SENSLOW'}, 'PROBLEMATIC'),
+    (109., {'SENSLOW'}, 'PROBLEMATIC'), (111., {'SENSLOW', 'SENSPOOR'}, 'REJECT'), (-42., {'SENSHIGH'}, 'REJECT')])
+def test_little_light(level, flags, grade):
+    """ clouds in all channels alike: the sensitivity decides """
+    waves = [np.arange(3600, 5800.1, 0.5), np.arange(5775, 7570.1, 0.5), np.arange(7520, 9800.1, 0.5)]
+    frames = [_frame(c, w, (), 'MOD') for c, w in zip('brz', waves)]
+    for frame, c in zip(frames, 'brz'):
+        quality.record(frame._header, 'FLUXCALNONE', False, c)
+        frame._header[f'FRMODL{c.upper()}'] = level
+    header = RSS.from_channels(*frames)._header
+    for c in 'brz':
+        assert _names(header, c) == flags and header[f'DRPGRD{c.upper()}'] == grade
+        assert header[f'SENSFAC{c.upper()}'] == round(np.exp(level / 100), 3)
+        assert {'SENSLOW', 'SENSPOOR', 'SENSHIGH'} <= _names(header, c, checks=True)
+    assert header['DRPGRADE'] == grade
+
+
+def _checked(flags=(), checks=('FLUXCALNONE', 'SENSLOW', 'FLUXCALNOREF')):
+    return tuple(sum(int(ChannelQuality[n]) for n in names) for names in (flags, set(flags) | set(checks)))
+
+
+@pytest.mark.parametrize('exposure, b, overall, grades, why', [
+    ((), (), 'GOOD', 'GOOD GOOD', []),
+    ((), ('FLATMODEL',), 'GOOD', 'GOOD GOOD', []),
+    (('CHANNELB',), ('PWVDEFAULT',), 'ACCEPTABLE', 'ACCEPTABLE GOOD', ['PWVDEFAULT']),
+    (('CHANNELB', 'LIGHTLOST'), ('SENSLOW',), 'PROBLEMATIC', 'PROBLEMATIC ACCEPTABLE', ['SENSLOW']),
+    (('CHANNELB',), ('FLUXCALNONE', 'SENSLOW'), 'REJECT', 'REJECT GOOD', ['FLUXCALNONE']),
+    # of the exposure: for all channels, but not a comparison of channels
+    (('RAWBAD',), (), 'REJECT', 'REJECT REJECT', ['RAWBAD']),
+    (('SENSBR', 'FLUXCALMIXED'), (), 'ACCEPTABLE', 'GOOD GOOD', ['FLUXCALMIXED', 'SENSBR'])])
+def test_grade(exposure, b, overall, grades, why):
+    flags = sum(int(ExposureQuality[name]) for name in exposure)
+    result = quality.grade(flags, {'b': _checked(b), 'r': _checked()})
+    assert result == (overall, dict(zip('br', grades.split())), why)
+
+
+@pytest.mark.parametrize('flags, checks, expected', [
+    ((), (), 'ACCEPTABLE'),                                          # made without a reference
+    (('FLUXCALNOREF',), ('FLUXCALNONE',), 'ACCEPTABLE'),             # no reference curve for the night
+    ((), ('FLUXCALNONE', 'FLUXCALNOREF'), 'PROBLEMATIC')])           # a reference, but no valid level
+def test_grade_without_level(flags, checks, expected):
+    result = quality.grade(0, {'b': _checked(flags, checks)})
+    assert result[0] == expected and 'NOTCHECKED' in result[2]
+
+
+def test_every_flag_has_a_grade():
+    """ a new flag must be given a grade, or be listed here as information """
+    assert set(quality.EXPOSURE_GRADES) == set(ExposureQuality.__members__) - {'CHANNELB', 'CHANNELR', 'CHANNELZ'}
+    assert set(quality.CHANNEL_GRADES) == set(ChannelQuality.__members__) - {'FLATMODEL'}
+    assert {*quality.EXPOSURE_GRADES.values(), *quality.CHANNEL_GRADES.values()} == set(quality.GRADES[1:])
+
+
+def test_record_grade():
+    header = fits.Header()
+    for channel in 'brz':
+        for name in ('FLUXCALNONE', 'SENSLOW', 'SKYFAIL'):
+            quality.record(header, name, False, channel)
+    quality.record_grade(header)
+    assert [header[k] for k in ('DRPGRADE', 'DRPGRDB', 'DRPGRDR', 'DRPGRDZ', 'DRPGRWHY')] == ['GOOD'] * 4 + ['none']
+    # a later step replaces it
+    quality.record(header, 'SKYFAIL', True, 'z')
+    quality.record_grade(header)
+    assert [header[k] for k in ('DRPGRADE', 'DRPGRDB', 'DRPGRDZ', 'DRPGRWHY')] == ['REJECT', 'GOOD', 'REJECT', 'SKYFAIL']
+    # many reasons still fit
+    for name in quality.CHANNEL_GRADES:
+        quality.record(header, name, quality.CHANNEL_GRADES[name] == 'PROBLEMATIC', 'r')
+    quality.record(header, 'SKYFAIL', False, 'z')
+    quality.record_grade(header)
+    assert set(header['DRPGRWHY'].split(',')) >= {'SENSLOW', 'CALIBPROBLEM'} and header['DRPGRADE'] == 'PROBLEMATIC'
+    assert fits.Header.fromstring(header.tostring())['DRPGRWHY'] == header['DRPGRWHY']
+
+
+@pytest.mark.parametrize('imagetyp, exptime, expected', [
+    ('object', 900., set()), ('object', 0., {'NOEXPTIME'}), ('object', None, {'NOEXPTIME'}), ('bias', 0., None)])
+def test_no_exposure_time(imagetyp, exptime, expected):
+    header = fits.Header({'IMAGETYP': imagetyp})
+    if exptime is not None:
+        header['EXPTIME'] = exptime
+    quality.record_exposure_time(header)
+    if expected is None:
+        assert 'DRPQUAL' not in header
+        return
+    assert _names(header) == expected and _names(header, checks=True) == {'NOEXPTIME'}
+    assert quality.grade(header['DRPQUAL'], {'b': _checked()})[0] == ('REJECT' if expected else 'GOOD')
+
+
+def test_documentation_lists_each_flag_under_its_grade():
+    source = Path(__file__).parents[2] / 'docs' / 'sphinx' / 'source' / 'DataQuality.rst'
+    text = source.read_text()
+    listed = {}
+    for grade in quality.GRADES[1:]:
+        section = re.search(rf'\n{grade}\n~+\n(.*?)(?=\n[A-Z]+\n~~~|\n\.\. _)', text, re.S)[1]
+        listed.update({name: grade for name in re.findall(r'\* - ``([A-Z]+)``', section)})
+    assert listed == {**quality.EXPOSURE_GRADES, **quality.CHANNEL_GRADES}
+    # and the values of all flags
+    for kind in (ExposureQuality, ChannelQuality, FiberQuality):
+        for flag in kind:
+            assert f'* - ``{flag.name}``\n     - {flag.value}\n' in text

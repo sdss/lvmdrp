@@ -12,6 +12,7 @@ from lvmdrp.utils.stopped import ReductionStopped
 from lvmdrp.utils.bitmask import ChannelQuality
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import flatgradient as fg
+from lvmdrp.qa import quality
 
 # the plane and factors put into the synthetic frames
 GX, GY = 6.0, -3.0
@@ -722,7 +723,7 @@ def frames_run(from_cframe_run, monkeypatch):
     return main, calls, frames, result
 
 
-def test_science_reduction_corrects_in_one_run(frames_run):
+def test_science_reduction_corrects_in_one_run(frames_run, monkeypatch):
     main, calls, frames, result = frames_run
     end = [('write', frames['CFrame']), ('sky', frames['CFrame'], frames['SFrame']), ('drpall', frames['SFrame'])]
     start = dict(skip_2d=True, skip_1d=True, skip_wavecal=True)
@@ -733,7 +734,21 @@ def test_science_reduction_corrects_in_one_run(frames_run):
     calls.clear()
     assert main.science_reduction(44604, from_frame=True)
     assert calls == [('frames', 'file', True), ('steps',)] + end
-    # left out
+    # not corrected: the flag is set after the channels are joined, and counts in the grade of the lvmCFrame
+    calls.clear()
+    result['corrected'] = None
+    monkeypatch.setattr(main, 'record_no_correction',
+                        lambda rss, **kw: quality.record(rss._header, 'FLATNONE', True, 'r'))
+    written = []
+    monkeypatch.setattr(main.lvmCFrame, 'writeFitsData', lambda self, path: written.append(self._header.copy()))
+    assert main.science_reduction(44604, **start)
+    assert [written[0][k] for k in ('DRPGRADE', 'DRPGRDR', 'DRPGRWHY')] == ['PROBLEMATIC', 'PROBLEMATIC', 'FLATNONE']
+
+
+def test_science_reduction_without_correction_steps(frames_run):
+    main, calls, frames, result = frames_run
+    end = [('write', frames['CFrame']), ('sky', frames['CFrame'], frames['SFrame']), ('drpall', frames['SFrame'])]
+    start = dict(skip_2d=True, skip_1d=True, skip_wavecal=True)
     for option in ('skip_flatgrad', 'skip_waveres'):
         calls.clear()
         assert main.science_reduction(44604, **start, **{option: True})
