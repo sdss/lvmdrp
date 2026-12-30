@@ -396,6 +396,13 @@ checked. If the table named there is missing or cannot be read, ``drp run`` stop
 start: get it with ``drp get-calibs``, or leave the name empty. The header keyword
 ``FLUXREF`` of the frames records the table used, or ``none``.
 
+The table for DRP 2.0, ``lvm-fluxref-drp1.3.2-261229.fits``, is built from the FFrames of
+1.3.2, whose twilight flats interpolated the standard-star fibers. This makes its ``MOD``
+curves about 14% too low, alike in the three channels, on all nights before the shutdown of
+August 2026. Since then these fibers get more blue light than the science fibers, so the
+error depends on the wavelength. The curves of the nights from 61277 on are corrected for this,
+by up to 20% at 3600 Angstrom and 3% in ``z`` (keyword ``CORRFROM`` and ``HISTORY`` in the table).
+
 An exposure whose science telescope has no position (``SCIRA`` and ``SCIDEC`` are 0) gets no
 ``SCI`` calibration, because the stars in its field are not known. It is calibrated with the
 standard stars if it has them; otherwise ``FLUXCAL`` is ``NONE``.
