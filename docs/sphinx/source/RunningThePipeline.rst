@@ -3,9 +3,9 @@
 Running the Pipeline
 ====================
 
-Running the DRP needs the environment set up as described in :doc:`Installation`, and
-the master calibrations of the epochs to be reduced (``drp get-calibs``; see
-:doc:`Calibration`).
+Running the DRP needs the environment set up as described in :doc:`Installation`,
+the raw data (:ref:`raw-data`), and the master calibrations of the epochs to be reduced
+(``drp get-calibs``; see :doc:`Calibration`).
 
 Reducing Exposures
 ------------------

@@ -53,18 +53,7 @@ point to your local mirror of the SAS:
 
     export SAS_BASE_DIR="path/to/sas-root-directory"
 
-You can download a target MJD from the SAS while preserving the directory structure:
-
-.. code-block:: bash
-
-    wget -X css --reject html -nH -nc -t0 -r --level=2 -E --ignore-length -x -k -p -erobots=off -np -N \
-        https://data.sdss5.org/sas/sdsswork/data/lvm/lco/<mjd>/ \
-        --user <user> --password <password>
-
-.. note::
-
-    We strongly recommend using the `sdss_access <https://github.com/sdss/sdss_access>`_
-    product instead of wget for downloading data.
+The raw data, the calibrations and the products all go below this directory, in the same places as at Utah.
 
 3. Create Python Environment
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -103,6 +92,31 @@ Installing the DRP
        pip install .
 
    For development installation, see the :ref:`contributing` section below.
+
+.. _compile-documentation:
+
+Compiling the Documentation
+---------------------------
+
+These pages are in the repository, in ``docs/sphinx/source``. To read them as web pages on your own
+computer, compile them in the environment in which the DRP is installed. This needs Sphinx and its
+"Read the Docs" theme. They are listed in ``setup.cfg``, but only for the documentation (``docs``) and
+for developers (``dev``), so ``pip install .`` leaves them out. With a developer installation
+(see :ref:`contributing`) you have them already; otherwise add them, in the ``lvmdrp`` directory:
+
+.. code-block:: bash
+
+    pip install '.[docs]'
+
+Then compile the pages:
+
+.. code-block:: bash
+
+    cd docs/sphinx
+    make html
+
+and open ``docs/sphinx/html/index.html`` in a browser. After a change to the pages, run
+``make html`` again.
 
 Testing the Installation
 ------------------------
@@ -147,6 +161,25 @@ exits with 1; it says what the other missing files would change.
 Anything that looks wrong is marked with ``<--`` and counted at the end. ``envcheck --batch``
 and ``envcheck --slurm`` also check batch runs with three dummy jobs (see
 :doc:`RunningThePipeline` and :doc:`RunningAtUtah`).
+
+.. _sdss-login:
+
+Access to the SDSS Data
+-----------------------
+
+The raw data and the calibrations are downloaded from Utah with
+`sdss_access <https://github.com/sdss/sdss_access>`_, which is installed with the DRP. It needs the user name and password
+of the collaboration, in the file ``~/.netrc``::
+
+    machine data.sdss5.org
+       login <user>
+       password <password>
+
+Only you may be able to read the file:
+
+.. code-block:: bash
+
+    chmod 600 ~/.netrc
 
 Setting Up Calibration Files
 ----------------------------
@@ -199,6 +232,47 @@ combined with ``-k``, ``-m`` or ``-c``.
 
     When choosing which calibration epoch to use for a specific exposure, always select
     the epoch that is closest to and earlier than your exposure's MJD.
+
+.. _raw-data:
+
+Downloading Raw Data
+--------------------
+
+To reduce an exposure the DRP needs the 9 frames of the spectrographs, one for each camera, and the images of the guide
+cameras of the science and the two sky telescopes, which give the positions of the fibers on the sky. If a
+guide-camera image is missing, the DRP says so and uses the position in the header of the frames, which is less
+accurate.
+
+This Python script downloads them for one exposure, about 125 MB. The MJD and the exposure number are in the
+:doc:`drpall file <SummaryFile>`:
+
+.. code-block:: python
+
+    from sdss_access import Access
+
+    mjd, expnum = 60521, 22494
+
+    access = Access(release='sdsswork')
+    access.remote()
+    access.add('lvm_raw', hemi='s', camspec='*', mjd=mjd, expnum=expnum)
+    for telescope in ('sci', 'skye', 'skyw'):
+        access.add('lvm_agcam_coadd', mjd=mjd, specframe=expnum, tel=telescope)
+    access.set_stream()
+    access.commit()
+
+The files go where the DRP looks for them, below ``$SAS_BASE_DIR``: the frames in ``sdsswork/data/lvm/lco/<mjd>/``, the
+images of the guide cameras in ``sdsswork/data/agcam/lco/<mjd>/coadds/``. There should be 12 files.
+
+A whole night is several GB (8.8 GB for this one). ``rsync`` downloads it, and asks for the password:
+
+.. code-block:: bash
+
+    rsync -avR rsync://<user>@dtn.sdss.org/sdsswork/./data/lvm/lco/<mjd>/ $SAS_BASE_DIR/sdsswork/
+    rsync -avR rsync://<user>@dtn.sdss.org/sdsswork/./data/agcam/lco/<mjd>/coadds/ $SAS_BASE_DIR/sdsswork/
+
+With ``-n`` added, ``rsync`` only lists what it would download.
+
+The calibrations of the exposure are needed too (above). Then see :ref:`running-the-pipeline`.
 
 .. _install-wind-model:
 
@@ -266,31 +340,6 @@ Optional environment variables:
    * - ``LVMDRP_VERSION``
      - DRP version string for output directory naming (useful for testing); see
        :ref:`calib-dir`
-
-.. _compile-documentation:
-
-Compiling the Documentation
----------------------------
-
-These pages are in the repository, in ``docs/sphinx/source``. To read them as web pages on your own
-computer, compile them in the environment in which the DRP is installed. This needs Sphinx and its
-"Read the Docs" theme. They are listed in ``setup.cfg``, but only for the documentation (``docs``) and
-for developers (``dev``), so ``pip install .`` leaves them out. With a developer installation
-(see :ref:`contributing`) you have them already; otherwise add them, in the ``lvmdrp`` directory:
-
-.. code-block:: bash
-
-    pip install '.[docs]'
-
-Then compile the pages:
-
-.. code-block:: bash
-
-    cd docs/sphinx
-    make html
-
-and open ``docs/sphinx/html/index.html`` in a browser. After a change to the pages, run
-``make html`` again.
 
 .. _contributing:
 
