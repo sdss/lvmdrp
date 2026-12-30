@@ -9,7 +9,7 @@ from astropy.io import fits
 from lvmdrp import path
 import lvmdrp.utils.metadata
 from lvmdrp.utils.metadata import (get_frames_metadata, extract_from_filename, _collect_header_data,
-                                   update_summary_file)
+                                   update_summary_file, GRADE_REASON_WIDTH)
 
 
 @pytest.fixture(autouse=True)
@@ -49,7 +49,8 @@ def test_collect_header_data(make_framefits):
     hdr_data = _collect_header_data(sframe)
 
 
-    expdata = {'drpver': '0.1.1', 'drpqual': 0, 'dpos': 0, 'object': 'tile_id=1054755',
+    expdata = {'drpver': '0.1.1', 'drpqual': 0, 'drpchk': None, **{f'{c}_{ch}': None for c in ('drpqual', 'drpchk') for ch in 'brz'},
+               'qaqual': None, 'qaflag': None, 'dpos': 0, 'object': 'tile_id=1054755',
                'obstime': '2023-12-19T00:47:39.095', 'sci_ra': 65.949555, 'sci_dec': 15.348684,
                'sci_pa': 66.7, 'sci_amass': 1.857, 'sci_astsrc': 'GDR coadd', 'sci_kmpos': -87.5,
                'sci_focpos': 36.58, 'sci_alt': 32.5605,
@@ -69,6 +70,8 @@ def test_collect_header_data(make_framefits):
                'sci_rms_senb': 2.0e-14, 'sci_rms_senr': 2.0e-14, 'sci_rms_senz': 2.0e-14,
                'mod_rms_senb': 2.0e-14, 'mod_rms_senr': 2.0e-14, 'mod_rms_senz': 2.0e-14,
                'fluxcal': "MOD", 'fluxcal_b': None, 'fluxcal_r': None, 'fluxcal_z': None,
+               'sens_br': None, 'sens_rz': None, 'sens_fac_b': None, 'sens_fac_r': None, 'sens_fac_z': None,
+               'drpgrade': None, 'drpgrade_b': None, 'drpgrade_r': None, 'drpgrade_z': None, 'drpgrade_why': None,
                'mod_nstar_b': None, 'mod_nstar_r': None, 'mod_nstar_z': None,
                'mod_err_b': None, 'mod_err_r': None, 'mod_err_z': None,
                'sci_nstar_b': None, 'sci_nstar_r': None, 'sci_nstar_z': None,
@@ -132,6 +135,17 @@ def test_collect_header_data_corrections(make_framefits):
 
 
 
+def _longest_reason():
+    """ all the flags that can decide a grade together, for the grade with the longest text """
+    from lvmdrp.qa import quality
+    flags = {**quality.EXPOSURE_GRADES, **quality.CHANNEL_GRADES, 'NOTCHECKED': 'ACCEPTABLE'}
+    return max((','.join(name for name, level in flags.items() if level == grade) for grade in quality.GRADES), key=len)
+
+
+def test_longest_reason_fits_into_the_summary_file():
+    assert len(_longest_reason()) <= GRADE_REASON_WIDTH
+
+
 def test_update_summary_file(make_fits, make_framefits):
     """ test we can update the summary file """
 
@@ -150,6 +164,13 @@ def test_update_summary_file(make_fits, make_framefits):
                 hdulist[0].header['HIERARCH FFCORR APPLIED'] = True
                 hdulist[0].header['HIERARCH FFCORR Z FILE'] = 'lvm-mfiberflat_gradient-z.fits'
                 hdulist[0].header['HIERARCH FFCORR Z MODELID'] = '0123456789ab'
+                hdulist[0].header['QAQUAL'] = 'GOOD'
+                hdulist[0].header['QAFLAG'] = '00010'
+                hdulist[0].header['DRPQUAL'] = 2**11 + 1
+                hdulist[0].header['DRPQUALB'] = 2**12 + 2
+                hdulist[0].header['DRPGRADE'] = 'ACCEPTABLE'
+                hdulist[0].header['DRPGRWHY'] = _longest_reason()
+                hdulist[0].header['SENSFACB'] = 1.021
         update_summary_file(sframe, tileid=item['tileid'], mjd=item['mjd'],
                             expnum=item['expnum'], master_mjd=60255)
 
@@ -168,6 +189,15 @@ def test_update_summary_file(make_fits, make_framefits):
     row = summary[summary['expnum'] == 9541].iloc[0]
     assert row['ffcorr_z_file'] == 'lvm-mfiberflat_gradient-z.fits' and row['ffcorr_z_modelid'] == '0123456789ab'
     assert (summary[summary['expnum'] != 9541]['ffcorr_z_file'] == 'None').all()
+    # the raw data quality keeps its leading zeros, and the flags of a channel are -999 if not in the header
+    assert (row['qaqual'], row['qaflag'], row['drpqual']) == ('GOOD', '00010', 2**11 + 1)
+    assert row['drpqual_b'] == 2**12 + 2 and row['drpqual_r'] == -999
+    assert (summary[summary['expnum'] != 9541]['drpqual_b'] == -999).all()
+    # the overall quality is text, 'None' for frames without it
+    assert row['drpgrade_why'] == _longest_reason()
+    assert row['drpgrade'] == 'ACCEPTABLE' and row['sens_fac_b'] == 1.021 and row['sens_fac_r'] == -999
+    assert (summary[summary['expnum'] != 9541]['drpgrade'] == 'None').all()
+    assert (summary[summary['expnum'] != 9541]['qaflag'] == 'None').all()
 
 
 def _write_frame(path, ncards=0, gz=True):

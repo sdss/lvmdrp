@@ -26,6 +26,7 @@ from lvmdrp.core import dataproducts as dp
 from lvmdrp.core import extinction
 from lvmdrp.core.fit_profile import IFUGradient
 from lvmdrp.core.plot import plot_gradient_fit
+from lvmdrp.qa import quality
 
 from lvmdrp import __version__ as drpver
 
@@ -279,6 +280,7 @@ class RSS(FiberRows):
             for hdr in hdrs[1:]:
                 hdr_out.update(hdr._header)
             hdr_out["CCD"] = channel
+            quality.combine(hdr_out, [hdr._header for hdr in hdrs], spectrographs=True)
         else:
             hdr_out = None
             channel = None
@@ -290,6 +292,8 @@ class RSS(FiberRows):
             if channel is not None:
                 slitmap_out[f"ypix_{channel}"][spec_idx] = rsss[i]._slitmap[f"ypix_{channel}"][spec_idx]
             slitmap_out["fibstatus"][spec_idx] = rsss[i]._slitmap["fibstatus"][spec_idx]
+        if any("drpqual" in rss._slitmap.colnames for rss in rsss):
+            slitmap_out["drpqual"] = numpy.bitwise_or.reduce([quality.fiber_flags(rss._slitmap) for rss in rsss])
 
         return cls(
             data=data_out,
@@ -324,6 +328,8 @@ class RSS(FiberRows):
         use_weights : bool, optional
             use inverse variance weights for channel combination, by default True
 
+        A channel without flux calibration is masked if another one is calibrated: its units are different.
+
         Returns
         -------
         RSS
@@ -331,6 +337,17 @@ class RSS(FiberRows):
         """
 
         rsss = [copy(rss_b), copy(rss_r), copy(rss_z)]
+
+        uncalibrated = [rss._header is not None and rss._header.get('FLUXCAL') == 'NONE' for rss in rsss]
+        if any(uncalibrated) and not all(uncalibrated):
+            for i in numpy.flatnonzero(uncalibrated):
+                log.error(f"channel {'brz'[i]} is not flux calibrated: masked in the joined spectra")
+                rss = rsss[i]
+                rss._data = numpy.full_like(rss._data, numpy.nan)
+                rss._mask = numpy.ones(rss._data.shape, dtype=bool)
+                for name in ('_error', '_sky', '_sky_error'):
+                    if getattr(rss, name) is not None:
+                        setattr(rss, name, numpy.full_like(getattr(rss, name), numpy.nan))
 
         # get wavelengths
         log.info("merging wavelength arrays")
@@ -380,7 +397,9 @@ class RSS(FiberRows):
         # propagate pixel mask
         new_mask = numpy.logical_or.reduce(masks, axis=0)
         masked_fibers = new_mask.all(axis=1)
-        new_mask[:, mask_overlap_br|mask_overlap_rz] = numpy.logical_and.reduce(masks[:, :, mask_overlap_br|mask_overlap_rz], axis=0)
+        # where two channels overlap, a pixel is bad only if it is in both (the third channel has no data there)
+        new_mask[:, mask_overlap_br] = masks[0][:, mask_overlap_br] & masks[1][:, mask_overlap_br]
+        new_mask[:, mask_overlap_rz] = masks[1][:, mask_overlap_rz] & masks[2][:, mask_overlap_rz]
         new_mask[masked_fibers] = True
 
         # define weights for channel combination
@@ -491,11 +510,23 @@ class RSS(FiberRows):
                 new_hdr.set(f'FLUXCAL{channel}', rss._header['FLUXCAL'],
                             f'flux calibration method of channel {channel.lower()}', after=after)
                 after = f'FLUXCAL{channel}'
+        # and the units are those of the calibrated channels
+        units = [rss._header['BUNIT'] for rss, masked in zip(rsss, uncalibrated) if not masked and 'BUNIT' in rss._header]
+        if units:
+            new_hdr['BUNIT'] = (units[0], 'physical units of the array values')
+        quality.combine(new_hdr, [rss._header for rss in rsss])
+        methods = [rss._header['FLUXCAL'] for rss in rsss if 'FLUXCAL' in rss._header]
+        if len(methods) == len(rsss):
+            quality.record(new_hdr, 'FLUXCALMIXED', len(set(methods)) > 1)
+            quality.record_sensitivities(new_hdr, [rss._header for rss in rsss])
+            quality.record_grade(new_hdr)
 
         # update slitmap
         new_slitmap = rsss[0]._slitmap.copy()
         new_slitmap["ypix_r"] = rsss[1]._slitmap["ypix_r"]
         new_slitmap["ypix_z"] = rsss[2]._slitmap["ypix_z"]
+        if any("drpqual" in rss._slitmap.colnames for rss in rsss):
+            new_slitmap["drpqual"] = numpy.bitwise_or.reduce([quality.fiber_flags(rss._slitmap) for rss in rsss])
 
         # create RSS
         new_rss = RSS(
@@ -2031,7 +2062,9 @@ class RSS(FiberRows):
 
         The flux calibration multiplies the spectra by the mean sensitivity
         curve of the applied method, divided by the telluric transmission for
-        the 'MOD' method (see :func:`~lvmdrp.functions.fluxCalMethod.apply_fluxcal`).
+        the 'MOD' method and for 'SCI' from the reference curve of the night (see
+        :func:`~lvmdrp.functions.fluxCalMethod.apply_fluxcal`). Each channel may have
+        another method applied (:func:`~lvmdrp.core.extinction.applied_methods`).
         Swapping divides by the curve of the applied method and multiplies by
         the curve of the new one, with the telluric transmission of each
         telescope's airmass computed as in the flux calibration (see
@@ -2062,14 +2095,14 @@ class RSS(FiberRows):
         if current_method is None:
             warnings.warn(f"No flux calibration has been applied. No need to swap to {method = }")
             return rss
-        elif current_method == method:
+        applied = extinction.methods_along(rss._header, rss._wave)
+        current_methods = [str(name) for name in numpy.unique(applied)]
+        if current_methods == [method]:
             warnings.warn(f"Flux calibration method is the same that is applied. No need to swap to {method = }")
             return rss
 
         sensitivities = {}
-        for name in (current_method, method):
-            if name == "NONE":
-                continue
+        for name in {*current_methods, method} - {"NONE"}:
             sens = rss.get_fluxcal(source=name.lower())
             if sens is None:
                 raise ValueError(f"No flux calibration table found for method: {name}")
@@ -2078,7 +2111,8 @@ class RSS(FiberRows):
         groups = {key: [attr for attr in attrs if getattr(rss, attr, None) is not None] for key, attrs in self._FLUXCAL_GROUPS.items()}
         groups = {key: attrs for key, attrs in groups.items() if attrs}
         transmissions = {}
-        if "MOD" in sensitivities:
+        telluric = [name for name in sensitivities if extinction.without_atmosphere(name, rss._header)]
+        if telluric:
             if extinction.has_row_convention(rss._header):
                 # each row has the telluric transmission of its own telescope's airmass
                 lsf_median = lsf if lsf is not None else (self._lsf if self._lsf.ndim == 1 else numpy.nanmedian(self._lsf, axis=0))
@@ -2091,17 +2125,21 @@ class RSS(FiberRows):
 
         # undo the applied flux calibration and apply the new one
         for key, attrs in groups.items():
-            factor = 1.0
-            for name, power in ((current_method, -1), (method, 1)):
-                if name == "NONE":
-                    continue
-                sens = sensitivities[name] / transmissions[key] if name == "MOD" else sensitivities[name]
-                factor = factor * sens**power
+            curves = {name: sens / transmissions[key] if name in telluric else sens for name, sens in sensitivities.items()}
+            factor = numpy.ones(applied.shape)
+            for name in current_methods:
+                if name != "NONE":
+                    factor = numpy.where(applied == name, curves[name]**-1, factor)
+            if method != "NONE":
+                factor = factor * curves[method]
             factor = numpy.asarray(factor, dtype="float32")
             for attr in attrs:
                 setattr(rss, attr, getattr(rss, attr) * factor)
 
         rss.setHdrValue("FLUXCAL", method, "flux calibration method")
+        for channel in "BRZ":
+            if f"FLUXCAL{channel}" in rss._header:
+                rss.setHdrValue(f"FLUXCAL{channel}", method, f"flux calibration method of channel {channel.lower()}")
         if method == "NONE":
             rss.setHdrValue("BUNIT", "electron / (Angstrom s)", "physical units of the array values")
         else:

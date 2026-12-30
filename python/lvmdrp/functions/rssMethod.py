@@ -19,6 +19,7 @@ from astropy.stats import biweight_location, biweight_scale
 from numpy import polynomial
 from scipy import interpolate, ndimage
 
+from lvmdrp.qa import quality
 from lvmdrp.utils.decorators import skip_on_missing_input_path, skip_if_drpqual_flags
 from lvmdrp.core.constants import CONFIG_PATH, ARC_LAMPS, REF_SKYLINES, SKYLINES_FIBERFLAT
 from lvmdrp.core.tracemask import TraceMask
@@ -1409,12 +1410,15 @@ def shift_wave_skylines(in_frame: str, out_frame: str, dwave: float = 8.0, skyli
     specoffset = numpy.asarray(numpy.split(offsets, 3, axis=1))
     # fit smooth function to each spectrograph trend
     fiber_offset_mod = fiber_offset.copy()
-    for spec_offset, spec in zip(numpy.split(fiber_offset, 3), [sel1, sel2, sel3]):
+    no_correction = numpy.zeros(3, dtype=bool)
+    for ispec, (spec_offset, spec) in enumerate(zip(numpy.split(fiber_offset, 3), [sel1, sel2, sel3])):
         mask = numpy.isfinite(spec_offset)
         if mask.sum() <= 0.5*spec.sum():
             log.warning(f"<50% of the fibers have good wavelength offsets measurements: {mask.sum()} fibers, assuming zero offset")
             lvmframe.add_header_comment(f"<50% of the fibers have good wavelength offsets measurements: {mask.sum()} fibers, assuming zero offset")
             fiber_offset_mod[spec] = 0.0
+            no_correction[ispec] = True
+            quality.flag_fibers(lvmframe._slitmap, "WAVENONE", spec, channel)
             continue
         t = numpy.linspace(
             fiberid[spec][mask][len(fiberid[spec][mask]) // 10],
@@ -1428,6 +1432,9 @@ def shift_wave_skylines(in_frame: str, out_frame: str, dwave: float = 8.0, skyli
     # Average offsets for different skylines in each channel, apply to trace, and write them in header
     meanoffset = numpy.nanmean(specoffset, axis=(1, 2)).round(4)
     meanoffset = numpy.nan_to_num(meanoffset)
+    # the offsets applied, not the few measured
+    meanoffset[no_correction] = 0.0
+    quality.record(lvmframe._header, "WAVENONE", bool(no_correction.any()), channel)
     log.info(f'Applying the offsets [Angstroms] in [1,2,3] spectrographs with means: {meanoffset}')
     lvmframe._wave_trace['COEFF'].data[:,0] -= fiber_offset_mod
     lvmframe._header[f'HIERARCH {channel.upper()}1 WAVE SKYOFF'] = (meanoffset[0], f'avg. sky line offset in {channel}1 [Angstrom]')
@@ -1470,6 +1477,36 @@ def shift_wave_skylines(in_frame: str, out_frame: str, dwave: float = 8.0, skyli
         to_display=display_plots,
         figure_path="qa",
         label=f"skylineshift_{channel}")
+
+
+def mask_uncalibrated_cameras(in_frame: str) -> List[str]:
+    """Masks the fibers of the cameras that lack a bias, pixel flat, pixel mask or gain, in place
+
+    Those cameras are reduced without the missing calibration, so that every step finds the frames it
+    expects; their spectra are not good enough to be kept
+    (:func:`lvmdrp.qa.quality.record_missing_calibrations`).
+
+    Parameters
+    ----------
+    in_frame : str
+        path of the lvmFrame of a channel, written again only if a camera has to be masked
+
+    Returns
+    -------
+    list of str
+        the cameras masked
+    """
+    channel = fits.getheader(in_frame)["CCD"][0]
+    slitmap = Table.read(in_frame, hdu="SLITMAP")
+    fibers = quality.uncalibrated_fibers(slitmap, channel)
+    if not fibers.any():
+        return []
+    cameras = [f"{channel}{i}" for i in numpy.unique(slitmap["spectrographid"][fibers])]
+    log.error(f"masking {', '.join(cameras)} in {os.path.basename(in_frame)}: a calibration is missing")
+    frame = lvmFrame.from_file(in_frame)
+    frame._mask[fibers] = True
+    frame.writeFitsData(in_frame)
+    return cameras
 
 
 # TODO:
