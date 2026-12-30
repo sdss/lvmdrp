@@ -35,9 +35,9 @@ guide to installing and running the DRP. The pages below describe it in more dep
    Developers
    api
 
+.. only:: with_api
 
-Indices and tables
-==================
+   .. rubric:: Indices and tables
 
-* :ref:`genindex`
-* :ref:`modindex`
+   * :ref:`genindex`
+   * :ref:`modindex`

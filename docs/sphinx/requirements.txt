@@ -1,0 +1,3 @@
+# What Read the Docs installs to build the documentation, without the reference made from the code
+sphinx>=8.0
+sphinx-rtd-theme>=3.0
