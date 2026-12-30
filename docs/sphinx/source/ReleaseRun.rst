@@ -179,7 +179,7 @@ The Run
 -------
 
 The exposures are reduced as a batch with ``drp cluster``, through Slurm at Utah or on one
-machine (see :doc:`RunningAtUtah` and Batch Runs in :doc:`Overview`). The drpall,
+machine (see :doc:`RunningAtUtah` and :ref:`batch-runs`). The drpall,
 ``redux/<version>/drpall-<version>.fits``, is made at the end of the batch (see
 :doc:`SummaryFile`). Every product records the commits, the calibration set and the label in
 its header, so a product made with anything else stands out.

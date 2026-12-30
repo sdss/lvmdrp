@@ -31,6 +31,7 @@ The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
    :caption: Running the DRP
 
    Installation
+   RunningThePipeline
    DirectoryStructure
    RunningAtUtah
    ReleaseRun

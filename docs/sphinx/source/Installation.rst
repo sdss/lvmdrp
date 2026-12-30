@@ -145,8 +145,8 @@ flux-calibration reference is missing, ``drp run`` would stop at the start, and 
 exits with 1; it says what the other missing files would change.
 
 Anything that looks wrong is marked with ``<--`` and counted at the end. ``envcheck --batch``
-and ``envcheck --slurm`` also check batch runs with three dummy jobs (see Batch Runs in
-:doc:`Overview` and :doc:`RunningAtUtah`).
+and ``envcheck --slurm`` also check batch runs with three dummy jobs (see
+:doc:`RunningThePipeline` and :doc:`RunningAtUtah`).
 
 Setting Up Calibration Files
 ----------------------------

@@ -608,7 +608,7 @@ would be copied. ``drp calibrations tag-pixelflats`` copies pixel flats into
 of the development set made with ``drp calibrations copy-calib-set`` (see :ref:`release-run`).
 
 Several epochs can be run as a batch, one job per epoch, through Slurm at Utah or on the
-current machine with ``--local`` (see :doc:`RunningAtUtah` and Batch Runs in :doc:`Overview`)::
+current machine with ``--local`` (see :doc:`RunningAtUtah` and :ref:`batch-runs`)::
 
     drp calibrations cluster --routine long-term --from-epochs -r <first>-<last>
     drp calibrations cluster --routine long-term --from-epochs -r <first>-<last> --local --np 4

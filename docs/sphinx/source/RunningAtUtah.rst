@@ -4,7 +4,7 @@ Running the DRP at Utah
 This page is for those who reduce many exposures, or whole epochs, on the Utah (CHPC)
 machines. ``drp cluster`` runs one ``drp run`` per exposure or night, either through the
 Slurm cluster or locally on one machine. The options it shares with local runs, the log
-directory and the exit codes are described under Batch Runs in :doc:`Overview`.
+directory and the exit codes are described under :ref:`batch-runs`.
 
 Setting Up
 ----------

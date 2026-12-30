@@ -12,7 +12,8 @@ This page is only a quick start. Everything else is in the documentation, in
 | Page | Content |
 |---|---|
 | [Installation](docs/sphinx/source/Installation.rst) | Installing and checking the DRP, step by step; contributing to it |
-| [Overview](docs/sphinx/source/Overview.rst) | The steps of a reduction, the options of `drp run`, batch runs |
+| [Overview](docs/sphinx/source/Overview.rst) | The steps of a reduction and its products |
+| [Running the pipeline](docs/sphinx/source/RunningThePipeline.rst) | Reducing exposures, the options of `drp run`, batch runs |
 | [Frame contents](docs/sphinx/source/FrameContents.rst) | What the final products, the lvmCFrame and the lvmSFrame, hold |
 | [Using the data](docs/sphinx/source/UsingTheData.rst) | Opening the spectra in Python, choosing fibers, maps, velocities |
 | [Data quality](docs/sphinx/source/DataQuality.rst) | Which exposures can be used, and how to check them |
