@@ -18,24 +18,39 @@ The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
 
 .. toctree::
    :maxdepth: 1
-   :caption: Contents
+   :caption: Using the Data
 
    intro
    UsingTheData
+   DataQuality
+   FrameContents
+   SummaryFile
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Running the DRP
+
    Installation
    DirectoryStructure
-   FrameContents
-   DataQuality
-   Overview
-   SkyMethods
-   GaiaData
-   SummaryFile
-   Calibration
-   FlatFieldCorrection
    RunningAtUtah
    ReleaseRun
-   CHANGELOG
+
+.. toctree::
+   :maxdepth: 1
+   :caption: How the DRP Works
+
+   Overview
+   Calibration
+   FlatFieldCorrection
+   SkyMethods
+   GaiaData
+
+.. toctree::
+   :maxdepth: 1
+   :caption: For Developers
+
    Developers
+   CHANGELOG
    api
 
 .. only:: with_api
