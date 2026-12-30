@@ -187,6 +187,28 @@ def test_calibrate_with_methods(monkeypatch):
     assert cframe._header["FLUXCAL"] == "MOD" and np.allclose(cframe._data, 40.0)
 
 
+def test_calibrate_with_methods_that_differ_between_channels(monkeypatch):
+    """ b calibrated with SCI, from the reference of the night, r with MOD and z with STD """
+    monkeypatch.setattr(sci.fluxcal, "TelluricCalculator", _FakeTelluric)
+    wave = np.array([5000., 6500., 8000.])
+    curves = {"mod": 2.0, "std": 3.0, "sci": 4.0}
+    tables = {key: Table({"STD1SEN": [v] * 3, "mean": [v] * 3, "rms": [0.0] * 3}) for key, v in curves.items()}
+    header = fits.Header({"FLUXCAL": "STD", "FLUXCALB": "SCI", "FLUXCALR": "MOD", "FLUXCALZ": "STD", "SCIK": 1.2, "SCIREFN": 60000,
+                          "BUNIT": "erg / (Angstrom s cm2)", "PWV_MED": 2.0, "SCIAM": 1.2, "SKYEAM": 1.3, "SKYWAM": 1.1})
+    counts = np.full((2, 3), 10.0)
+    # MOD, and SCI from the reference: divided by the telluric transmission, 0.5
+    cframe = sci.lvmCFrame(data=counts * [8.0, 4.0, 3.0], error=np.ones_like(counts), mask=np.zeros_like(counts, dtype=bool),
+                           header=header, wave=wave, lsf=np.ones((2, 3)),
+                           fluxcal_std=tables["std"], fluxcal_sci=tables["sci"], fluxcal_mod=tables["mod"])
+    assert sci.applied_method(header) == "b SCI, r MOD, z STD"
+    spectra, unavailable = sci.calibrate_with_methods(cframe, lsf=np.ones(3))
+    assert not unavailable
+    for method, value in (("MOD", 40.0), ("STD", 30.0), ("SCI", 80.0)):
+        assert np.allclose(spectra[method], value), method
+    swapped = cframe.swap_fluxcal("STD", inplace=False, lsf=np.ones(3))
+    assert {swapped._header[f"FLUXCAL{c}"] for c in ("", "B", "R", "Z")} == {"STD"}
+
+
 def test_fig_sensitivity_divides_by_mod():
     wave = np.linspace(3600, 9800, 100)
     curves = {"MOD": (np.full(100, 2.0), np.zeros(100)), "STD": (np.full(100, 3.0), np.zeros(100))}

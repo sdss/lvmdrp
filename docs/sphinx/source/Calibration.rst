@@ -667,7 +667,17 @@ levels:
 
 A calibration set holds only the masters, so with ``--calib-dir`` only these are checked; the notes
 of the build and its frame tables are read with ``-d``. The list reports problems, it does not stop
-a build or leave anything out. For values that differ from those of other frames or epochs, see
+a build or leave anything out.
+
+``create-tag`` and ``build-calib-set`` write the list of each epoch they copy masters of into the
+calibration set, beside the masters: ``<epoch>/lvm-mproblems-all.fits``. The reduction of a science
+exposure reads it, and sets the flag ``CALIBPROBLEM`` of the channels with an ``ERROR``; the header card
+``<channel> CALIB PROBLEM`` names the calibrations. A ``WARNING`` sets no flag. Without a list the check is
+not made. For a set made earlier, write the lists of all its epochs with::
+
+    drp calibrations qa-calib-problems --calib-dir <dir> --into-set
+
+For values that differ from those of other frames or epochs, see
 :ref:`calibration-quality`.
 
 .. _calibration-quality:

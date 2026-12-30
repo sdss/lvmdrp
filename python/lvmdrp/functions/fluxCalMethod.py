@@ -44,11 +44,17 @@ from lvmdrp import log
 
 from lvmdrp.core.plot import plt, create_subplots, save_fig
 from lvmdrp.core.constants import get_masters_dir
+from lvmdrp.qa import quality
+from lvmdrp.utils.bitmask import ChannelQuality
 
 description = "provides flux calibration tasks"
 
 # Default PWV value [mm] used when PWV calculation fails for all standard stars
 DEFAULT_PWV = 15.0
+
+# fewest good standard stars for STD and MOD, and for MOD if a camera is masked: its stars are lost in all channels
+MIN_STANDARDS = 8
+MIN_STANDARDS_MASKED = 6
 
 # Telluric-free continuum regions for PWV fitting (wavelengths in Angstroms)
 # Regions between these windows contain telluric absorption (O2, H2O bands)
@@ -374,6 +380,9 @@ def lost_light(in_rsss):
       unknown;
     - ``LITSCI``: SCI over MOD, the median of the channels; -999.9 if not measured.
 
+    'lost' and 'suspected' set the quality flags ``LIGHTLOST`` and ``LIGHTSUSPECT`` of the exposure;
+    for 'unknown' the check counts as not made.
+
     Parameters
     ----------
     in_rsss : list of str
@@ -430,6 +439,9 @@ def lost_light(in_rsss):
             hdr["LITFLAG"] = (flag, "light lost before the end: none, lost, suspected, unknown")
             hdr["LITTIME"] = (round(light, 1), "[s] time with light, from the standard stars")
             hdr["LITSCI"] = (round(ratio, 3) if np.isfinite(ratio) else -999.9, "SCI / MOD sensitivity, median of the channels")
+            if flag != "unknown":
+                quality.record(hdr, "LIGHTLOST", flag == "lost")
+                quality.record(hdr, "LIGHTSUSPECT", flag == "suspected")
     return flag
 
 
@@ -593,6 +605,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     expnum = fframe._header["EXPOSURE"]
     channel = fframe._header["CCD"]
     sci_secz = fframe._header["SCIAM"]
+    requested = method
 
     # set masked pixels to NaN
     fframe.apply_pixelmask()
@@ -677,6 +690,7 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
     if method == "NONE":
         log.info("skipping flux calibration")
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
+        quality.record(fframe._header, "FLUXCALNONE", True, channel)
         fframe.writeFitsData(out_fframe)
         return fframe
 
@@ -694,10 +708,10 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             log.warning("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             rss.add_header_comment("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             method = 'SCI'
-        # fall back to science field if less than 8 standard stars
-        elif (~np.isnan(sens_arr).all(axis=0)).sum() < 8:
-            log.warning("less than 8 good standard fibers, falling back to science field calibration")
-            rss.add_header_comment("less than 8 good standard fibers, falling back to science field calibration")
+        # fall back to science field if there are too few standard stars
+        elif (~np.isnan(sens_arr).all(axis=0)).sum() < MIN_STANDARDS:
+            log.warning(f"less than {MIN_STANDARDS} good standard fibers, falling back to science field calibration")
+            rss.add_header_comment(f"less than {MIN_STANDARDS} good standard fibers, falling back to science field calibration")
             method = "SCI"
 
     if method == 'MOD':
@@ -755,11 +769,11 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
             log.warning("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             rss.add_header_comment("all standard star sensitivities are <=0 or NaN, falling back to SCI stars")
             method = 'SCI'
-        # fall back to science field if less than 8 standard stars
-        elif (~np.isnan(sens_arr).all(axis=0)).sum() < 8:
+        # fall back to science field if there are too few standard stars
+        elif (~np.isnan(sens_arr).all(axis=0)).sum() < (min_standards := fframe._header.get("MODMIN", MIN_STANDARDS)):
             log.warning(f"{(~np.isnan(sens_arr).all(axis=0)).sum()} good standard fibers")
-            log.warning("less than 8 good standard fibers, falling back to science field calibration")
-            rss.add_header_comment("less than 8 good standard fibers, falling back to science field calibration")
+            log.warning(f"less than {min_standards} good standard fibers, falling back to science field calibration")
+            rss.add_header_comment(f"less than {min_standards} good standard fibers, falling back to science field calibration")
             method = "SCI"
 
     # fall back to science ifu field stars if above failed or if instructed to use this method
@@ -825,6 +839,18 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         rss.add_header_comment("template matching, standard and science field calibration yield unreliable average sensitivity, skipping flux calibration")
 
     fframe.setHdrValue("FLUXCAL", method, "flux calibration method")
+    quality.record(fframe._header, "FLUXCALNONE", method == "NONE", channel)
+    quality.record(fframe._header, "FLUXCALFALLBACK", method not in (requested, "NONE"), channel)
+    if reference is not None:
+        quality.record(fframe._header, "FLUXCALNOREF", f"FRREFN{channel.upper()}" not in fframe._header, channel)
+    if method == "MOD" or (method == "SCI" and sci_scaled):
+        pwv = fframe._header.get("PWV_MED", -999.9)
+        quality.record(fframe._header, "PWVDEFAULT", not (np.isfinite(pwv) and pwv > 0), channel)
+    if method == "MOD" and np.isfinite(error):
+        quality.record(fframe._header, "MODUNCERTAIN", round(error, 2) >= quality.MIN_UNCERTAIN_MOD_ERROR, channel)
+    if method == "SCI" and f"SCIFLG{channel.upper()}" in fframe._header:
+        quality.record(fframe._header, "SCIUNRELIABLE",
+                       fframe._header[f"SCIFLG{channel.upper()}"] == "unreliable", channel)
 
     if method == "SCI" and fframe._header.get(f"SCIFLG{channel.upper()}") == "unreliable":
         log.warning(f"the SCI flux calibration applied in {channel} is unreliable")
@@ -923,6 +949,22 @@ def logscale_to_linear(wl_regular, wl_log, flux_log, shift=0):
     #print(np.exp(wl_log[rec]+shift))
     flux = np.interp(wl_regular, np.exp(wl_log[rec]+shift), flux_log[rec])
     return flux
+
+def _min_standards(in_rss):
+    """Fewest standard stars for MOD in an exposure: fewer if a camera is masked because it lacks a calibration
+
+    Parameters
+    ----------
+    in_rss : list of str
+        the files of the three channels; a camera masked in one of them costs its stars in all
+    """
+    for path in in_rss:
+        header = fits.getheader(path)
+        flags, _ = quality.read(header, header["CCD"][0].lower())
+        if ChannelQuality.CALIBMISSING in flags:
+            return MIN_STANDARDS_MASKED
+    return MIN_STANDARDS
+
 
 def prepare_spec(in_rss, width=3):
     '''
@@ -1030,8 +1072,9 @@ def prepare_spec(in_rss, width=3):
             error_tmp = rss_tmp._error[fibidx[0], :]
             lsf_tmp = rss_tmp._lsf[fibidx[0], :]
             # check_bad_fluxes[f'fiber_{b}'].append(fiber)
-            if np.nanmean(spec_tmp) < 100:
-                log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
+            # without any data if its camera is masked
+            if not np.isfinite(spec_tmp).any() or np.nanmean(spec_tmp) < 100:
+                log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e- or is masked, skipping")
                 # check_bad_fluxes[f'good_flux_{b}'].append(False)
                 if b > 0:
                     for ind_b in range(b):
@@ -1045,6 +1088,7 @@ def prepare_spec(in_rss, width=3):
                         del std_errors_all_bands[ind_b][idx]
                         del lsf_all_bands[ind_b][idx]
                         del std_spectra_all_bands[ind_b][idx]
+                        del std_spectra_orig_all_bands[ind_b][idx]
                         del gaia_ids_all_bands[ind_b][idx]
                         del nns_all_bands[ind_b][idx]
                 # #rss.add_header_comment(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
@@ -1117,6 +1161,9 @@ def prepare_spec(in_rss, width=3):
         fibers_all_bands.append(fibers)
         gaia_ids_all_bands.append(gaia_ids)
         nns_all_bands.append(nns)
+
+    # the stars left, in the order of the spectra
+    stds = [s for s in stds if s[1] in fibers]
 
     return (
         w,
@@ -1486,6 +1533,8 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
 
     GAIA_CACHE_DIR = "./" if GAIA_CACHE_DIR is None else GAIA_CACHE_DIR
     log.info(f"Using Gaia CACHE DIR '{GAIA_CACHE_DIR}'")
+
+    min_standards = _min_standards(in_rss)
 
     # Prepare the spectra
     (w, nns, gaia_ids, fibers, std_spectra_all_bands, normalized_spectra_unconv_all_bands,
@@ -1894,6 +1943,7 @@ def model_selection(in_rss, GAIA_CACHE_DIR=None, width=3, plot=True):
         pwv_mean_err = -999.9 if np.isnan(pwv_mean_err) else pwv_mean_err
         pwv_median_err = -999.9 if np.isnan(pwv_median_err) else pwv_median_err
 
+        rss.setHdrValue("MODMIN", min_standards, "fewest standard stars for MOD")
         rss.setHdrValue("PWV_MEAN", pwv_mean, "Mean PWV value (-999.9 if failed)")
         rss.setHdrValue("PWV_MED", pwv_median, "Median PWV value (-999.9 if failed)")
         rss.setHdrValue("PWV_STD", pwv_std, "Std dev of PWV (-999.9 if failed)")
@@ -2304,9 +2354,10 @@ def standard_sensitivity(stds, rss, GAIA_CACHE_DIR, ext, res, plot=False, width=
         # subtract sky spectrum and divide by exptime
         spec = rss._data[fibidx[0], :]
         # lsf = rss._lsf[fibidx[0], :]
-        if np.nanmean(spec) < 100:
-            log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
-            rss.add_header_comment(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e-, skipping")
+        # without any data if its camera is masked
+        if not np.isfinite(spec).any() or np.nanmean(spec) < 100:
+            log.warning(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e- or is masked, skipping")
+            rss.add_header_comment(f"fiber {fiber} @ {fibidx[0]} has counts < 100 e- or is masked, skipping")
             continue
 
         spec = (rss._data[fibidx[0],:] - master_sky._data[fibidx[0],:])/exptime  #TODO: check exptime?

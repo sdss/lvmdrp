@@ -291,6 +291,22 @@ def test_tag_epoch_masters_replaces_links(source_set, tmp_path):
     assert 'epoch 60465: copied from cstag1: bias, centroids' in (out / 'README.txt').read_text()
     assert not any(calibset.check_calibration_set(str(out)).values())
     assert calibset.read_manifest(str(out))[os.path.join('60465', 'lvm-mwave-z3.fits')]['type'] == 'file'
+    # with the list of problems of the epoch
+    assert os.path.join('60465', 'lvm-mproblems-all.fits') in calibset.read_manifest(str(out))
+
+
+def test_old_list_of_problems_is_removed_if_no_new_one(source_set, tmp_path, monkeypatch):
+    from lvmdrp.qa import calib_problems
+    (source_set / '60465' / 'lvm-mproblems-all.fits').write_text('of the old masters')
+    out = _linked_set(source_set, tmp_path)
+    _reduction_masters('cstag7', 60465, kinds=calibset.TAG_MASTERS)
+    def fails(*args, **kwargs):
+        raise OSError('no')
+    monkeypatch.setattr(calib_problems, 'write_set_problems', fails)
+    assert len(calibset.tag_epoch_masters(str(out), 'cstag7', 60465)['copied']) == 57
+    assert not os.path.lexists(out / '60465' / 'lvm-mproblems-all.fits')
+    assert (source_set / '60465' / 'lvm-mproblems-all.fits').read_text() == 'of the old masters'
+    assert not any(calibset.check_calibration_set(str(out)).values())
 
 
 def test_tag_epoch_masters_refuses_sandbox_calib(source_set, monkeypatch):
@@ -430,3 +446,32 @@ def test_copy_calibration_set_checks(source_set, tmp_path):
     os.remove(source_set / '60511' / 'lvm-mbias-b2.fits')
     with pytest.raises(FileNotFoundError, match='broken'):
         calibset.copy_calibration_set(str(tmp_path / 'c3'), source_dir=str(out), accept_changes=True)
+
+
+def test_epochs_that_are_links_to_directories(source_set, tmp_path):
+    """ what is written into such an epoch stays in the set, and doesn't reach the set the link leads to """
+    before = {p: p.read_text() for p in source_set.rglob('*') if p.is_file()}
+
+    def linked_set(name):
+        middle = tmp_path / name
+        middle.mkdir()
+        for epoch in ('60465', '60511'):
+            os.symlink(source_set / epoch, middle / epoch)
+        return middle
+
+    # the lists of problems
+    out = linked_set('calib_lists')
+    assert len(calibset.write_problem_lists(str(out))) == 2
+    for epoch in ('60465', '60511'):
+        assert not os.path.islink(out / epoch) and (out / epoch / 'lvm-mproblems-all.fits').is_file()
+        assert os.path.islink(out / epoch / 'lvm-mbias-b1.fits')
+        assert (out / epoch / 'lvm-mbias-b1.fits').read_text() == 'master'
+    # masters copied by create-tag, and by build-calib-set
+    _stage1_flats('cstest16', 60465)
+    tagged, built = linked_set('calib_tagged'), tmp_path / 'calib_built'
+    calibset.tag_epoch_masters(str(tagged), 'cstest16', 60465, ('fiberflat_twilight',))
+    calibset.build_calibration_set(str(built), source_dir=str(linked_set('calib_middle2')), flats_from='cstest16')
+    for out in (tagged, built):
+        assert (out / '60465' / 'lvm-mfiberflat_twilight-r.fits').read_text() == 'new flat 60465 r'
+        assert os.path.islink(out / '60511')      # nothing was written there
+    assert {p: p.read_text() for p in source_set.rglob('*') if p.is_file()} == before

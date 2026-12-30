@@ -32,17 +32,21 @@ from lvmdrp.functions.imageMethod import (preproc_raw_frame, create_master_frame
                                           extract_spectra)
 
 from lvmdrp.functions.rssMethod import (determine_wavelength_solution, create_pixel_table, apply_fiberflat,
+                                        mask_uncalibrated_cameras,
                                         resample_wavelength, shift_wave_skylines, join_spec_channels, stack_spectrographs)
 from lvmdrp.functions.skyMethod import combine_skies, quick_sky_subtraction
 from lvmdrp.functions.flatgradient import measure_cframe, correct_cframe, correct_frames, record_no_correction
 from lvmdrp.core import fluxcal, fluxref
 from lvmdrp.functions.fluxCalMethod import fluxcal_standard_stars, fluxcal_sci_ifu_stars, apply_fluxcal, model_selection, \
     sci_common_factor, reference_check, lost_light, choose_field_stars
+from lvmdrp.utils import stopped
 from lvmdrp.utils.metadata import (get_frames_metadata, update_metadata, get_master_metadata, extract_metadata,
                                    get_analog_groups, match_master_metadata, create_master_path,
                                    update_summary_file, convert_h5_to_fits, drpall_path)
 from lvmdrp.utils.excludes import load_excludes, remove_excluded_frames
 from lvmdrp.utils.convert import tileid_grp
+from lvmdrp.qa.calib_problems import PROBLEMS_LIST, channel_errors
+from lvmdrp.qa.quality import record_calibration_problems
 from lvmdrp.utils.paths import get_master_mjd, mjd_from_expnum, get_calib_paths, group_calib_paths
 from lvmdrp.utils.timer import Timer
 
@@ -1354,6 +1358,19 @@ def reduce_1d(mjd, calibrations, expnums=None, cameras=CAMERAS, replace_with_nan
                 create_pixel_table(in_rss=xframe_path, out_rss=wframe_path, in_waves=mwave_paths, in_lsfs=mlsf_paths)
 
 
+def _check_calibrations(calibs: dict, skip_2d: bool = False, skip_1d: bool = False, skip_wavecal: bool = False):
+    """ Stops the reduction if a kind of calibration needed is missing for all cameras or channels.
+
+    ``calibs`` are the paths of :func:`lvmdrp.utils.paths.get_calib_paths`; the steps skipped need none.
+    """
+    needed = [] if skip_2d else ["bias", "pixflat", "pixmask"]
+    needed += [] if skip_1d else ["centroids", "sigmas"]
+    needed += [] if skip_wavecal else ["wave", "lsf", "fiberflat_twilight"]
+    missing = [kind for kind in needed if not any(os.path.isfile(file) for file in calibs.get(kind, {}).values())]
+    if missing:
+        raise stopped.ReductionStopped(f"no calibration files for any camera: {', '.join(missing)}")
+
+
 def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal_method: str = 'MOD',
                       skip_waveres: bool = False, skip_fluxcal: bool = False,
                       fluxcal_reference: Optional[str] = None) -> Optional[lvmCFrame]:
@@ -1422,8 +1439,7 @@ def _frames_to_cframe(expnum: int, mjd: int, tileid: int, imagetyp: str, fluxcal
     # stitch channels
     fframe_paths = sorted(path.expand('lvm_frame', mjd=mjd, tileid=tileid, drpver=drpver, kind='FFrame-?', expnum=expnum))
     if len(fframe_paths) == 0:
-        log.error('No fframe files found.  Cannot join spectrograph channels. Exiting pipeline.')
-        return None
+        raise stopped.ReductionStopped('no lvmFFrame files, the channels cannot be joined')
 
     with Timer(name=f'Join Channels {expnum}', logger=log.info):
         cframe = join_spec_channels(in_fframes=fframe_paths, out_cframe=None, use_weights=True)
@@ -1574,6 +1590,11 @@ def science_reduction(expnum: int,
     for r in pformat(calibs).split("\n"):
         log.info(r)
 
+    # a wrong setup rather than a problem of one camera (a camera that lacks a file is masked)
+    _check_calibrations(calibs, skip_2d=skip_2d, skip_1d=skip_1d, skip_wavecal=skip_wavecal)
+    if fibermap is None and not skip_2d:
+        raise stopped.ReductionStopped('no fiber table: lvmcore has no metrology/lvm_fiducial_fibermap.yaml')
+
     # make sure only one exposure number is being reduced
     # sci_metadata.query("expnum == @sci_expnum", inplace=True)
     sci_metadata.sort_values("camera", inplace=True)
@@ -1622,6 +1643,10 @@ def science_reduction(expnum: int,
         mwave_groups = group_calib_paths(calibs["wave"])
         mlsf_groups = group_calib_paths(calibs["lsf"])
 
+        calib_errors = channel_errors(os.path.join(os.path.dirname(calibs["wave"]["b1"]), PROBLEMS_LIST))
+        if calib_errors is None:
+            log.warning(f"no list of problems for the calibrations of epoch {cals_mjd}")
+        masked = []
         for channel in "brz":
             xsci_paths = sorted(path.expand('lvm_anc', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
                                             kind='x', camera=f'{channel}[123]', imagetype=sci_imagetyp, expnum=expnum))
@@ -1639,8 +1664,7 @@ def science_reduction(expnum: int,
             with Timer(name='Stack Spectrographs '+xsci_path, logger=log.info):
                 stack_spectrographs(in_rsss=xsci_paths, out_rss=xsci_path)
             if not os.path.exists(xsci_path):
-                log.error(f'No stacked file found: {xsci_path}. Skipping remaining pipeline.')
-                return
+                raise stopped.ReductionStopped(f'no stacked file {os.path.basename(xsci_path)}')
 
             # wavelength calibrate
             with Timer(name='Wavelengths '+wsci_path, logger=log.info):
@@ -1653,6 +1677,15 @@ def science_reduction(expnum: int,
             # correct thermal shift in wavelength direction
             with Timer(name='Thermal Shifts '+frame_path, logger=log.info):
                 shift_wave_skylines(in_frame=frame_path, out_frame=frame_path)
+
+            # what is known to be wrong with the calibrations of the epoch
+            with fits.open(frame_path, mode="update") as frame:
+                record_calibration_problems(frame[0].header, calib_errors, channel)
+
+            # cameras without all their calibrations
+            masked += mask_uncalibrated_cameras(frame_path)
+        if len(masked) == len(CAMERAS):
+            raise stopped.ReductionStopped('no camera has its bias, pixel flat, pixel mask and gain')
 
     # the correction of the lvmFrames for the large-scale flat-field error (#268)
     frame_paths = {channel: path.full('lvm_frame', mjd=sci_mjd, tileid=sci_tileid, drpver=drpver,
@@ -1695,8 +1728,7 @@ def science_reduction(expnum: int,
 
     if from_cframe:
         if not os.path.isfile(cframe_path):
-            log.error(f"no lvmCFrame to start from: {cframe_path}")
-            return
+            raise stopped.ReductionStopped(f'no lvmCFrame to start from: {os.path.basename(cframe_path)}')
         cframe = lvmCFrame.from_file(cframe_path)
         if 'HIERARCH SKYPLANE Z GX' not in cframe._header:
             with Timer(name='Sky-line planes '+cframe_path, logger=log.info):
@@ -2055,7 +2087,11 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
             kwargs = dict(get_config_options('reduction_steps.science_reduction'))
             if sky_method is not None:
                 kwargs['skymethod'] = sky_method
+            # a trial that writes other files, or options that exclude each other, say nothing about the exposures
+            record = not new_cframe and not (from_cframe and from_frame)
             for expnum in sci['expnum'].unique():
+                if record:
+                    stopped.started(drpver, tileid, mjd, expnum)
                 with Timer(name=f'Reduction EXPNUM {expnum}', logger=log.info):
                     try:
                         completed = science_reduction(expnum,
@@ -2085,18 +2121,58 @@ def run_drp(mjd: Union[int, str, list], expnum: Union[int, str, list] = None,
                         update_error_file(tileid, mjd, expnum, trace)
                         log.info(f"the log file can be found here: {logfile_path}")
                         outcomes[int(expnum)] = 'failed'
+                        if record:
+                            _summarize_stopped(tileid, mjd, expnum, e, skip_drpall=skip_drpall, cframe=skip_skysub)
                         continue
                     if completed is True:
                         outcomes[int(expnum)] = 'done'
+                        if record:
+                            stopped.finished(drpver, tileid, expnum)
                     else:
                         log.error(f'the reduction of exposure {expnum} stopped before its end')
                         outcomes[int(expnum)] = 'failed'
+                        if record:
+                            _summarize_stopped(tileid, mjd, expnum, stopped.ReductionStopped('stopped before its end, see the log'),
+                                               skip_drpall=skip_drpall, cframe=skip_skysub)
 
         # create done status on successful run
         if not status_file_exists(tileid, mjd, status='error'):
             create_status_file(tileid, mjd, status='done')
 
     return outcomes
+
+
+def _calib_epoch(mjd: int) -> int:
+    """ The calibration epoch of a night, -999 if there is none (which may be why an exposure stopped) """
+    try:
+        return int(get_master_mjd(mjd))
+    except Exception:
+        return -999
+
+
+def _summarize_stopped(tileid: int, mjd: int, expnum: int, error: Exception, skip_drpall: bool = False,
+                       cframe: bool = False):
+    """ Records why the reduction of an exposure stopped, on disk and in the drpall
+
+    Parameters
+    ----------
+    tileid, mjd, expnum : int
+        the exposure
+    error : Exception
+        what stopped it
+    skip_drpall : bool, optional
+        leave the drpall as it is; ``drp summary`` adds the row later, by default False
+    cframe : bool, optional
+        the summary of the lvmCFrames (a run without sky subtraction), by default False
+    """
+    reason = stopped.stopped(drpver, tileid, mjd, expnum, error)
+    if skip_drpall:
+        return
+    try:
+        update_summary_file(None, tileid=tileid, mjd=mjd, expnum=expnum, master_mjd=_calib_epoch(mjd),
+                            stopped=reason, cframe=cframe)
+    except Exception as err:
+        log.error(f"could not add the stopped exposure {expnum} to the drpall: {err}")
 
 
 def _science_expnums(frames: pd.DataFrame) -> set:
@@ -2202,8 +2278,22 @@ def create_drpall(drp_version: str = None, overwrite: bool = False, output_dir: 
             failed.append(sframe_path)
             continue
 
+    # exposures whose last reduction did not finish; an lvmSFrame of theirs is from an earlier one
+    records = stopped.read_records(drp_version)
+    nstopped = 0
+    for record in records:
+        try:
+            update_summary_file(None, tileid=record['tileid'], mjd=record['mjd'], expnum=record['expnum'],
+                                master_mjd=_calib_epoch(record['mjd']), drpver=drp_version, output_dir=output_dir,
+                                stopped=record['reason'], cframe=cframe)
+            nstopped += 1
+        except Exception as e:
+            log.error(f"while adding the stopped exposure {record['expnum']} to the drpall: {e}")
+    if records:
+        log.warning(f"{nstopped} exposures whose reduction did not finish (column `stopped`)")
+
     log.info(f"finished summarizing {nframes-nfailed} lvm{kind}s in {drpall_h5}")
-    if nfailed == nframes:
+    if nfailed == nframes and not nstopped:
         log.error("all attempted frames failed:")
         log.error(f"{failed = }")
         return

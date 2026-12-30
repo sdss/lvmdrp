@@ -8,6 +8,8 @@ import pytest
 from astropy.io import fits
 from astropy.table import Table
 
+from lvmdrp.utils.stopped import ReductionStopped
+from lvmdrp.utils.bitmask import ChannelQuality
 from lvmdrp.core.rss import RSS
 from lvmdrp.functions import flatgradient as fg
 
@@ -139,6 +141,17 @@ def test_fit_plane_too_few_fibers():
     rng = np.random.default_rng(4)
     x, y = _positions(50, rng)
     assert fg.fit_plane(x, y, np.ones(50), np.ones(50, dtype=int)) is None
+
+
+def test_fit_plane_without_a_spectrograph():
+    """ a masked camera leaves its factor undetermined, so there is no result """
+    rng = np.random.default_rng(5)
+    x, y = _positions(1500, rng)
+    spec = rng.integers(1, 4, size=1500)
+    z = 50.0 * _throughput(x, y, spec) * (1 + 0.01 * rng.standard_normal(1500))
+    assert fg.fit_plane(x, y, z, spec) is not None
+    for lost in (1, 2, 3):
+        assert fg.fit_plane(x, y, np.where(spec == lost, np.nan, z), spec) is None
 
 
 def test_sky_fiber_factors():
@@ -405,6 +418,14 @@ def test_select_exposures():
     keep = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
     assert not keep[:6].any()
     assert keep[6:].mean() > 0.97
+    # flags of the flux calibration leave an exposure in; saturation, in any channel, does not
+    table['drpqual'] = 1
+    for ch in 'brz':
+        table[f'drpqual_{ch}'] = ChannelQuality.FLUXCALFALLBACK.value
+    table.loc[0, 'drpqual_r'] |= ChannelQuality.SATURATED.value
+    again = fg.select_exposures(table, 'z', fg.assign_epochs(table['mjd'], EPOCHS))
+    assert not again[0]
+    assert (again[1:] == keep[1:]).all()
 
 
 def test_fit_flat_model_too_few_exposures():
@@ -649,7 +670,8 @@ def from_cframe_run(tmp_path, monkeypatch):
 def test_science_reduction_from_cframe(from_cframe_run):
     main, calls, frames = from_cframe_run
     # no lvmCFrame yet: stops, nothing written
-    assert main.science_reduction(44604, from_cframe=True) is None
+    with pytest.raises(ReductionStopped, match='no lvmCFrame'):
+        main.science_reduction(44604, from_cframe=True)
     assert calls == []
     open(frames['CFrame'], 'w').close()
     # not corrected by default; written in place, then sky subtraction and drpall from it

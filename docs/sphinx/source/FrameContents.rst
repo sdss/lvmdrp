@@ -31,13 +31,14 @@ The CFrame
        fiber, science and sky alike, still holds the sky it saw. Each channel is
        calibrated with the sensitivity named by its card (``FLUXCALB``,
        ``FLUXCALR``, ``FLUXCALZ``: ``STD``, ``SCI`` or ``MOD``), corrected for
-       atmospheric extinction (and, for ``MOD``, telluric absorption) at the airmass of the telescope that observed the fiber:
+       atmospheric extinction (and, for ``MOD`` and for ``SCI`` from the reference curve, telluric absorption) at the airmass of the telescope that observed the fiber:
        ``SCIAM`` for the science fibers, ``SKYEAM`` and ``SKYWAM`` for the SkyE
        and SkyW fibers, and ``STDnAM`` for the fiber of standard star *n*
        (``EXTAMCON = ROW``; frames without that card have every fiber at the
        science airmass). It is divided by each fiber's own exposure time: the
        exposure time for the science and sky fibers, and ``STDnEXP`` for the fiber
-       of standard star *n*. A channel with ``NONE`` is in electron / (Å s).
+       of standard star *n*. A channel with ``NONE`` is masked if another
+       channel is calibrated; if none is, the frame is in electron / (Å s).
        Pixels flagged in ``MASK`` are NaN.
    * - ``IVAR``
      - The inverse variance of ``FLUX``.
@@ -65,8 +66,8 @@ The CFrame
    * - ``SLITMAP``
      - One row per fiber: ``fiberid``, ``spectrographid``, ``telescope`` (``Sci``,
        ``SkyE``, ``SkyW`` or ``Spec`` for the standard stars), ``targettype``,
-       ``fibstatus``, the fiber's ``ra`` and ``dec``, and its place in the IFU and
-       on the slit.
+       ``fibstatus``, the fiber's ``ra`` and ``dec``, its place in the IFU and
+       on the slit, and ``drpqual``, its quality flags (see :ref:`summary-quality-flags`).
 
 ``fibstatus`` is 0 for a good fiber, 1 dead, 2 low throughput, 3 repaired,
 4 short, and 5 for a fiber with no usable data in the exposure (its row is NaN and

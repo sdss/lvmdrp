@@ -27,7 +27,7 @@ from lvmdrp.core import fit_profile as fp
 from lvmdrp import log, DRP_COMMIT, __version__ as DRPVER
 from lvmdrp.core.constants import LVM_REFERENCE_COLUMN, LVM_NFIBERS, LVM_NBLOCKS, LVM_BLOCKSIZE
 from lvmdrp.utils.decorators import skip_on_missing_input_path, drop_missing_input_paths
-from lvmdrp.utils.bitmask import QualityFlag
+from lvmdrp.qa import quality
 from lvmdrp.core.fiberrows import _read_fiber_ypix
 from lvmdrp.core.image import (
     Image,
@@ -46,11 +46,14 @@ from lvmdrp.core.spectrum1d import _spec_from_lines, _cross_match
 from lvmdrp.core.tracemask import TraceMask
 from lvmdrp.utils.bench_temperature import add_bench_temperatures
 from lvmdrp.utils.hdrfix import apply_hdrfix
+from lvmdrp.utils.stopped import ReductionStopped
 from lvmdrp.utils.convert import dateobs_to_sjd, correct_sjd
 from lvmdrp.utils.timer import Timer
 
 
 NQUADS = 4
+# largest value the 16-bit raw frames can hold [ADU]
+SATURATION_LEVEL = 2**16 - 1
 DEFAULT_IMAGETYP = "object"
 DEFAULT_TRIMSEC = [
     "[1:2043, 2041:4080]",
@@ -342,7 +345,10 @@ def _fix_fiber_thermal_shifts(image, trace_cent, trace_width=None, trace_amp=Non
     sg_col = numpy.nan_to_num(bn.nanstd(column_shifts, axis=0))
 
     # replace shifts far from the shift of the camera, or measured in too few columns
-    mu_blk_th = numpy.where(good_columns.sum(axis=1) >= 0.5 * len(columns), mu_blk, mu)
+    substituted = good_columns.sum(axis=1) < 0.5 * len(columns)
+    mu_blk_th = numpy.where(substituted, mu, mu_blk)
+    if per_block:
+        quality.record_block_shifts(image._header, image._slitmap, substituted, channel, specid)
     mu_col_th = numpy.where(numpy.abs(mu_col - mu) <= max_departure, mu_col, mu)
 
     # report thresholded shifts
@@ -1547,12 +1553,20 @@ def preproc_raw_frame(
         org_img._header = apply_hdrfix(sjd, hdr=org_img._header) or org_img._header
     except ValueError as e:
         log.error(f"cannot apply header fix: {e}")
+        # a science exposure may then have a wrong target or be marked as bad without our knowing
+        if str(assume_imagetyp or org_img._header.get("IMAGETYP")).lower() == "object":
+            raise ReductionStopped(f"cannot apply the header fixes: {e}") from e
     else:
         # temperatures of the science telescope bench: a recorded value is never replaced
         add_bench_temperatures(org_img._header, sjd)
 
     org_header = org_img.getHeader()
     camera = org_header["CCD"]
+
+    # whether a value is missing in the header and a default is used
+    header_default = False
+    # what a science frame can't do without
+    missing = []
 
     # assume imagetyp or not
     if assume_imagetyp:
@@ -1564,6 +1578,7 @@ def preproc_raw_frame(
             f"IMAGETYP not found in header. Assuming IMAGETYP = {DEFAULT_IMAGETYP}"
         )
         org_header["IMAGETYP"] = DEFAULT_IMAGETYP
+        header_default = True
     else:
         log.info(f"using header IMAGETYP = '{org_header['IMAGETYP']}'")
 
@@ -1579,6 +1594,7 @@ def preproc_raw_frame(
         log.warning(f"assuming TRIMSEC = {DEFAULT_TRIMSEC}")
         org_img.add_header_comment(f"assuming default TRIMSEC = {DEFAULT_TRIMSEC}")
         sc_sections = DEFAULT_TRIMSEC
+        header_default = True
     else:
         sc_sections = list(org_header["TRIMSEC?"].values())
         log.info(f"using header TRIMSEC = {sc_sections}")
@@ -1591,6 +1607,7 @@ def preproc_raw_frame(
         log.warning(f"assuming BIASSEC = {DEFAULT_BIASSEC}")
         org_img.add_header_comment(f"assuming default BIASSEC = {DEFAULT_BIASSEC}")
         os_sections = DEFAULT_BIASSEC
+        header_default = True
     else:
         os_sections = list(org_header["BIASSEC?"].values())
         log.info(f"using header BIASSEC = {os_sections}")
@@ -1601,8 +1618,10 @@ def preproc_raw_frame(
         log.info(f"using given GAIN = {assume_gain} (e-/ADU)")
         gain = numpy.asarray(assume_gain)
     elif not org_header[f"{gain_prefix}?"]:
-        log.warning(f"assuming GAIN = {gain.tolist()} (e-/ADU)")
+        log.error(f"no GAIN in the header, assuming {gain.tolist()} (e-/ADU)")
+        missing.append('gain')
         org_img.add_header_comment(f"assuming default GAINs = {gain.tolist()}")
+        header_default = True
     else:
         # gain = numpy.asarray(DEFAULT_GAIN[org_header["CCD"]])
         gain = numpy.asarray([org_header[f"{gain_prefix}{iquad+1}"] for iquad in range(NQUADS)])
@@ -1615,10 +1634,13 @@ def preproc_raw_frame(
     os_bias_med, os_bias_std = numpy.zeros(NQUADS), numpy.zeros(NQUADS)
     sc_quads, os_quads = [], []
     os_profiles, os_models = [], []
+    nsaturated = 0
     # process each quadrant
     for i, (sc_xy, os_xy) in enumerate(zip(sc_sections, os_sections)):
         # get overscan and science quadrant & convert to electron
         sc_quad = org_img.getSection(section=sc_xy)
+        # count the saturated pixels in the raw values, before the overscan is subtracted
+        nsaturated += int((sc_quad._data >= SATURATION_LEVEL).sum())
         os_quad = org_img.getSection(section=os_xy)
         # subtract overscan bias from image if requested
         if subtract_overscan:
@@ -1664,6 +1686,7 @@ def preproc_raw_frame(
     elif not org_header[f"{rdnoise_prefix}?"]:
         log.warning(f"assuming RDNOISE = {rdnoise.tolist()} (e-)")
         org_img.add_header_comment(f"assuming RDNOISE = {rdnoise.tolist()} (e-)")
+        header_default = True
     else:
         rdnoise = numpy.asarray([org_header[f"{rdnoise_prefix}{iquad+1}"] for iquad in range(NQUADS)])
 
@@ -1735,14 +1758,14 @@ def preproc_raw_frame(
         log.info(f"loading master pixel mask from {os.path.basename(in_mask)}")
         master_mask = loadImage(in_mask)._mask.astype(bool)
     else:
+        if not in_mask:
+            missing.append('pixel mask')
         master_mask = numpy.zeros_like(proc_img._data, dtype=bool)
 
     # create pixel mask on the original image
     log.info("building pixel mask")
     proc_img._mask = master_mask
-    # convert temp image to ADU for saturated pixel masking
-    saturated_mask = proc_img._data >= 2**16
-    proc_img._mask |= saturated_mask
+    # NOTE: saturated pixels are counted for the quality flag, but not masked
 
     # NOTE: this is a patch to mask first/last 3 columns as they don't have any useful data
     proc_img._mask[:, :3] |= True
@@ -1758,10 +1781,13 @@ def preproc_raw_frame(
         proc_img.apply_pixelmask()
 
     # update data reduction quality flag
-    drpqual = QualityFlag(0)
-    if saturated_mask.sum() / proc_img._mask.size > 0.01:
-        drpqual += "SATURATED"
-    proc_img.setHdrValue("DRPQUAL", value=drpqual.value, comment="data reduction quality flag")
+    log.info(f"{nsaturated} ({nsaturated / proc_img._mask.size * 100:.2g} %) pixels saturated")
+    quality.start(proc_img._header)
+    quality.record(proc_img._header, "SATURATED",
+                   nsaturated / proc_img._mask.size > quality.MAX_SATURATED_FRACTION, camera[0])
+    quality.record(proc_img._header, "RAWBAD", proc_img._header.get("QAQUAL", "GOOD") != "GOOD")
+    quality.record(proc_img._header, "HDRDEFAULT", header_default)
+    quality.record_missing_calibrations(proc_img._header, missing)
 
     # set drp tag version
     proc_img.setHdrValue("DRPVER", DRPVER, comment='data reduction pipeline software tag')
@@ -2080,6 +2106,10 @@ def detrend_frame(
     else:
         log.warning("no slitmap information to be added")
         detrended_img.add_header_comment("no slitmap information to be added")
+
+    # a science frame that lacks a calibration is masked in the lvmFrame
+    missing = [name for name, file in (("bias", in_bias), ("pixel flat", in_pixelflat)) if not file or not os.path.isfile(file)]
+    quality.record_missing_calibrations(detrended_img._header, missing, detrended_img._slitmap)
 
     # add calibrations used to header
     detrended_img.add_header_comment(f"{in_bias}, bias used for {camera}")
