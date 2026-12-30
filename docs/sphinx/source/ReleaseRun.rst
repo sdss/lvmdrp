@@ -130,7 +130,9 @@ set with ``drp calibrations create-tag``). A release is then made in four steps.
    release run starts (``drp calibrations create-tag``). The final tests write into
    ``redux/<version>`` too: move their products away before the release run starts.
 
-3. **Tag the commit** and check it out where the release is run, with the lvmcore commit
+3. **Finish the change log and tag the commit.** ``CHANGELOG.rst`` gets a section with the changes of the
+   release and its date, and ``docs/sphinx/source/CHANGELOG.rst`` a short account of what it changed for those who use
+   the spectra. Then tag the commit and check it out where the release is run, with the lvmcore commit
    chosen for the release.
 
 4. **Move the development branch to the next version** (the last column of the table). The

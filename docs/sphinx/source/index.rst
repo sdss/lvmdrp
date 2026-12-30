@@ -24,6 +24,7 @@ The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
    DataQuality
    FrameContents
    SummaryFile
+   CHANGELOG
 
 .. toctree::
    :maxdepth: 1
@@ -50,7 +51,6 @@ The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
    :caption: For Developers
 
    Developers
-   CHANGELOG
    api
 
 .. only:: with_api
