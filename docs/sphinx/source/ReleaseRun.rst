@@ -65,7 +65,7 @@ Changing the Version and the Configuration
 
 Three settings change together, in two files: the package version in ``setup.cfg``, and
 the calibration set and the label in ``python/lvmdrp/etc/lvmdrp.yaml``. They have one value
-on the development branch, another in the commit that is tagged for the release, and a third
+on the development branch, another once the release is prepared, and a third
 on the development branch once the release is made (``<next>`` is the next version):
 
 .. list-table::
@@ -73,8 +73,8 @@ on the development branch once the release is made (``<next>`` is the next versi
    :widths: 22 26 26 26
 
    * - Setting
-     - Development, before the release
-     - The tagged release commit
+     - Development, before the release is prepared
+     - The release, from its preparation on
      - Development, after the release
    * - ``version`` in ``setup.cfg``
      - ``<version>dev``
@@ -113,8 +113,10 @@ set with ``drp calibrations create-tag``). A release is then made in four steps.
    ``README.txt`` and a ``MANIFEST.csv`` with the checksum of every file. The copy stops if
    the development set differs from its own manifest (something changed underneath it).
 
-2. **Change the version and the configuration in the commit to be tagged** (the middle
-   column of the table above). In ``python/lvmdrp/etc/lvmdrp.yaml``::
+2. **Change the version and the configuration** (the middle column of the table above), in a
+   pull request to the development branch, before the last calibrations are built and the final
+   tests are made, so that both are done with the settings of the release. The tag comes later
+   (step 3) and changes nothing. In ``python/lvmdrp/etc/lvmdrp.yaml``::
 
        calib_dir: sandbox/calib_<version>
        drpver: <version>
@@ -124,7 +126,9 @@ set with ``drp calibrations create-tag``). A release is then made in four steps.
        version = <version>
 
    ``drp get-calibs`` on any computer then downloads the release set, and every product
-   names it in ``CALIBDIR``.
+   names it in ``CALIBDIR``. New masters may still be copied into the release set until the
+   release run starts (``drp calibrations create-tag``). The final tests write into
+   ``redux/<version>`` too: move their products away before the release run starts.
 
 3. **Tag the commit** and check it out where the release is run, with the lvmcore commit
    chosen for the release.

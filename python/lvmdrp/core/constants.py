@@ -138,7 +138,7 @@ def configured_calib_dir(config=None):
 
     A branch can name its own calibration set this way, so that checking out the
     branch also selects its calibrations. A relative path is taken from
-    $SAS_BASE_DIR/sdsswork/lvm/ (e.g. ``sandbox/calib_2.0.0dev``), so that the same
+    $SAS_BASE_DIR/sdsswork/lvm/ (e.g. ``sandbox/calib_2.0``), so that the same
     entry works on every machine.
 
     Args:

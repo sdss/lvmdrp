@@ -856,7 +856,7 @@ There are three ways to choose it. The first that applies is used:
    ``drp`` command. A relative path is taken from ``$SAS_BASE_DIR/sdsswork/lvm/``,
    so that the same entry works on every computer::
 
-       calib_dir: sandbox/calib_2.0.0dev
+       calib_dir: sandbox/calib_2.0
 
    This lets a branch carry its own calibrations: checking out the branch also
    selects them.

@@ -736,7 +736,7 @@ def fit_fiberflat_gradient(drpall, drpver, channels, ffactor_epochs_file, out_di
 
 
 @cli.command('build-calib-set', short_help='Build a calibration set: links to an existing set, with the masters a reduction rebuilt', context_settings=dict(show_default=True))
-@click.option('--out', 'out_dir', type=str, required=True, help='the calibration set to build or update (e.g. $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_2.0.0dev)')
+@click.option('--out', 'out_dir', type=str, required=True, help='the calibration set to build or update (e.g. $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib_2.0)')
 @click.option('--from', 'source_dir', type=str, default=None, help='the set to link from; default: $SAS_BASE_DIR/sdsswork/lvm/sandbox/calib')
 @click.option('--masters-from', type=str, default=None, help='version label of the reduction whose masters of each epoch are copied in (drp calibrations long-term, fiberflats -e)')
 @click.option('--flats-from', type=str, default=None, help='like --masters-from, but copies only the stage-1 twilight flats (drp calibrations fiberflats -e)')
@@ -1840,7 +1840,7 @@ def get_calibs(kind, mjd, camera, calib_dir, check, prune, yes, skip_sky_model):
     Downloads the master calibrations from the Utah SAS into the calibration directory in use:
     --calib-dir, else calib_dir in lvmdrp.yaml, else $LVM_MASTER_DIR (the order every drp command
     uses). The directory must be inside $SAS_BASE_DIR; the files come from the same path below the
-    SAS root at Utah, e.g. sandbox/calib_2.0.0dev. Files are only downloaded when they do not exist
+    SAS root at Utah, e.g. sandbox/calib_2.0. Files are only downloaded when they do not exist
     here yet or when the remote ones are newer.
 
     The files are <calib dir>/[mjd]/lvm-m[kind]-[camera].fits. "mjd" is the epoch folder, "kind" the
