@@ -12,7 +12,8 @@ Local Volume Mapper into calibrated, sky-subtracted spectra, and makes the maste
 calibrations it needs. It is based on routines from
 `Py3D <https://github.com/brandherd/Py3D>`_.
 
-To start, see :doc:`Installation`, and :ref:`running-the-pipeline` for reducing the first exposure.
+To use the spectra, see :doc:`UsingTheData`. To run the pipeline, see :doc:`Installation`, and
+:ref:`running-the-pipeline` for reducing the first exposure.
 The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
 
 .. toctree::
@@ -20,6 +21,7 @@ The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
    :caption: Contents
 
    intro
+   UsingTheData
    Installation
    DirectoryStructure
    FrameContents

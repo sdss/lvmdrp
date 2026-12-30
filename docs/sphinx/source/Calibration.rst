@@ -233,7 +233,7 @@ The correction procedure is as follows:
 
 1. For each fiber individually, Gaussian profiles are fitted to one or more
    known sky emission lines (e.g., [O I] 5577 Å). The difference between each
-   fitted line centroid and its known vacuum wavelength gives a per-fiber,
+   fitted line centroid and its known wavelength in air gives a per-fiber,
    per-line offset in Angstroms. Fibers that are dead, belong to the Spec
    telescope, or have S/N < 10 around the sky lines are skipped.
 
@@ -261,7 +261,7 @@ of this documentation):
    :widths: 15 40 45
 
    * - Channel
-     - Wavelengths (Å, vacuum)
+     - Wavelengths (Å, air)
      - Notes
    * - b
      - 5577.35
