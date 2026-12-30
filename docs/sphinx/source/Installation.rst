@@ -84,9 +84,6 @@ Activate the environment:
 Installing the DRP
 ------------------
 
-If you are installing on a system other than Ubuntu (e.g., macOS), please read the
-:ref:`troubleshooting` section before proceeding.
-
 1. Clone the repository:
 
    .. code-block:: bash
@@ -129,7 +126,7 @@ It reports:
   ``drpver`` in ``lvmdrp.yaml``, else the package version) and the directory
   ``redux/<label>``, and whether it can be written;
 - where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations, the Gaia cache, the
-  cache of the sky subtraction and whether its wind model is compiled (see
+  cache of the sky subtraction and whether its atmospheric winds model is compiled (see
   :ref:`install-wind-model`), the exclude list in ``$LVMCORE_DIR`` and the optional
   ``$LVM_ESOSKY_DIR``;
 - whether Slurm is available for batch runs.
@@ -207,13 +204,19 @@ combined with ``-k``, ``-m`` or ``-c``.
 
 .. _install-wind-model:
 
-Compiling the Wind Model for the Sky Subtraction
-------------------------------------------------
+Compiling the Atmospheric Winds Model for the Sky Subtraction
+-------------------------------------------------------------
 
-The default sky subtraction uses a model of the winds in the upper atmosphere (HWM14), which
-has to be compiled once on each computer, and again after a change of Python version. It needs
-a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
-``apt install gfortran``, on a cluster usually a module), and the network, for its source code:
+The sky subtraction takes into account the winds about 300 km up in the Earth's atmosphere, which
+affect the airglow line [O I] 6300. They are not measured for each exposure, but predicted from the
+date, time, place and geomagnetic activity by a standard model, HWM14. It is a small Fortran program
+that has to be compiled once on each computer, and again after a change of Python version;
+``drp get-calibs`` does not bring it. At Utah this has been done.
+
+It needs a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
+``apt install gfortran``, on a cluster usually a module), and the network, as the source code is
+downloaded from GitHub. The other tools it uses, ``meson`` and ``ninja``, are installed with
+lvmdrp:
 
 .. code-block:: bash
 
@@ -221,9 +224,9 @@ a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
     LVMSKY_CACHE_DIR=$(python -c "from lvmdrp.core.constants import get_skyml_cache_dir; print(get_skyml_cache_dir())") \
     python -m lvmskyml.context.thermosphere build-hwm
 
-It takes a few seconds. ``envcheck`` then says ``sky wind model  compiled``. Without it the
-reductions run, with a typical wind instead, and the header card ``CTXSUBS`` of the SFrame says
-so. See :doc:`SkyMethods` for the method and the other data it needs.
+It takes a few seconds. ``envcheck`` then says ``atmospheric winds  compiled``. Without it the
+reductions run, with the same typical winds for every exposure, and the header card ``CTXSUBS`` of
+the SFrame says so. See :doc:`SkyMethods` for the method and the other data it needs.
 
 Required Environment Variables
 ------------------------------
@@ -289,6 +292,25 @@ After installation, set the following environment variable in your ``.bashrc``:
 
 where ``eso-routines`` is a directory containing the root directories of both the
 *skycorr* and the *ESO sky model* installations.
+
+.. _compile-documentation:
+
+Compiling the Documentation
+---------------------------
+
+These pages are in the repository, in ``docs/sphinx/source``. To read them as web pages on your own
+computer, compile them in the environment in which the DRP is installed. This needs Sphinx and its
+"Read the Docs" theme:
+
+.. code-block:: bash
+
+    pip install sphinx sphinx_rtd_theme
+    cd docs/sphinx
+    make html
+
+Then open ``docs/sphinx/html/index.html`` in a browser. After a change to the pages, run
+``make html`` again. The developer installation (see :ref:`contributing`) includes Sphinx
+and the theme.
 
 .. _contributing:
 
@@ -358,56 +380,3 @@ For those contributing code, follow these steps:
 
     Use an *atomic* commit approach where each commit has a single purpose. Avoid pushing
     lots of unrelated changes in one commit.
-
-.. _troubleshooting:
-
-Troubleshooting
----------------
-
-macOS users may need to perform extra steps before the standard installation.
-
-Issue importing CSafeLoader
-^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Some Mac users encounter this error when importing from PyYAML (~6.0):
-
-.. code-block:: text
-
-    AttributeError: module 'yaml' has no attribute 'CSafeLoader'
-
-PyYAML is installed as a dependency of PyTables. The problem can be solved by either:
-
-- Installing PyTables from conda directly (instead of pip)
-- Installing PyTables from their `master branch <https://github.com/PyTables/PyTables>`_
-
-macOS Monterey (v12.6.2)
-^^^^^^^^^^^^^^^^^^^^^^^^
-
-Run this extra step before the DRP installation:
-
-.. code-block:: bash
-
-    sudo port install py38-healpy
-
-See the `healpy documentation <https://healpy.readthedocs.io/en/latest/install.html#compilation-issues-with-mac-os>`_
-for more information on this issue.
-
-macOS Mojave (v10.14.6)
-^^^^^^^^^^^^^^^^^^^^^^^
-
-The installation of ``scipy`` (a core DRP dependency) requires OpenBLAS for compilation.
-On older macOS versions:
-
-1. Install OpenBLAS:
-
-   .. code-block:: bash
-
-       brew install openblas
-
-2. Set ``$PKG_CONFIG_PATH`` to point to your OpenBLAS installation:
-
-   .. code-block:: bash
-
-       export PKG_CONFIG_PATH="/usr/local/opt/openblas/lib/pkgconfig"
-
-After these steps, proceed with the standard DRP installation.

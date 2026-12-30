@@ -241,16 +241,18 @@ them, so the choice only changes which one is applied.
 6. Sky Subtraction
 ^^^^^^^^^^^^^^^^^^
 
-**Quick Sky Subtraction** (:func:`~lvmdrp.functions.skyMethod.quick_sky_subtraction`):
+**Sky Subtraction** (:func:`~lvmdrp.functions.skyMethod.quick_sky_subtraction`):
 
-- Builds the sky with the method chosen for the reduction (see :doc:`SkyMethods`) and
-  subtracts it from the science and sky fibers, and, with ``skyml-block``, from the
-  standard-star fibers
-- With ``farlines_nearcont``, the sky is taken from the SkyE and SkyW fibers of the CFrame
-  (the CFrame itself contains no sky model): the mean spectrum of each sky telescope is
-  split into continuum and lines; the sky of the science fibers is the continuum of the sky
-  telescope nearer the science field plus the lines of the other one, scaled to the lines in
-  the science fibers; the same sky is subtracted from the SkyE and SkyW fibers
+- Predicts the sky at the science field with ``lvmskyml``: the spectra of the two sky telescopes are
+  described as a sum of known parts (airglow lines, moonlight, zodiacal light and continuum), and a
+  trained neural network turns these, with the observing conditions, into the sky at the
+  science field
+- Renders that sky with the line-spread function of each fiber and subtracts it from the science
+  fibers. The SkyE and SkyW fibers get the sky of their own telescope, and the standard-star fibers
+  the median sky of the science fibers
+- If ``lvmskyml`` cannot be used for an exposure, falls back to the method of earlier versions, which
+  takes the sky directly from the spectra of the sky telescopes
+- See :doc:`SkyMethods` for both methods and how to choose one
 - Produces the final sky-subtracted frame (SFrame), which records the subtracted
   sky in its SKY extension (see :doc:`FrameContents`)
 

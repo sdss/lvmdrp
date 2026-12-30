@@ -33,7 +33,7 @@ These are set automatically based on the SDSS tree configuration.
        ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/gaia_cache`` (see :ref:`gaia-data`)
    * - ``LVMSKY_CACHE_DIR``
      - (Optional) Cache of the ``skyml-block`` sky subtraction (ionosphere maps, GNSS data,
-       solar activity, wind model); default ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``
+       solar activity, atmospheric winds model); default ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/skyml_cache``
        (see :ref:`its outside data <sky-outside-data>`)
 
 Input Data Structure

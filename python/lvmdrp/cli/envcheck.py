@@ -74,7 +74,7 @@ def calibration_dir() -> tuple:
 
 
 def wind_model_file() -> str:
-    """Returns the compiled wind model (HWM14) of the sky subtraction, for the Python in use; it may not exist
+    """Returns the compiled atmospheric winds model (HWM14) of the sky subtraction, for the Python in use; it may not exist
 
     lvmskyml keeps it with the ionosphere maps, and a model compiled for another Python version is of no use.
     """
@@ -176,11 +176,11 @@ def check_environment() -> list:
     sky_source = 'LVMSKY_CACHE_DIR' if os.getenv('LVMSKY_CACHE_DIR') else 'default'
     report('  sky-model cache', f'{sky_cache}  ({sky_source}; {_writable(sky_cache)})')
     if os.path.isfile(wind_model_file()):
-        report('  sky wind model', 'compiled')
+        report('  atmospheric winds', 'compiled')
     else:
         compiler = '' if shutil.which('gfortran') else ' (it needs gfortran, which is not found here)'
-        report('  sky wind model', 'NOT compiled for this Python',
-               'the sky subtraction uses a typical wind until the wind model is compiled, see Installation '
+        report('  atmospheric winds', 'NOT compiled for this Python',
+               'the sky subtraction uses typical atmospheric winds until their model is compiled, see Installation '
                f'in the documentation{compiler}')
     core = os.getenv('LVMCORE_DIR')
     if core:

@@ -12,8 +12,8 @@ Local Volume Mapper into calibrated, sky-subtracted spectra, and makes the maste
 calibrations it needs. It is based on routines from
 `Py3D <https://github.com/brandherd/Py3D>`_.
 
-The `README <https://github.com/sdss/lvmdrp/blob/dev/README.md>`_ on GitHub is the
-guide to installing and running the DRP. The pages below describe it in more depth.
+To start, see :doc:`Installation`, and :ref:`running-the-pipeline` for reducing the first exposure.
+The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
 
 .. toctree::
    :maxdepth: 1
