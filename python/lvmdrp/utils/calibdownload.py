@@ -8,7 +8,7 @@
 $LVM_MASTER_DIR. Creating ``Access()`` sets the sdss tree up again, which resets $LVM_MASTER_DIR to
 ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib``, so the download used to go to (and come from) that
 directory whatever calibration directory was chosen. Here the chosen directory is set again after
-``Access()`` is made, so that a calibration set such as ``sandbox/calib_2.0.0dev`` is downloaded
+``Access()`` is made, so that a calibration set such as ``sandbox/calib_2.0`` is downloaded
 from the same path at Utah into the same path here.
 
 The sky-model version the reductions use (``sky_model_version`` in lvmdrp.yaml) is downloaded too:
