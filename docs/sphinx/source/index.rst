@@ -23,6 +23,7 @@ The code is on `GitHub <https://github.com/sdss/lvmdrp>`_.
    Installation
    DirectoryStructure
    FrameContents
+   DataQuality
    Overview
    SkyMethods
    GaiaData

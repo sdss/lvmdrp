@@ -186,7 +186,8 @@ def set_files(set_dir):
             continue
         for name in sorted(os.listdir(os.path.join(set_dir, folder))):
             path = os.path.join(set_dir, folder, name)
-            if not name.endswith(".fits") or not os.path.isfile(path):
+            # the list of problems of an epoch is about its masters, and not one of them
+            if not name.endswith(".fits") or name.startswith("lvm-mproblems-") or not os.path.isfile(path):
                 continue
             try:
                 header = fits.getheader(path)

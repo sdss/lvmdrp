@@ -199,6 +199,8 @@ def test_provenance_command(tmp_path, code):
     code.update(lvmdrp='bbbbbbbbbbbb')
     path = _image(tmp_path / '60524' / 'lvm-mbias-b2.fits',
                   header=provenance.record_input(fits.Header(), 'MASK', 'b2', str(tmp_path / '60511' / 'lvm-mbias-b1.fits')))
+    # the list of problems of an epoch is not a master
+    _image(tmp_path / '60524' / 'lvm-mproblems-all.fits')
     output = str(tmp_path / 'files.csv')
     result = CliRunner().invoke(provenance_cli, [str(tmp_path), '-o', output])
     assert result.exit_code == 0, result.output
