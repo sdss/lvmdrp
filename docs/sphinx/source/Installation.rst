@@ -151,10 +151,9 @@ and ``envcheck --slurm`` also check batch runs with three dummy jobs (see Batch 
 Setting Up Calibration Files
 ----------------------------
 
-Download the current set of calibrations from the
-`SAS sandbox <https://data.sdss5.org/sas/sdsswork/lvm/sandbox/calib/>`_.
-
-After installation, you can use the ``drp get-calibs`` command. For usage information:
+Version 2.0 uses its own set of calibrations, ``sandbox/calib_2.0``, named by ``calib_dir`` in
+``lvmdrp.yaml``. The older ``sandbox/calib`` is for version 1.3.2 and earlier. Download the set with the
+``drp get-calibs`` command. For usage information:
 
 .. code-block:: bash
 
@@ -243,7 +242,7 @@ The following environment variables must be set:
    * - ``SAS_BASE_DIR``
      - Path to the SAS root directory
 
-The following variables are set automatically by the pipeline:
+The following variable is set automatically by the pipeline, but not used for the calibrations of version 2.0:
 
 .. list-table::
    :header-rows: 1
@@ -252,7 +251,9 @@ The following variables are set automatically by the pipeline:
    * - Variable
      - Description
    * - ``LVM_MASTER_DIR``
-     - Auto-set to ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``
+     - ``$SAS_BASE_DIR/sdsswork/lvm/sandbox/calib/``, the calibrations of earlier versions. The ``drp``
+       commands replace it by the directory named by ``calib_dir`` in ``lvmdrp.yaml``,
+       ``sandbox/calib_2.0``; see :ref:`calib-dir`
 
 Optional environment variables:
 
@@ -331,6 +332,9 @@ For those contributing code, follow these steps:
        git add <changed_files>
        git commit -m "commit message"
 
+   If you have made several unrelated changes, such as a bug fix and a new option, commit each
+   of them separately. They are then easier to review, and one can be undone without the other.
+
 5. Push your updates to the remote branch:
 
    .. code-block:: bash
@@ -354,8 +358,3 @@ For those contributing code, follow these steps:
    .. code-block:: bash
 
        $SAS_BASE_DIR/sdsswork/lvm/spectro/redux/my_tests/<tilegrp>/<tileid>/<mjd>/
-
-.. tip::
-
-    Use an *atomic* commit approach where each commit has a single purpose. Avoid pushing
-    lots of unrelated changes in one commit.
