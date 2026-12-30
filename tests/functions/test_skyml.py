@@ -12,6 +12,8 @@ from astropy.table import Table
 
 from lvmdrp.core import xsky
 from lvmdrp.functions import skyMethod
+from lvmdrp.qa import quality
+from lvmdrp.utils.bitmask import ExposureQuality
 
 NFIB, NPIX = 4, 6
 TELESCOPES = ['Sci', 'Sci', 'SkyE', 'SkyW']
@@ -517,3 +519,19 @@ def test_science_airmass_copy(tmp_path):
 def test_the_removed_skyml_method_is_refused(sky_step):
     with pytest.raises(ValueError, match='unknown sky method'):
         skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml')
+
+
+@pytest.mark.parametrize('cards, flagged, checked', [
+    ({'CTXSUBS': ('ionex: IRI', 'substitutes')}, True, True),
+    ({'CTXSUBS': ('none', 'substitutes')}, False, True),
+    ({}, False, False),  # not reported by lvmskyml
+    ({'CTXSUBS': ('ionex: IRI', 'substitutes'), 'SKYMLREL': (4, 'flags')}, False, False),  # its sky is not used
+])
+def test_substitutes_for_outside_data_are_flagged(sky_step, monkeypatch, cards, flagged, checked):
+    cframe, calls, tmp_path = sky_step
+    _fake_lvmskyml(monkeypatch, tmp_path)
+    monkeypatch.setattr(xsky, 'read_quality_cards', lambda p: cards)
+    skyMethod.quick_sky_subtraction('in.fits', 'out.fits', skymethod='skyml-block', sky_data_dir=str(tmp_path / 'skydata'))
+    flags, checks = quality.read(cframe._header)
+    assert (ExposureQuality.SKYINPUT in flags, ExposureQuality.SKYINPUT in checks) == (flagged, checked)
+    assert (ExposureQuality.SKYFALLBACK in flags) == ('SKYMLREL' in cards)

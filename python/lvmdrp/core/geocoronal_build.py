@@ -142,7 +142,8 @@ def select_exposures(drpall: Table, fields: Table, first_mjd: int, last_mjd: int
     jobs = []
     for tel in SKY_TELESCOPES:
         ra, dec = np.asarray(d[f'{tel}_ra'], float), np.asarray(d[f'{tel}_dec'], float)
-        good = np.isfinite(ra) & np.isfinite(dec)
+        # -999: not known, e.g. for an exposure whose reduction stopped
+        good = np.isfinite(ra) & np.isfinite(dec) & (np.abs(dec) <= 90)
         if not good.any():
             continue
         idx, sep, _ = SkyCoord(ra[good], dec[good], unit=u.deg).match_to_catalog_sky(cw)

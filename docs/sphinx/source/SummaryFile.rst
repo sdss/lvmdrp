@@ -75,6 +75,23 @@ Identification and DRP Status
      - ``DRPQUAL``
      - Overwrites a same-named column already present from the raw exposure
        metadata (see :ref:`summary-non-header-columns`); the header value wins.
+       The flags are listed in :ref:`summary-quality-flags`.
+   * - ``drpgrade``
+     - ``DRPGRADE``
+     - Overall quality of the exposure: ``GOOD``, ``ACCEPTABLE``, ``PROBLEMATIC`` or ``REJECT``, see
+       :ref:`summary-overall-quality`. ``drpgrade_b``, ``drpgrade_r`` and ``drpgrade_z`` (``DRPGRDB``, ...)
+       are the grades of the channels, and ``drpgrade_why`` (``DRPGRWHY``) the flags that decided ``drpgrade``.
+   * - ``sens_fac_b``, ``sens_fac_r``, ``sens_fac_z``
+     - ``SENSFACB``, ``SENSFACR``, ``SENSFACZ``
+     - How many times less light than normal there was, per second of exposure time: the sensitivity curve applied over the reference
+       curve of the night. -999 without a reference or a flux calibration.
+   * - ``qaqual``
+     - ``QAQUAL``
+     - Quality of the raw data: ``GOOD`` or ``BAD``. It is ``GOOD`` unless a header
+       fix in ``lvmcore`` says otherwise.
+   * - ``qaflag``
+     - ``QAFLAG``
+     - Flags of the raw data, a string of bits (e.g. ``0010``), from the header fixes
    * - ``dpos``
      - ``DPOS``
      -
@@ -84,6 +101,31 @@ Identification and DRP Status
    * - ``obstime``
      - ``OBSTIME``
      -
+
+.. _summary-stopped:
+
+Exposures That Stopped
+~~~~~~~~~~~~~~~~~~~~~~
+
+An exposure whose reduction stopped has a row too, although it has no lvmSFrame:
+
+- ``status``: 2 if the reduction finished, 4 if it stopped, 1 if it started and nothing is known of its end
+  (it is running, or the process was killed)
+- ``stopped``: why it stopped, ``None`` if it finished
+- ``filename`` and ``location`` are ``None``, and the columns from the header -999 or ``None``
+
+**Select** ``status == 2`` **to get the exposures that have an lvmSFrame.**
+
+The reason comes from a record that the run writes, ``<tilegrp>/<tileid>/logs/lvm-stopped-<expnum>.json``
+(:mod:`lvmdrp.utils.stopped`). It is removed when a later reduction of the exposure finishes. ``drp summary`` reads
+the records as well, so the rows are there also after a run on a cluster. Exposures left out on purpose
+(excluded, or marked as bad in the raw data) are not listed.
+
+Quality
+~~~~~~~
+
+``drpgrade`` is the overall quality of the exposure, and the ``drpqual`` columns hold the flags it is made
+from. Both are described in :doc:`DataQuality`.
 
 Flux Calibration
 ~~~~~~~~~~~~~~~~~

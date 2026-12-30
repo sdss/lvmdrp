@@ -5,7 +5,6 @@
 # Tests of what the products record to reproduce them: the lvmdrp commit and the FRAMES
 # extension of the master fiber flats (sdss/lvmdrp#268, #272)
 
-import os
 import re
 import subprocess
 
