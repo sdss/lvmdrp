@@ -9,7 +9,7 @@ from astropy.io import fits
 from lvmdrp import path
 import lvmdrp.utils.metadata
 from lvmdrp.utils.metadata import (get_frames_metadata, extract_from_filename, _collect_header_data,
-                                   update_summary_file)
+                                   update_summary_file, GRADE_REASON_WIDTH)
 
 
 @pytest.fixture(autouse=True)
@@ -135,6 +135,17 @@ def test_collect_header_data_corrections(make_framefits):
 
 
 
+def _longest_reason():
+    """ all the flags that can decide a grade together, for the grade with the longest text """
+    from lvmdrp.qa import quality
+    flags = {**quality.EXPOSURE_GRADES, **quality.CHANNEL_GRADES, 'NOTCHECKED': 'ACCEPTABLE'}
+    return max((','.join(name for name, level in flags.items() if level == grade) for grade in quality.GRADES), key=len)
+
+
+def test_longest_reason_fits_into_the_summary_file():
+    assert len(_longest_reason()) <= GRADE_REASON_WIDTH
+
+
 def test_update_summary_file(make_fits, make_framefits):
     """ test we can update the summary file """
 
@@ -158,6 +169,7 @@ def test_update_summary_file(make_fits, make_framefits):
                 hdulist[0].header['DRPQUAL'] = 2**11 + 1
                 hdulist[0].header['DRPQUALB'] = 2**12 + 2
                 hdulist[0].header['DRPGRADE'] = 'ACCEPTABLE'
+                hdulist[0].header['DRPGRWHY'] = _longest_reason()
                 hdulist[0].header['SENSFACB'] = 1.021
         update_summary_file(sframe, tileid=item['tileid'], mjd=item['mjd'],
                             expnum=item['expnum'], master_mjd=60255)
@@ -182,6 +194,7 @@ def test_update_summary_file(make_fits, make_framefits):
     assert row['drpqual_b'] == 2**12 + 2 and row['drpqual_r'] == -999
     assert (summary[summary['expnum'] != 9541]['drpqual_b'] == -999).all()
     # the overall quality is text, 'None' for frames without it
+    assert row['drpgrade_why'] == _longest_reason()
     assert row['drpgrade'] == 'ACCEPTABLE' and row['sens_fac_b'] == 1.021 and row['sens_fac_r'] == -999
     assert (summary[summary['expnum'] != 9541]['drpgrade'] == 'None').all()
     assert (summary[summary['expnum'] != 9541]['qaflag'] == 'None').all()

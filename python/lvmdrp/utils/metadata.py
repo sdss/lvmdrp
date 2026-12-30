@@ -1554,6 +1554,8 @@ def _geocoronal_columns() -> dict:
 
 # the overall quality of an exposure and of its channels, and the flags that decided it
 GRADE_COLUMNS = ('drpgrade', 'drpgrade_b', 'drpgrade_r', 'drpgrade_z', 'drpgrade_why')
+# width of drpgrade_why in the HDF5 file, enough for all the flags that can lead to one grade
+GRADE_REASON_WIDTH = 250
 
 
 def _header_columns() -> dict:
@@ -1834,7 +1836,7 @@ def update_summary_file(filename: str, tileid: int = None, mjd: int = None, expn
     min_itemsize.update({f'sci_flag_{channel}': 10 for channel in 'brz'})
     min_itemsize['light_flag'] = 10
     min_itemsize.update({colname: 12 for colname in GRADE_COLUMNS})
-    min_itemsize['drpgrade_why'] = 120
+    min_itemsize['drpgrade_why'] = GRADE_REASON_WIDTH
 
     if stopped is not None:
         # nothing came from a header: keep the type that each column has for the other exposures
