@@ -28,6 +28,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.stats import biweight_location, biweight_scale
 from astropy.table import Table
+from astropy.time import Time
 from astropy.io import fits
 
 from lmfit import minimize, Parameters
@@ -78,6 +79,11 @@ SCI_DIST_SCALE = 9.0
 SCI_MIN_SCATTER = 8.0
 # MOD: with fewer standard stars their scatter says too little to give an expected error
 MOD_ERROR_MIN_STARS = 3
+
+# Exposures that lost light before they ended (lost_light). The spectrum of a standard with a mean below
+# this is that of a fiber without light, as in prepare_spec.
+LIGHT_MIN_COUNTS = 100
+NSTD_SLOTS = 12
 
 
 def _sci_star_weights(header, colnames, channel):
@@ -304,6 +310,127 @@ def reference_check(in_rsss, reference, limit=fluxref.CHECK_LIMIT):
             hdr[f"FRFAIL{cam}"] = (",".join(failed) or "none", f"methods failing the reference check in {channel}")
             hdr[f"FRREFN{cam}"] = (nights[channel], f"night of the reference curve in {channel}")
     return results
+
+
+def _standard_times(header):
+    """ start and end of each acquired standard in s after the start of the exposure, {slot: (start, end)};
+    counted from the first standard if the clocks disagree (a standard before the start) """
+    times = {}
+    for slot in range(1, NSTD_SLOTS + 1):
+        if header.get(f"STD{slot}ACQ") in (True, "True", "T"):
+            try:
+                start = (Time(header[f"STD{slot}T0"]) - Time(header["INTSTART"])).sec
+                times[slot] = (start, start + float(header[f"STD{slot}EXP"]))
+            except (KeyError, TypeError, ValueError):
+                times[slot] = (np.nan, np.nan)
+    starts = [t[0] for t in times.values() if np.isfinite(t[0]) and abs(t[0]) < 3600]
+    offset = min(starts) if starts and min(starts) < -5 else 0.0
+    return {slot: (t[0] - offset, t[1] - offset) for slot, t in times.items()}
+
+
+def light_from_standards(times, lit, exptime):
+    """When the light stopped, from the standards, which are observed one after the other.
+
+    Parameters
+    ----------
+    times : dict
+        start and end of each acquired standard, {slot: (start, end)} in s after the start
+    lit : set
+        the slots with light
+    exptime : float
+        the exposure time in s
+
+    Returns
+    -------
+    float or None
+        the time in s between the last standard with light and the next one acquired, which has none;
+        None if the standards show no loss: there is no acquired standard without light after the last
+        one with light, or only one slot after it, or no standard has light
+    """
+    lit = sorted(set(lit) & set(times))
+    if not lit or NSTD_SLOTS - lit[-1] < 2:
+        return None
+    dark = [slot for slot in sorted(times) if slot > lit[-1]]
+    if not dark:
+        return None
+    stop = (times[lit[-1]][1] + times[dark[0]][0]) / 2
+    return float(stop) if 0 < stop < exptime else None
+
+
+def lost_light(in_rsss):
+    """Find an exposure whose light stopped before it ended.
+
+    Each standard star has its own short exposure, so the MOD and STD calibrations are normal if the
+    light stops after some of them, but the science spectra, divided by the whole exposure time, are too
+    low. The standards observed after that have no light (:func:`light_from_standards`). The field stars
+    are in the science exposure itself, so SCI then is higher than MOD by the light that is missing.
+
+    The loss is taken as real if SCI is reliable and shows at least half of it (in the logarithm).
+    Written into the header of each channel:
+
+    - ``LITFLAG``: 'none', 'lost', 'suspected' (the standards show a loss, SCI is not reliable enough to
+      tell) or 'unknown' (no standard star with light);
+    - ``LITTIME``: how long there was light, in s; the exposure time if no loss was found, -999.9 if
+      unknown;
+    - ``LITSCI``: SCI over MOD, the median of the channels; -999.9 if not measured.
+
+    Parameters
+    ----------
+    in_rsss : list of str
+        the resampled frames of the three channels, after :func:`model_selection`,
+        :func:`fluxcal_sci_ifu_stars` and :func:`sci_common_factor`
+
+    Returns
+    -------
+    str
+        the flag
+    """
+    lit, ratios, reliable = set(), [], 0
+    for path in in_rsss:
+        rss = loadRSS(path)
+        header = rss._header
+        channel = str(header["CCD"]).lower()[:1]
+        times = _standard_times(header)
+        for slot in times:
+            row = np.flatnonzero(rss._slitmap["orig_ifulabel"] == header.get(f"STD{slot}FIB"))
+            if row.size and np.nanmean(rss._data[row[0]]) >= LIGHT_MIN_COUNTS:
+                lit.add(slot)
+        # the level of SCI and MOD in the channel: the medians of the stars' curves, combined as the curves are
+        levels = {}
+        for method, table in (("MOD", rss._fluxcal_mod), ("SCI", rss._fluxcal_sci)):
+            cols = [c for c in table.colnames if c not in ("mean", "rms")]
+            curves, _ = _positive_stars(table[cols].to_pandas().values)
+            stars = np.full(len(cols), np.nan)
+            some = np.isfinite(curves).any(axis=0)
+            stars[some] = np.nanmedian(curves[:, some], axis=0)
+            weights = _sci_star_weights(header, cols, channel) if method == "SCI" else np.ones(len(cols))
+            levels[method] = weighted_biweight_location(stars, weights)
+        level = header.get(f"SCILEV{channel.upper()}", 0.0)
+        ratios.append(levels["SCI"] / levels["MOD"] * np.exp(-level / 100))
+        reliable += header.get(f"SCIFLG{channel.upper()}") == "ok"
+    exptime = float(header["EXPTIME"])
+    ratio = float(np.nanmedian(ratios)) if np.isfinite(ratios).any() else np.nan
+    stop = light_from_standards(times, lit, exptime)
+    flag, light = "none", exptime
+    if not lit:
+        flag, light = "unknown", -999.9
+    elif stop is not None:
+        if reliable < 2 or not np.isfinite(ratio):
+            flag, light = "suspected", stop
+        elif ratio >= np.sqrt(exptime / stop):
+            flag, light = "lost", stop
+        else:
+            log.info(f"the standards after STD{max(lit)} have no light, but SCI / MOD = {ratio:.2f}: no light was lost")
+    if flag in ("lost", "suspected"):
+        log.warning(f"light {flag}: the standards after STD{max(lit)} have none, {light:.0f} of {exptime:.0f} s "
+                    f"with light, SCI / MOD = {ratio:.2f}")
+    for path in in_rsss:
+        with fits.open(path, mode="update") as hdus:
+            hdr = hdus[0].header
+            hdr["LITFLAG"] = (flag, "light lost before the end: none, lost, suspected, unknown")
+            hdr["LITTIME"] = (round(light, 1), "[s] time with light, from the standard stars")
+            hdr["LITSCI"] = (round(ratio, 3) if np.isfinite(ratio) else -999.9, "SCI / MOD sensitivity, median of the channels")
+    return flag
 
 
 def _positive_stars(curves):
@@ -539,6 +666,14 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         rss.add_header_comment(f"{method} fails the check against the reference in {channel}, using {new_method}")
         method = new_method
 
+    # an exposure that lost light before it ended (lost_light): only SCI measures the light that is missing
+    light_lost = fframe._header.get("LITFLAG") == "lost" and "SCI" not in failed
+    if light_lost and method in ("MOD", "STD"):
+        message = f"light only for {fframe._header['LITTIME']:.0f} of {fframe._header['EXPTIME']:.0f} s, using SCI instead of {method}"
+        log.warning(message)
+        rss.add_header_comment(message)
+        method = "SCI"
+
     if method == "NONE":
         log.info("skipping flux calibration")
         fframe.setHdrValue("FLUXCAL", 'NONE', "flux calibration method")
@@ -660,8 +795,8 @@ def apply_fluxcal(in_rss: str, out_fframe: str, method: str = 'MOD', display_plo
         sci_reliable = fframe._header.get(f"SCIFLG{channel.upper()}") == "ok"
         sci_too_high = not sci_reliable and _sci_above_limit(reference, sci_factor, int(ref_night))
     else:
-        sci_reliable = False
-        sci_too_high = np.nanmean(fframe._fluxcal_sci["mean"]) > 1e-12
+        sci_reliable = light_lost
+        sci_too_high = not light_lost and np.nanmean(fframe._fluxcal_sci["mean"]) > 1e-12
     if method == "SCI" and sci_too_high:
         _require_gaia(fframe._header, 'STD')
         method = "STD"

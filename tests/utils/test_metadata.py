@@ -74,6 +74,7 @@ def test_collect_header_data(make_framefits):
                'sci_nstar_b': None, 'sci_nstar_r': None, 'sci_nstar_z': None,
                'sci_err_b': None, 'sci_err_r': None, 'sci_err_z': None,
                'sci_flag_b': None, 'sci_flag_r': None, 'sci_flag_z': None,
+               'light_flag': None, 'light_time': None,
                'ffcorr_reason': None}
 
     assert {k: hdr_data[k] for k in expdata} == expdata

@@ -468,6 +468,32 @@ summary file say how far to trust ``SCI``, for each channel ``<C>``:
 
 They are recorded in every exposure, also when ``SCI`` is not the method applied.
 
+.. _lost-light:
+
+Exposures That Lost Light
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In a few exposures the light stopped before the end, but the spectra are divided by the whole
+exposure time. ``MOD`` and ``STD`` can't correct for that: each standard star has a short exposure
+of its own, one after the other, and those observed before the light stopped are normal. The
+fluxes would be too low. ``SCI`` does correct for it, since the field stars are in the science
+exposure itself.
+
+Such an exposure is found by its standard stars: after a certain one, those acquired have no
+light. It counts as real if ``SCI`` is reliable and is higher than ``MOD`` by at least half of the
+light that is missing (in the logarithm). ``SCI`` is then applied in all three channels. The header says:
+
+- ``LITFLAG``: ``none``; ``lost`` (``SCI`` is applied); ``suspected`` (the standards show a loss, but
+  ``SCI`` is not reliable enough to tell, and the choice of the method is not changed); or
+  ``unknown`` (no standard star has light);
+- ``LITTIME``: how long there was light, in seconds, from the times of the standard stars. It is the
+  exposure time if no loss was found. ``EXPTIME`` is not changed;
+- ``LITSCI``: the ratio of the ``SCI`` and ``MOD`` sensitivities.
+
+The fluxes of an exposure marked ``lost`` are good to about 5--10 %, and its signal-to-noise is that
+of the shorter time. The fluxes of its standard-star fibers are too high, because the factor for the
+missing light does not apply to them. A loss in the last 100 seconds or so is not found.
+
 Running the Calibration Pipeline
 ---------------------------------
 
