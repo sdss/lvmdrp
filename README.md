@@ -1,8 +1,7 @@
 # Local Volume Mapper (LVM) Data Reduction Pipeline (DRP)
 
 The DRP reduces the raw data of the [SDSS-V Local Volume Mapper](https://doi.org/10.3847/1538-3881/ad6de9) to
-flux-calibrated, sky-subtracted spectra, and makes the master calibrations it needs. It is based on a collection of
-routines from [Py3D](https://github.com/brandherd/Py3D).
+flux-calibrated, sky-subtracted spectra, and makes the master calibrations it needs.
 
 ## Documentation
 

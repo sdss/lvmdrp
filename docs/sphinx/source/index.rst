@@ -9,8 +9,7 @@
 
 The LVM Data Reduction Pipeline (``lvmdrp``) reduces the raw data of the SDSS-V
 Local Volume Mapper into calibrated, sky-subtracted spectra, and makes the master
-calibrations it needs. It is based on routines from
-`Py3D <https://github.com/brandherd/Py3D>`_.
+calibrations it needs.
 
 To use the spectra, see :doc:`UsingTheData`. To run the pipeline, see :doc:`Installation`, and
 :ref:`running-the-pipeline` for reducing the first exposure.

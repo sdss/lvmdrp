@@ -3,8 +3,6 @@ Installation
 
 This guide describes how to install and configure the LVM Data Reduction Pipeline (DRP).
 
-The LVM DRP is based on a collection of routines from `Py3D <https://github.com/brandherd/Py3D>`_.
-
 Prerequisites
 -------------
 
@@ -19,8 +17,20 @@ The DRP is developed and tested on Ubuntu-based systems using **Python 3.12**. W
 using a Python environment manager such as Anaconda to maintain a consistent Python version
 and avoid conflicts with the system Python installation.
 
-The installation compiles a small C++ extension (``fast_median``), so a C/C++ compiler is needed:
-the Xcode Command Line Tools on macOS, ``gcc`` (for example from ``build-essential``) on Linux.
+Before you begin, the computer needs:
+
+- **A C/C++ compiler**, for a small extension (``fast_median``) that is compiled during the installation: the Xcode
+  Command Line Tools on macOS, ``gcc`` (for example from ``build-essential``) on Linux.
+- **A Fortran compiler**, ``gfortran``, for the atmospheric winds model of the sky subtraction, which is compiled
+  after the installation (:ref:`install-wind-model`): ``brew install gcc`` on macOS, ``apt install gfortran`` on Ubuntu;
+  on a cluster it is usually a module.
+- **About 7 GB of disk space** for the Python environment, most of it for PyTorch, which the sky subtraction uses. A graphics
+  card is not needed.
+- **About 6 GB of free memory** for each exposure that is reduced at the same time.
+- **A network connection**, also while reducing: the sky subtraction downloads data on the state of the upper atmosphere
+  and on the stars in the field, unless they are there already (see :doc:`SkyMethods`).
+
+The Python packages, those of the sky subtraction included, are installed with the DRP.
 
 We assume you are a member of the `Github SDSS organization <https://github.com/sdss>`_ and
 have an SSH key configured for your Github account. If not, please follow
@@ -285,8 +295,7 @@ date, time, place and geomagnetic activity by a standard model, HWM14. It is a s
 that has to be compiled once on each computer, and again after a change of Python version;
 ``drp get-calibs`` does not bring it. At Utah this has been done.
 
-It needs a Fortran compiler, ``gfortran`` (on a Mac ``brew install gcc``, on Ubuntu
-``apt install gfortran``, on a cluster usually a module), and the network, as the source code is
+It needs the Fortran compiler (see `Prerequisites`_) and the network, as the source code is
 downloaded from GitHub. The other tools it uses, ``meson`` and ``ninja``, are installed with
 lvmdrp:
 
