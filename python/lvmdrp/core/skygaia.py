@@ -50,7 +50,7 @@ MAX_RADIUS_DEG = 0.5
 
 MAST_TAP = "https://mast.stsci.edu/vo-tap/api/v0.1/gaiadr3"
 MAST_MAX_ROWS = 100_000  # the most MAST returns; it does not say whether an answer is complete
-ESA_TAP = "https://gea.esac.esa.int/tap-server/tap"
+ESA_TAP = fluxcal.ESA_TAP
 JOB_MAX_ROWS = 3_000_000
 # the Gaia DR3 source table as files at ESA, named and ordered as the XP files (fluxcal.GAIA_XP_BULK_URL)
 GAIA_SOURCE_BULK_URL = "https://cdn.gea.esac.esa.int/Gaia/gdr3/gaia_source/"
@@ -105,7 +105,7 @@ def _quarter(circle):
 
 def stars_from_mast(circles):
     """The stars in the circles from MAST, which takes one circle at a time."""
-    service = vo.dal.TAPService(MAST_TAP, session=_session())
+    service = vo.dal.TAPService(MAST_TAP, session=fluxcal.gaia_session())
     todo, tables = list(circles), []
     while todo:
         circle = todo.pop()
@@ -199,17 +199,6 @@ def _read_bulk_file(url, wanted):
                 if not decomp.eof:
                     raise RuntimeError(f"{url} ended early")
                 return rows
-
-
-def _session():
-    """A session in which no request waits forever."""
-    import requests
-
-    class Session(requests.Session):
-        def request(self, *args, **kwargs):
-            kwargs.setdefault("timeout", fluxcal.GAIA_JOB_TIMEOUT)
-            return super().request(*args, **kwargs)
-    return Session()
 
 
 def _merge(tables):
