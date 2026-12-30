@@ -43,6 +43,7 @@ from lvmdrp.core.plot import plt, create_subplots, create_straylight_axes, plot_
 from lvmdrp.core.rss import RSS
 from lvmdrp.core.spectrum1d import _spec_from_lines, _cross_match
 from lvmdrp.core.tracemask import TraceMask
+from lvmdrp.utils.bench_temperature import add_bench_temperatures
 from lvmdrp.utils.hdrfix import apply_hdrfix
 from lvmdrp.utils.convert import dateobs_to_sjd, correct_sjd
 from lvmdrp.utils.timer import Timer
@@ -1543,6 +1544,9 @@ def preproc_raw_frame(
         org_img._header = apply_hdrfix(sjd, hdr=org_img._header) or org_img._header
     except ValueError as e:
         log.error(f"cannot apply header fix: {e}")
+    else:
+        # temperatures of the science telescope bench: a recorded value is never replaced
+        add_bench_temperatures(org_img._header, sjd)
 
     org_header = org_img.getHeader()
     camera = org_header["CCD"]
