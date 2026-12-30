@@ -396,6 +396,6 @@ A local ``drp cluster`` exits in the same way over all its jobs.
 Checking a Reduction
 --------------------
 
-``drp qa-science -e <expnum>`` checks the reduction of an exposure step by step and writes
-an HTML dashboard: detrending, stray light, fiber and sky-line shifts, the IFU, flux
-calibration and sky subtraction. It reuses the measurements stored in the products.
+Every reduction leaves plots of its main steps in ``qa/``, and ``drp qa-science -e <expnum>`` makes a web page that
+follows the reduction of an exposure step by step. Both, and the overall quality the DRP gives each exposure, are
+described in :doc:`DataQuality`.

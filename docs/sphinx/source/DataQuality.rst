@@ -227,7 +227,7 @@ Selecting Exposures
 .. code-block:: python
 
    from astropy.table import Table
-   drpall = Table.read('drpall-2.0.0.fits')
+   drpall = Table.read('drpall-2.0.fits')
 
    # everything suitable for science
    use = drpall[[g.strip() in ('GOOD', 'ACCEPTABLE') for g in drpall['drpgrade']]]
@@ -238,6 +238,97 @@ Selecting Exposures
    # why exposures were rejected
    bad = drpall[[g.strip() == 'REJECT' for g in drpall['drpgrade']]]
    print(bad['expnum', 'drpgrade_b', 'drpgrade_r', 'drpgrade_z', 'drpgrade_why'])
+
+.. _checking-the-data:
+
+Checking the Data Yourself
+--------------------------
+
+The grade and the flags come from checks the DRP makes itself, and it cannot check everything. To look at an
+exposure yourself, begin with the plots that every reduction leaves, and make the dashboard if they show something
+odd.
+
+The Plots of a Reduction
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+They are in the directory ``qa/``, beside the final products of the exposure:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 66
+
+   * - File
+     - What it shows, and what to look for
+   * - ``skyQA_<expnum>.pdf``
+     - The sky subtraction, on four pages. Page 1: where the telescopes pointed, the Moon and the Sun; the median sky and
+       the median spectrum after subtraction; and the sky of SkyE and SkyW compared with it. Page 2: the residuals at
+       the brightest sky lines and in the continuum. Pages 3 and 4: maps of the science field in single lines
+       and in the continuum of each channel. *Look for* residuals of sky lines well above the errors, and for
+       patterns in the maps that follow the spectrographs (the three sectors of the field) and not the object.
+   * - ``lvmFFrame-<channel>-<expnum>_fluxcal.png``
+     - The sensitivity from each standard star, with the mean that was applied and the method used. *Look for* stars
+       far from the others, and for few stars.
+   * - ``lvmFrame-<channel>-<expnum>_skylineshift_<channel>.png``
+     - The wavelength correction from the sky lines, for each fiber. The dotted lines are at ±0.05 Å. A step
+       between the spectrographs is normal. *Look for* lines that disagree with each other, or a correction that jumps
+       within a spectrograph.
+   * - ``lvmFrame-<channel>-<expnum>_fiberflat_correction.png``
+     - The science field in a sky line, before and after the correction of the flat field, with the factors of the
+       spectrographs and the gradient that were removed. The last map should have no sectors and no gradient.
+
+The directory ``ancillary/qa/`` has more plots, one for each camera or channel, of the single steps: overscan
+(``_os_strips``), detrending (``_detrending``), stray light (``_straylight_model``), shifts of the fibers on the detector
+(``_fiber_thermal_shifts``), and the sensitivities of all three calibration methods (``_fluxcal_mod``, ``_fluxcal_std``,
+``_fluxcal_sciifu``). They are deleted with the ancillary files if the reduction was run with
+``--clean-ancillary``.
+
+The Dashboard of an Exposure
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+::
+
+    drp qa-science -e <expnum>
+
+This makes a web page that follows the reduction step by step, with plots you can zoom into. It takes about a
+minute:
+
+1. the detrended frames of each camera, with the positions of the fibers and sky lines before and after their corrections;
+2. what is left of the stray light between the fiber blocks;
+3. the shifts of the fibers on the detector;
+4. the wavelength correction from the sky lines;
+5. the science field in a sky line and in the continuum, before and after the flat field;
+6. the standard stars, calibrated with each of the three methods and compared with their Gaia spectra;
+7. the residuals of the sky subtraction along the fibers, for several sky lines.
+
+It is written to ``qa/science_qa/<expnum>/`` in the directory of the exposure (``-o`` for another one). It reads
+the products and changes none of them. Parts 1, 2 and 5 need the ancillary files; if these were
+deleted, the parts are left out, or ``--remeasure`` makes the files again.
+
+Checks of the Calibrations
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If several exposures of the same period show the same problem, look at their calibrations. The header card
+``<channel> CALIB PROBLEM`` names masters known to have an error. These commands check them:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Command
+     - What it does
+   * - ``drp calibrations qa-calib-problems``
+     - Lists in plain words what is wrong with each epoch (:ref:`calibration-problems`)
+   * - ``drp calibrations qa-calib-masters``
+     - Measures all the masters of a calibration set, one row for each epoch, kind and camera
+   * - ``drp calibrations qa-calib-check``
+     - Finds the masters and frames that differ from their neighbors (:ref:`calibration-quality`)
+   * - ``drp calibrations qa-wavelengths``, ``qa-arc-sky``
+     - Check the wavelengths and the line widths of an epoch
+   * - ``drp calibrations qa-fiberflats``, ``qa-twilights``
+     - Check the fiber flats and the twilights they are made from
+
+Found a problem with data that are graded ``GOOD``? Please report it, with the exposure number, as an
+`issue on GitHub <https://github.com/sdss/lvmdrp/issues>`_.
 
 .. _summary-quality-flags:
 

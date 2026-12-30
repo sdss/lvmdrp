@@ -14,6 +14,7 @@ This page is only a quick start. Everything else is in the documentation, in
 | [Installation](docs/sphinx/source/Installation.rst) | Installing and checking the DRP, step by step; contributing to it |
 | [Overview](docs/sphinx/source/Overview.rst) | The steps of a reduction, the options of `drp run`, batch runs |
 | [Frame contents](docs/sphinx/source/FrameContents.rst) | What the final products, the lvmCFrame and the lvmSFrame, hold |
+| [Data quality](docs/sphinx/source/DataQuality.rst) | Which exposures can be used, and how to check them |
 | [Directory structure](docs/sphinx/source/DirectoryStructure.rst) | Where the data, the calibrations and the products are |
 | [Sky subtraction](docs/sphinx/source/SkyMethods.rst) | How the sky is subtracted |
 | [Calibration](docs/sphinx/source/Calibration.rst) | How the master calibrations are made, and which ones a reduction uses |
