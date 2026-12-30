@@ -181,3 +181,11 @@ that calls DRP functions directly (a script calling ``run_drp`` or ``science_red
 reads the calibrations from ``$LVM_MASTER_DIR``; call
 ``lvmdrp.core.constants.apply_configured_calib_dir()`` first to use ``calib_dir``, or
 ``set_masters_dir(<dir>)`` for another directory.
+
+ESO Sky Routines
+----------------
+
+The DRP does not use the sky routines of ESO, *skycorr* and the *ESO Sky Model*, and they need not be
+installed. The code still contains functions from an early version that call them (in
+``functions/skyMethod.py``, ``core/sky.py`` and ``external/skycorr.py``), but no reduction reaches them.
+They look for the routines in ``$LVM_ESOSKY_DIR``, which ``envcheck`` therefore still lists as optional.

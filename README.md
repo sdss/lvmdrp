@@ -21,10 +21,11 @@ This page is only a quick start. Everything else is in the documentation, in
 
 ### Compiling the documentation
 
-To read it as web pages, compile it in the environment in which the DRP is installed:
+To read it as web pages, compile it in the environment in which the DRP is installed. The first command adds Sphinx and its
+theme; leave it out with a developer installation (`pip install -e '.[dev]'`), which has them already:
 
 ```bash
-pip install sphinx sphinx_rtd_theme
+pip install '.[docs]'
 cd docs/sphinx
 make html
 ```

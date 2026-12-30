@@ -127,8 +127,7 @@ It reports:
   ``redux/<label>``, and whether it can be written;
 - where the DRP reads: the raw data (``$LVM_DATA_S``), the calibrations, the Gaia cache, the
   cache of the sky subtraction and whether its atmospheric winds model is compiled (see
-  :ref:`install-wind-model`), the exclude list in ``$LVMCORE_DIR`` and the optional
-  ``$LVM_ESOSKY_DIR``;
+  :ref:`install-wind-model`) and the exclude list in ``$LVMCORE_DIR``;
 - whether Slurm is available for batch runs.
 
 *Are the calibration files there?* It lists:
@@ -266,32 +265,6 @@ Optional environment variables:
    * - ``LVMDRP_VERSION``
      - DRP version string for output directory naming (useful for testing); see
        :ref:`calib-dir`
-   * - ``LVM_ESOSKY_DIR``
-     - Path to ESO sky routines (only needed for sky module)
-
-ESO Sky Routines (Optional)
----------------------------
-
-.. note::
-
-    You do not need to install the ESO sky routines to run standard science reductions.
-
-If you plan to use the sky module, you will need to install the ESO routines first.
-To install `skycorr <https://www.eso.org/sci/software/pipelines/skytools/skycorr>`_ and
-the `ESO Sky Model <https://www.eso.org/sci/software/pipelines/skytools/skymodel>`_,
-follow the instructions at:
-
-- https://wiki.sdss.org/display/LVM/ESO+skycorr
-- https://wiki.sdss.org/display/LVM/ESO+Sky+Model
-
-After installation, set the following environment variable in your ``.bashrc``:
-
-.. code-block:: bash
-
-    export LVM_ESOSKY_DIR="path/to/eso-routines"
-
-where ``eso-routines`` is a directory containing the root directories of both the
-*skycorr* and the *ESO sky model* installations.
 
 .. _compile-documentation:
 
@@ -300,17 +273,23 @@ Compiling the Documentation
 
 These pages are in the repository, in ``docs/sphinx/source``. To read them as web pages on your own
 computer, compile them in the environment in which the DRP is installed. This needs Sphinx and its
-"Read the Docs" theme:
+"Read the Docs" theme. They are listed in ``setup.cfg``, but only for the documentation (``docs``) and
+for developers (``dev``), so ``pip install .`` leaves them out. With a developer installation
+(see :ref:`contributing`) you have them already; otherwise add them, in the ``lvmdrp`` directory:
 
 .. code-block:: bash
 
-    pip install sphinx sphinx_rtd_theme
+    pip install '.[docs]'
+
+Then compile the pages:
+
+.. code-block:: bash
+
     cd docs/sphinx
     make html
 
-Then open ``docs/sphinx/html/index.html`` in a browser. After a change to the pages, run
-``make html`` again. The developer installation (see :ref:`contributing`) includes Sphinx
-and the theme.
+and open ``docs/sphinx/html/index.html`` in a browser. After a change to the pages, run
+``make html`` again.
 
 .. _contributing:
 
