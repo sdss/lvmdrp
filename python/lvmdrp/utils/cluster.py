@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from glob import glob
 from typing import List, Tuple, Union
 
 from lvmdrp import log
@@ -136,15 +137,22 @@ def calibration_jobs(mjds: list, routine: str = 'long-term', from_epochs: bool =
 
 
 def nights_of(expnums: list) -> list:
-    """Returns the sorted nights (MJDs) of a list of exposure numbers, from the raw data"""
-    from lvmdrp.utils.paths import mjd_from_expnum
-    nights = set()
-    for expnum in expnums:
-        try:
-            nights.add(mjd_from_expnum(int(expnum))[0])
-        except ValueError as err:
-            log.warning(f"{err}")
-    return sorted(nights)
+    """Returns the sorted nights (MJDs) of a list of exposure numbers, from the raw data
+
+    The folders of the nights are read once for the whole list: a search for each exposure
+    through all nights takes hours for thousands of exposures.
+    """
+    wanted = {int(expnum) for expnum in expnums}
+    nights, found = [], set()
+    for mjd in _all_mjds():
+        frames = glob(os.path.join(os.getenv('LVM_DATA_S'), str(mjd), f"sdR-s-*-{'[0-9]' * 8}.fits.gz"))
+        here = wanted.intersection(int(frame[-len('00000000.fits.gz'):-len('.fits.gz')]) for frame in frames)
+        if here:
+            nights.append(mjd)
+            found |= here
+    for expnum in sorted(wanted - found):
+        log.warning(f"no raw frame found for exposure number {expnum}")
+    return nights
 
 
 def regenerate_metadata(mjds: list) -> None:

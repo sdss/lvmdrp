@@ -146,6 +146,25 @@ def test_run_local(tmp_path):
     assert cluster.report(results) == RUN_EXIT_CODES['failed']
 
 
+def test_nights_of_reads_each_night_once(tmp_path, monkeypatch):
+    """the nights of a list of exposures; each night is read once, however long the list is"""
+    monkeypatch.setenv('LVM_DATA_S', str(tmp_path))
+    for mjd, expnum in ((61001, 101), (61001, 102), (61002, 103), (61003, 104)):
+        (tmp_path / str(mjd)).mkdir(exist_ok=True)
+        for camera in ('b1', 'z3'):
+            (tmp_path / str(mjd) / f'sdR-s-{camera}-{expnum:08d}.fits.gz').touch()
+    (tmp_path / '61003' / 'sdR-s-b1-00000105.fits.gz.tmp').touch()
+    (tmp_path / '61002' / 'sdR-s-b1-test.fits.gz').touch()
+    (tmp_path / 'notes').mkdir()
+    read, search = [], cluster.glob
+    monkeypatch.setattr(cluster, 'glob', lambda pattern: read.append(pattern) or search(pattern))
+    warnings = []
+    monkeypatch.setattr(cluster.log, 'warning', warnings.append)
+    assert cluster.nights_of(['104', 101, 102, 105]) == [61001, 61003]
+    assert warnings == ['no raw frame found for exposure number 105']
+    assert len(read) == 3       # each night
+
+
 def test_run_cluster_local(tmp_path, monkeypatch):
     calls = {}
     monkeypatch.setattr(cluster, 'nights_of', lambda expnums: [60478])
